@@ -26,6 +26,7 @@ internal sealed partial class Player
         }
         view.Draw(g, dest);
         if (dev && showRoute) Route(g, actor);
+        if (dev && showPose && actor.TryGetProperty("pose",out var bones)) PoseOverlay(g,bones);
         var before = g.Save();
         g.TranslateTransform(ox, oy); g.ScaleTransform(scale, scale);
         g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
@@ -137,13 +138,25 @@ internal sealed partial class Player
         }
         if (dev)
         {
-            Button(T(Design.Light) + "   L", 22, 83, 115, 35, CycleLight, Slate, Ink, 14);
-            Button((Design.Navigation == "bfs" ? "BFS" : "A*") + "   N", 146, 83, 93, 35, CycleNavigation, Slate, Ink, 14);
+            if (!World.Flat)
+            {
+                Button(T(Design.Light) + "   L", 22, 83, 115, 35, CycleLight, Slate, Ink, 14);
+                Button((Design.Navigation == "bfs" ? "BFS" : "A*") + "   N", 146, 83, 93, 35, CycleNavigation, Slate, Ink, 14);
+                string[] modes = Design.Locale=="ru" ? ["Цвет","Нормали","Глубина","Контакт","Свет"] : ["Color","Normals","Depth","Contact","Lighting"];
+                Button(modes[Design.Mode]+"   F3", 910,83,145,35,CycleView,Design.Mode==0?Slate:accent,Design.Mode==0?Ink:Deep,14);
+            }
+            else TextAt(Field("solver"),22,86,16,accent,true,211);
             Button(T("route") + "   T", 248, 83, 143, 35, () => { showRoute = !showRoute; Invalidate(); }, showRoute ? accent : Slate, showRoute ? Deep : Ink, 14);
             Button(T("compare") + "   V", 400, 83, 143, 35, () => { showComparison = !showComparison; Invalidate(); }, showComparison ? accent : Slate, showComparison ? Deep : Ink, 14);
             Button(T("reload") + "   F5", 552, 83, 142, 35, () => UpdateProject(new(), false, true), Slate, Ink, 14);
+            if (actor.TryGetProperty("pose", out _))
+                Button(Design.Locale=="ru"?"Скелет   P":"Skeleton   P",705,83,130,35,()=>{showPose=!showPose;Invalidate();},showPose?accent:Slate,showPose?Deep:Ink,14);
             if (actor.TryGetProperty("search", out var search) && search.TryGetProperty("expanded", out var expanded))
-                TextAt(expanded.GetInt32() + "  ·  " + T("visited"), 707, 84, 13, Quiet, false, 254, 32);
+            {
+                Panel(841,124,214,27,Deep,6);
+                TextAt(expanded.GetInt32() + "  ·  " + T("visited"), 849, 123, 13, Quiet, false, 199, 28,true);
+                BoundsOf("expanded",841,124,214,27);
+            }
             if (showComparison)
             {
                 Panel(20, 568, 1037, 138, Deep, 13);
@@ -179,7 +192,7 @@ internal sealed partial class Player
                 }
             }
         }
-        else Button(T(Design.Light) + "   L", 22, 83, 115, 35, CycleLight, Slate, Ink, 14);
+        else if (!World.Flat) Button(T(Design.Light) + "   L", 22, 83, 115, 35, CycleLight, Slate, Ink, 14);
         if (note != "")
         {
             Panel(120, 126, 830, 46, Deep, 10); TextAt(note, 133, 130, 16, Sun, true, 804, 38, true);

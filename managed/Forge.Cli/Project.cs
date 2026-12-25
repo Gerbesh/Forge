@@ -27,7 +27,7 @@ internal sealed class Project : IDisposable
     internal StudioDesign Design { get; }
     readonly AssemblyLoadContext moduleContext = new("Forge.Game", isCollectible: true);
     public void Dispose() => moduleContext.Unload();
-    public static readonly string[] ContentFolders = ["entities", "worlds", "materials", "assets", "shaders", "localization", "ui", "scenarios"];
+    public static readonly string[] ContentFolders = ["entities", "worlds", "materials", "assets", "shaders", "localization", "ui", "scenarios", "mods"];
     public static string Default => File.Exists("game.toml") ? Directory.GetCurrentDirectory() :
         File.Exists(Path.Combine(Home, "game.toml")) ? Home :
         Directory.Exists(Path.Combine(Home, "..", "..", "samples", "depot")) ? Path.GetFullPath(Path.Combine(Home, "..", "..", "samples", "depot")) :
@@ -76,7 +76,7 @@ internal sealed class Project : IDisposable
 #endif
         byte[] binary = File.ReadAllBytes(Module);
         var identity = new StringBuilder(text).Append(Wire.Digest(binary));
-        foreach (var library in new[] { "Forge.SDK.dll", "forge_core.dll", "forge_renderer.dll" })
+        foreach (var library in new[] { "Forge.SDK.dll", "forge_core.dll", "forge_renderer.dll", "forge_modules.dll" })
             identity.Append(Wire.Digest(File.ReadAllBytes(Path.Combine(Home, library))));
         foreach (string area in ContentFolders)
         {

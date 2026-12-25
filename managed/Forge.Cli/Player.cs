@@ -12,7 +12,7 @@ internal sealed partial class Player : Form
     readonly GameAudio audio = new();
     StudioDesign Design => project.Design;
     string T(string key) => Design.Text(key);
-    bool showRoute, showComparison;
+    bool showRoute, showComparison, showPose;
     int focused = -1;
     readonly View view = new();
     readonly System.Windows.Forms.Timer clock = new() { Interval = 12 };
@@ -36,8 +36,9 @@ internal sealed partial class Player : Form
 #if !PLAYER
     IDisposable? channel;
 #endif
-    internal Player(Session s, Host? dev, Project version, bool compare = false, bool route = false)
+    internal Player(Session s, Host? dev, Project version, bool compare = false, bool route = false, bool pose = false)
     {
+        showPose=dev!=null && pose;
         showComparison = dev != null && compare;
         showRoute = dev != null && route;
         project = version; view.Design = version.Design;
@@ -190,6 +191,7 @@ internal sealed partial class Player : Form
         if (elements.Any(b => new Rectangle(b.X, b.Y, b.Width, b.Height).Contains(point))) return;
         if (!viewport.Contains(point)) return;
         uint id = view.Pick(point.X - viewport.Left, point.Y - viewport.Top);
+        if (World.PickAction(id) is Input immediate) { Act(immediate); return; }
         if (id == 0) { selected = World.Info.Actor; Changed(); return; }
         if (selected == World.Info.Cargo && World.PickCell(id) is Cell cell)
         {
@@ -201,7 +203,7 @@ internal sealed partial class Player : Form
     }
     protected override void OnMouseDown(MouseEventArgs e)
     {
-        if (e.Button == MouseButtons.Right) { dragging = true; lastMouse = e.Location; Capture = true; }
+        if (!World.Flat && e.Button == MouseButtons.Right) { dragging = true; lastMouse = e.Location; Capture = true; }
         if (e.Button == MouseButtons.Left) Guard(() => ClickAt(e.Location));
         base.OnMouseDown(e);
     }
@@ -230,10 +232,12 @@ internal sealed partial class Player : Form
                     if (count > 0) focused = focused < 0 ? (e.Shift ? count - 1 : 0) : (focused + count + (e.Shift ? -1 : 1)) % count;
                     Invalidate(); return;
                 case Keys.F2: CycleLocale(); return;
+                case Keys.F3 when host != null && !World.Flat: CycleView(); return;
                 case Keys.M: ToggleSound(); return;
-                case Keys.L: CycleLight(); return;
-                case Keys.N when host != null: CycleNavigation(); return;
+                case Keys.L when !World.Flat: CycleLight(); return;
+                case Keys.N when host != null && !World.Flat: CycleNavigation(); return;
                 case Keys.T when host != null: showRoute = !showRoute; Invalidate(); return;
+                case Keys.P when host != null: showPose = !showPose; Invalidate(); return;
                 case Keys.V when host != null: showComparison = !showComparison; Invalidate(); return;
                 case Keys.F5 when host != null: UpdateProject(new(), false, true); return;
                 case Keys.Z when host != null && e.Control: UpdateProject(new(), true, true); return;
@@ -265,6 +269,7 @@ internal sealed partial class Player : Form
             angle = a.Int("angle", 0) * MathF.PI / 180,
             zoom = Math.Clamp(a.Int("zoom", 100), 30, 400) / 100f,
             showRoute = a.Has("route"),
+            showPose = a.Has("pose"),
             showComparison = a.Has("compare")
         };
         return player.CaptureBoard(h, w, height);

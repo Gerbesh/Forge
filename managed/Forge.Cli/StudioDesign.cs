@@ -4,9 +4,9 @@ using System.Text.Json.Serialization;
 
 namespace Forge;
 
-internal record Preferences(string? Locale = null, string? Light = null, string? Navigation = null)
+internal record Preferences(string? Locale = null, string? Light = null, string? Navigation = null, string? View = null)
 {
-    internal static Preferences From(Args a) => new(a.Get("locale"), a.Get("light"), a.Get("navigation"));
+    internal static Preferences From(Args a) => new(a.Get("locale"), a.Get("light"), a.Get("navigation"),a.Get("view"));
 }
 
 internal sealed record Card(int Schema, string Locale, string Light, string Navigation, string Accent,
@@ -32,10 +32,18 @@ internal sealed class StudioDesign
     public bool Custom { get; }
     readonly Dictionary<string, Dictionary<string, string>> translations = [];
     public string Text(string key) => Content.Text(key);
-    public object Report => new { Locale, Light, Navigation, Lights, Card.Focus, Card.Actions, Card.Accent };
+    internal static readonly string[] Views = ["color","normals","depth","ao","light"];
+    internal byte[] Grade { get; }
+    internal int Mode { get; }
+    public object Report => new { Locale, Light, Navigation, Lights, Card.Focus, Card.Actions, Card.Accent, view=Views[Mode], gradeBytes=Grade.Length };
     public StudioDesign(string root, Preferences prefs)
     {
         Overrides = prefs;
+        Mode=Array.IndexOf(Views,prefs.View??"color");
+        if(Mode<0) throw new InvalidDataException("Expected --view color|normals|depth|ao|light");
+        string shader=Path.Combine(root,"shaders","grade.wgsl");
+        Grade=File.Exists(shader)?File.ReadAllBytes(shader):[];
+        if(Grade.Length>8192 || (File.Exists(shader) && Grade.Length==0)) throw new InvalidDataException("grade.wgsl must be 1..8192 bytes");
         Custom = File.Exists(Path.Combine(root, "ui", "order.json"));
         T Read<T>(string relative)
         {

@@ -93,6 +93,20 @@ def main():
                         assert digest(live("capture","--ui"))==digest(sunset)
                         file.write_bytes(original)
 
+                    baseline=live("capture")
+                    shader=root/"shaders/grade.wgsl"
+                    original=shader.read_bytes()
+                    shader.write_text("return vec3f(1.0, 0.3, 0.08) * rgb;",encoding="utf-8")
+                    assert live("reload","--locale","en","--light","dusk","--navigation","astar")["changed"]
+                    tinted=live("capture")
+                    assert digest(tinted)!=digest(baseline) and digest(tinted,"maps.br")==digest(baseline,"maps.br")
+                    shader.write_text("return invalidShader + rgb;",encoding="utf-8")
+                    assert "grade.wgsl" in live("reload",ok=False)["error"]
+                    assert digest(live("capture"))==digest(tinted)
+                    shader.write_bytes(original)
+                    assert live("reload","--undo")["contract"]==jobs[0]["contract"]
+                    assert digest(live("capture"))==digest(baseline)
+                    evidence["shaderRollback"]=True
                     # A compatible C# edit should change what the pending command does, not
                     # the current pose, parcel ownership or the command queue.
                     world=root/"code/World.cs"

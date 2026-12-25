@@ -12,7 +12,7 @@ internal sealed class Mcp(IReadOnlyList<ActionSpec> actions)
     const long MaxTick = 10_000_000_000;
     static readonly string[] Legacy = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
     static readonly string[] Versions = [Current, .. Legacy];
-    static readonly object Server = new { name = "forge", version = "0.2.0" };
+    static readonly object Server = new { name = "forge", version = "0.3.0" };
     static readonly object Capabilities = new { tools = new { listChanged = false } };
     static readonly JsonElement Empty = JsonSerializer.SerializeToElement(new { });
 

@@ -11,6 +11,7 @@ internal sealed partial class Player
     string[] FocusOrder => (Design.Custom ? Design.Card.Focus : VisibleActions).Where(World.CanApply).ToArray();
     void ToggleSound() { audio.Enabled = !audio.Enabled; Invalidate(); }
     void CycleLocale() => UpdateProject(Design.Overrides with { Locale = Design.Locale == "ru" ? "en" : "ru" });
+    void CycleView() => UpdateProject(Design.Overrides with { View = StudioDesign.Views[(Design.Mode+1)%StudioDesign.Views.Length] });
     void CycleLight() => UpdateProject(Design.Overrides with { Light = Design.Lights[(Array.IndexOf(Design.Lights, Design.Light) + 1) % Design.Lights.Length] });
     void CycleNavigation() => UpdateProject(Design.Overrides with { Navigation = Design.Navigation == "bfs" ? "astar" : "bfs" });
 
@@ -50,7 +51,7 @@ internal sealed partial class Player
         if (!actor.TryGetProperty("route", out var route) || !actor.TryGetProperty("position", out var position)) return;
         PointF Project(JsonElement xyz)
         {
-            var point = Vector3.Transform(new Vector3(xyz[0].GetSingle(), .06f, xyz[2].GetSingle()), view.Matrix);
+            var point = Vector3.Transform(new Vector3(xyz[0].GetSingle(), World.Flat?xyz[1].GetSingle():.06f, xyz[2].GetSingle()), view.Matrix);
             return new(viewport.Left + (point.X + 1) * viewport.Width * .5f, viewport.Top + (1 - point.Y) * viewport.Height * .5f);
         }
         var state = canvas.Save();

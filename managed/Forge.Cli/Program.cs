@@ -16,7 +16,7 @@ internal sealed class Args
         {
             string key = input[i];
             if (!key.StartsWith("--", StringComparison.Ordinal)) { args.Add(key); continue; }
-            if (key is "--3d" or "--dev" or "--release" or "--live" or "--ui" or "--render" or "--inspect" or "--record" or "--help" or "--inputs" or "--undo" or "--route" or "--compare") flags.Add(key, "1");
+            if (key is "--2d" or "--3d" or "--dev" or "--release" or "--live" or "--ui" or "--render" or "--inspect" or "--record" or "--help" or "--inputs" or "--undo" or "--route" or "--compare" or "--pose") flags.Add(key, "1");
             else if (++i < input.Length && !input[i].StartsWith("--")) flags.Add(key, input[i]);
             else throw new ArgumentException("Expected value for " + key);
         }
@@ -28,7 +28,7 @@ internal sealed class Args
 }
 internal static class Program
 {
-    internal static readonly string[] Commands = ["doctor", "create NAME --3d [--sample depot|cleanup]", "validate", "run", "actions", "inspect world", "inspect entity ID", "command ACTION [--x X --z Z] [--expected REV] [--id KEY] [--at TICK]", "simulate --ticks N | --days N", "capture [--ui]", "inspect pixel X Y --frame ID", "snapshot NAME", "fork NAME [--point POINT | --tick N]", "switch NAME", "branches", "replay", "context ID", "profile --duration N", "benchmark --render --frames N", "mcp", "build windows --release | --dev"];
+    internal static readonly string[] Commands = ["doctor", "create NAME [--2d|--3d] [--sample depot|cleanup|orbit]", "validate", "run", "actions", "inspect world", "inspect entity ID", "command ACTION [--x X --z Z] [--expected REV] [--id KEY] [--at TICK]", "simulate --ticks N | --days N", "capture [--ui]", "inspect pixel X Y --frame ID", "snapshot NAME", "fork NAME [--point POINT | --tick N]", "switch NAME", "branches", "replay", "context ID", "profile --duration N", "benchmark --render --frames N", "mcp", "build windows --release | --dev"];
     [STAThread]
     static int Main(string[] args)
     {
@@ -52,10 +52,10 @@ internal static class Program
             Console.OutputEncoding = new UTF8Encoding(false);
             Console.InputEncoding = new UTF8Encoding(false);
             var cfg = new Args(args);
-            if (cfg.Op == "help") return Print(new { engine = "Forge", commands = Commands.Concat(["ui-check", "video [--ui] [--from N --to N]", "support preview | save | replay FILE [--inputs]", "design", "reload --live [--undo]", "compare A B", "capture --ui [--route] [--compare]"]), options = new[] { "--project PATH", "--session NAME", "--locale ru|en", "--light day|dusk|night", "--navigation bfs|astar" } });
+            if (cfg.Op == "help") return Print(new { engine = "Forge", commands = Commands.Concat(["ui-check", "video [--ui] [--from N --to N]", "support preview | save | replay FILE [--inputs]", "design", "reload --live [--undo]", "compare A B", "capture --ui [--route] [--compare]"]), options = new[] { "--project PATH", "--session NAME", "--locale ru|en", "--light day|dusk|night", "--view color|normals|depth|ao|light", "--navigation bfs|astar" } });
             if (cfg.Op == "doctor") return Print(new
             {
-                engine = "0.2.0",
+                engine = "0.3.0",
                 kernel = Kernel.Abi,
                 managed = Environment.Version.ToString(),
                 architecture = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture.ToString(),
@@ -63,7 +63,13 @@ internal static class Program
                 renderer = File.Exists(Path.Combine(Project.Home, "forge_renderer.dll")),
                 platform = "windows-x64"
             });
-            if (cfg.Op == "create") return Print(Project.Scaffold(cfg[1], cfg.Get("sample") ?? "depot"));
+            if (cfg.Op == "create")
+            {
+                string sample=cfg.Get("sample") ?? (cfg.Has("2d")?"orbit":"depot");
+                if ((cfg.Has("2d") && sample!="orbit") || (cfg.Has("3d") && sample=="orbit"))
+                    throw new ArgumentException("Sample and dimension do not match");
+                return Print(Project.Scaffold(cfg[1],sample));
+            }
             string name = Check.Id(cfg.Get("session") ?? "main");
             string root = Path.GetFullPath(cfg.Get("project") ?? Project.Default);
             if (cfg.Has("live")) return Bridge.Client(root, name, args, cfg.Op == "mcp");
@@ -89,7 +95,7 @@ internal static class Program
             {
                 ApplicationConfiguration.Initialize();
                 host.PrepareInteractive();
-                using var player = new Player(s, host, p, cfg.Has("compare"), cfg.Has("route"));
+                using var player = new Player(s, host, p, cfg.Has("compare"), cfg.Has("route"),cfg.Has("pose"));
                 Application.Run(player); host.Save(); return 0;
             }
             return Print(host.Execute(cfg));

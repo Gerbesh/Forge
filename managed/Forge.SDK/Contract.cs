@@ -17,6 +17,8 @@ public record Input(string Action, int X = 0, int Z = 0, JsonElement? Data = nul
 // Instances must be independent. No graphics device is required to replay a game.
 public interface IGame
 {
+    bool Flat => false;
+    Input? PickAction(uint id) => null;
     void Configure(GameContent content) { }
     Vertex[] Triangles(uint selected, int lod) => Triangles(selected);
     GameInfo Info { get; }

@@ -7,7 +7,7 @@ namespace Forge;
 
 internal sealed class View
 {
-    [DllImport("forge_renderer")] static extern unsafe int forge_render_lit(uint w, uint h, Vertex* v, uint count, float* camera, byte* pixels, uint* ids, float* depth, float* light);
+    [DllImport("forge_renderer")] static extern unsafe int forge_render_frame(uint w, uint h, Vertex* v, uint count, float* camera, byte* pixels, uint* ids, float* depth, float* light,uint flags,byte* grade,uint gradeLength);
     static readonly float[] Neutral = [1, 1, 1, 1, 1, 1, 1, 1];
     internal StudioDesign? Design { get; set; }
     public int Lod { get; private set; }
@@ -35,14 +35,19 @@ internal sealed class View
         offset.Y += elevation;
         float w = shot.Span * Math.Max(1f, (float)width / height / 1.82f) / zoom;
         Matrix = Matrix4x4.CreateLookAt(shot.Focus + offset, shot.Focus, Vector3.UnitY) * Matrix4x4.CreateOrthographic(w, w * height / width, 0.1f, 150f);
+        if (game.Flat)
+            Matrix = Matrix4x4.CreateLookAt(shot.Focus + new Vector3(0,0,20), shot.Focus, Vector3.UnitY)
+                * Matrix4x4.CreateOrthographic(w, w * height / width, .1f, 150f);
         var mat = Matrix;
         Lod = zoom < .82f ? 1 : 0;
         Vertex[] vertices = game.Triangles(selected, Lod);
         Triangles = vertices.Length / 3;
         fixed (Vertex* v = vertices) fixed (byte* px = Bgra) fixed (uint* map = Ids) fixed (float* z = Depth)
         {
-            fixed (float* light = Design?.Lighting ?? Neutral)
-                if (forge_render_lit((uint)width, (uint)height, v, (uint)vertices.Length, (float*)&mat, px, ids ? map : null, depth ? z : null, light) != 0)
+            byte[] grade=Design?.Grade??[];
+            uint flags=(uint)(Design?.Mode??0) | (game.Flat?256u:0u);
+            fixed (float* light = Design?.Lighting ?? Neutral) fixed(byte* effect=grade)
+                if (forge_render_frame((uint)width, (uint)height, v, (uint)vertices.Length, (float*)&mat, px, ids ? map : null, depth ? z : null, light,flags,effect,(uint)grade.Length) != 0)
                     throw new InvalidOperationException(Marshal.PtrToStringUTF8(forge_renderer_error()));
         }
     }
@@ -134,6 +139,7 @@ internal static class Frames
             worldHash = game.Hash(),
             contract = s.Contract,
             design = view.Design?.Report,
+            renderer = game.Flat?"2d":"3d",
             lod = view.Lod,
             png,
             device = View.Device,
