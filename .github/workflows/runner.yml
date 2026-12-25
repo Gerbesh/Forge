@@ -14,6 +14,8 @@ on:
       - 'tools/build.py'
       - 'tools/build_runner.py'
       - 'tests/runner_test.py'
+      - 'tests/support_case.py'
+      - 'tests/cases/**'
 permissions:
   contents: read
 
@@ -46,6 +48,8 @@ jobs:
         run: python -B tools/build_runner.py
       - name: Validate projects, five scenarios, branches, MCP and Linux frames
         run: python -B tests/runner_test.py --report out/runner-check.json ${{ runner.os == 'Linux' && '--render' || '' }}
+      - name: Replay the synthetic Windows upgrade and locate a dropped command
+        run: python -B tests/support_case.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: runner-${{ matrix.host }}

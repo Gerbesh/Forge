@@ -6,7 +6,7 @@ namespace Forge;
 
 // An explicit, inspectable local artifact. No user names, request IDs, directory
 // names, raw game snapshots, free text, client keys or network operations.
-internal static class Diagnostics
+internal static partial class Diagnostics
 {
     sealed record Event(long Issued, long At, string Action, int X, int Z);
     sealed record Packet(int Schema, string Project, string Contract, int Hz, string Navigation, long Tick, string Hash, Event[]? Inputs);
@@ -20,7 +20,9 @@ internal static class Diagnostics
     internal static object Handle(Project project, Session session, string state, Args a)
     {
         if (a[1] == "replay") return Replay(project, a[2]);
-        if (a[1] is not ("preview" or "save")) throw new ArgumentException("Expected preview, save or replay");
+        if (a[1] == "verify") return Verify(project,a[2]);
+        if (a[1] is not ("preview" or "save" or "review" or "export"))
+            throw new ArgumentException("Expected preview, save, replay, review, export or verify");
         Event[]? inputs = null;
         if (a.Has("inputs"))
         {
@@ -33,6 +35,7 @@ internal static class Diagnostics
                 }).ToArray();
         }
         var packet = new Packet(1, project.Id, project.Contract, project.Hz, project.Design.Navigation, session.Game.Tick, session.Game.Hash(), inputs);
+        if (a[1] is "review" or "export") return Review(project,state,packet,a);
         if (a[1] == "preview") return new { packet, saved = false, sent = false };
         string file = Path.Combine(state, "reports", Guid.NewGuid().ToString("N") + ".json");
         var data = JsonSerializer.SerializeToUtf8Bytes(packet, Strict);

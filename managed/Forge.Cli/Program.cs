@@ -53,7 +53,7 @@ internal static class Program
             Console.OutputEncoding = new UTF8Encoding(false);
             Console.InputEncoding = new UTF8Encoding(false);
             var cfg = new Args(args);
-            if (cfg.Op == "help") return Print(new { engine = "Forge", commands = Commands.Concat(["ui-check", "video [--ui] [--from N --to N]", "support preview | save | replay FILE [--inputs]", "design", "reload --live [--undo]", "compare A B", "capture --ui [--route] [--compare]"]), options = new[] { "--project PATH", "--session NAME", "--locale ru|en", "--light day|dusk|night", "--view color|normals|depth|ao|light", "--bloom on|off", "--navigation bfs|astar" } });
+            if (cfg.Op == "help") return Print(new { engine = "Forge", commands = Commands.Concat(["ui-check", "video [--ui] [--from N --to N]", "support preview | save | replay FILE [--inputs]", "support review | export --confirm DIGEST [--inputs] [--edition-step N] | verify FILE", "design", "reload --live [--undo]", "compare A B", "capture --ui [--route] [--compare]"]), options = new[] { "--project PATH", "--session NAME", "--locale ru|en", "--light day|dusk|night", "--view color|normals|depth|ao|light", "--bloom on|off", "--navigation bfs|astar" } });
             if (cfg.Op == "doctor") return Print(new
             {
                 engine = "0.4.0",
@@ -75,6 +75,7 @@ internal static class Program
             string root = Path.GetFullPath(cfg.Get("project") ?? Project.Default);
             if (cfg.Has("live")) return Bridge.Client(root, name, args, cfg.Op == "mcp");
             var p = new Project(root, Preferences.From(cfg));
+            if (cfg.Op=="support" && cfg[1]=="verify") return Print(Diagnostics.Verify(p,cfg[2]));
             if (cfg.Op == "validate") { p.Design.Validate(p.Create()); return Print(ProjectGraph.Validate(root)); }
             if (cfg.Op == "ui-check") { p.Design.Validate(p.Create()); return Print(new { ok = true, locales = new[] { "ru", "en" }, screen = "order", design = p.Design.Report }); }
             if (cfg.Op == "build")

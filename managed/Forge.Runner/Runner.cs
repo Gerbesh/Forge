@@ -46,6 +46,7 @@ internal static class Runner
             return Project.Scaffold(a[1],sample);
         }
         using var project = Open(a);
+        if (a.Op=="support" && a[1]=="verify") return Diagnostics.Verify(project,a[2]);
         if (a.Op=="validate") return ProjectGraph.Validate(project.Root);
         return WithSession(project,a,(session,host) => a.Op=="scenario"
             ? Scenario(project, session, host, a)
