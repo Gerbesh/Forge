@@ -85,7 +85,8 @@ public static partial class Scene
 
     static void Parcel(Mesh m,float y,float z)
     {
-        Carton(m,0,y,z,.45f,.31f,.324f,0xECAF65);
+        var size=CourierPose.ParcelSize;
+        Carton(m,0,y,z,size.X,size.Y,size.Z,0xECAF65);
         m.Mark(.12f,y+.318f,z+.015f,.102f,.147f,Snow);
         m.Mark(.12f,y+.32f,z+.044f,.078f,.033f,Edge);
     }
@@ -94,38 +95,24 @@ public static partial class Scene
     {
         const int jacket=0x04BED5, trim=0x057A98, pants=0x19334F;
         const int sole=0x0B2132, skin=0xF3AB77, hair=0x572F28, glove=0x15344E;
-        float phase=(w.Tick%10)*MathF.Tau/10;
-        float step=w.Moving?MathF.Sin(phase):0;
-        float bounce=w.Moving?.052f*MathF.Abs(MathF.Cos(phase)):0;
-        // Ease the pickup and delivery along the last part of the track. Use only
-        // simulation coordinates so that a restored tick shows exactly the same pose.
-        float yaw=w.Moving||w.Carrying?w.Facing:.57f;
-        float transfer=0;
-        if(w.Carrying && w.Moving && w.CourierZ==0 && MathF.Sin(yaw)>.99f)
-        {
-            float t=Math.Clamp((MathF.Abs(w.CourierX)-5.25f)/.75f,0,1);
-            transfer=t*t*(3-2*t);
-            if(w.CourierX<0) yaw-=MathF.PI*transfer;
-        }
-        float hip=.548f+bounce;
-        m.At(7,w.CourierX,w.CourierZ,yaw);
+        var pose=CourierPose.Sample(w);
+        float hip=pose.Pelvis.Position.Y;
+        m.At(7,pose.Root.Position.X,pose.Root.Position.Z,pose.Yaw);
         for(int side=-1;side<=1;side+=2)
         {
-            float stride=.253f*step*side;
-            float lift=w.Moving?MathF.Max(0,MathF.Cos(phase)*side)*.141f:0;
-            float x=side*.128f;
-            float kneeZ=stride*.42f+lift*.6f+.045f;
-            float kneeY=.33f+lift*.48f;
-            m.Rod(new(x,hip,-.017f),new(x,kneeY,kneeZ),.104f,pants,9,.095f);
-            m.Rod(new(x,kneeY,kneeZ),new(x,.13f+lift,stride),.094f,pants,9,.081f);
-            m.Box(x,kneeY,kneeZ+.061f,.147f,.129f,.105f,Steel,.031f);
-            m.Box(x,.061f+lift,stride+.033f,.205f,.098f,.324f,sole,.026f);
-            m.Box(x,.132f+lift,stride+.033f,.196f,.132f,.299f,0x995032,.046f);
-            m.Box(x,.158f+lift,stride+.089f,.164f,.064f,.092f,Brass,.019f);
+            var limb=side<0?pose.Left:pose.Right;
+            var leg=limb.Leg;
+            var foot=limb.Sole;
+            m.Rod(leg.Root,leg.Joint,.104f,pants,9,.095f);
+            m.Rod(leg.Joint,leg.Tip,.094f,pants,9,.081f);
+            m.Box(leg.Joint.X,leg.Joint.Y,leg.Joint.Z+.061f,.147f,.129f,.105f,Steel,.031f);
+            m.Box(foot.X,foot.Y+.049f,foot.Z+.033f,.205f,.098f,.324f,sole,.026f);
+            m.Box(foot.X,foot.Y+.12f,foot.Z+.033f,.196f,.132f,.299f,0x995032,.046f);
+            m.Box(foot.X,foot.Y+.146f,foot.Z+.089f,.164f,.064f,.092f,Brass,.019f);
         }
 
         m.Box(0,hip,.002f,.438f,.191f,.303f,pants,.061f);
-        m.Box(0,hip+.259f,0,.493f,.438f,.338f,jacket,.075f);
+        m.Box(0,pose.Chest.Position.Y,0,.493f,.438f,.338f,jacket,.075f);
         m.Box(0,hip+.082f,-.01f,.472f,.076f,.356f,glove,.026f);
         m.Box(0,hip+.154f,0,.498f,.066f,.349f,Gold,.022f);
         m.Box(0,hip+.264f,.167f,.034f,.337f,.021f,trim);
@@ -135,27 +122,23 @@ public static partial class Scene
         m.Box(0,hip+.272f,-.284f,.309f,.284f,.124f,trim,.038f);
         m.Box(0,hip+.264f,-.35f,.254f,.049f,.026f,Gold);
 
-        float loadY=hip+.115f;
-        if(w.Carrying) Parcel(m,loadY+(.864f-loadY)*transfer,.342f+.378f*transfer);
+        if(pose.Holding) Parcel(m,pose.ParcelBottom.Y,pose.ParcelBottom.Z);
         for(int s=-1;s<=1;s+=2)
         {
-            float reach=w.Carrying?.336f+.235f*transfer:.028f-.22f*step*s;
-            float handY=hip+(w.Carrying?.178f+.178f*transfer:-.074f+.05f*MathF.Abs(step));
-            float elbowY=hip+(w.Carrying?.175f:.142f);
-            float elbowZ=w.Carrying?.075f+.179f*transfer:reach*.62f-.025f;
-            float handX=s*(w.Carrying?.24f:.312f);
-            m.Rod(new(s*.211f,hip+.379f,.003f),new(s*.327f,elbowY,elbowZ),.114f,jacket,10,.09f);
-            m.Oval(s*.24f,hip+.35f,.004f,.097f,.104f,.105f,jacket,8,5);
-            m.Rod(new(s*.327f,elbowY,elbowZ),new(handX,handY,reach),.086f,trim,10,.073f);
-            m.Oval(s*.327f,elbowY,elbowZ,.089f,.089f,.089f,trim,8,5);
-            m.Oval(handX,handY,reach,.079f,.085f,.097f,glove,9,5);
-            m.Oval(handX,handY+.054f,reach+.012f,.056f,.047f,.052f,Gold,8,4);
+            var arm=(s<0?pose.Left:pose.Right).Arm;
+            var hand=arm.Tip;
+            m.Rod(arm.Root,arm.Joint,.114f,jacket,10,.09f);
+            m.Oval(s*.24f,hip+.35f,arm.Root.Z,.097f,.104f,.105f,jacket,8,5);
+            m.Rod(arm.Joint,hand,.086f,trim,10,.073f);
+            m.Oval(arm.Joint.X,arm.Joint.Y,arm.Joint.Z,.089f,.089f,.089f,trim,8,5);
+            // Cardinal vertices on the glove meet the flat sides of the actual carton.
+            m.Oval(hand.X,hand.Y,hand.Z,CourierPose.GloveRadius,.085f,.097f,glove,12,6);
+            m.Oval(hand.X,hand.Y+.054f,hand.Z+.012f,.056f,.047f,.052f,Gold,8,4);
         }
 
         // Oversized helmet, visor and earmuffs keep the courier legible at warehouse scale.
-        float head=hip+.702f;
-        float turn=w.Moving?-.045f*step:w.State=="Blocked"?-.3f:0;
-        m.At(7,w.CourierX,w.CourierZ,yaw+turn);
+        float head=pose.Head.Position.Y;
+        m.At(7,pose.Root.Position.X,pose.Root.Position.Z,pose.Yaw+pose.HeadTurn);
         m.Rod(new(0,hip+.375f,0),new(0,hip+.65f,0),.142f,hair);
         m.Rod(new(0,hip+.426f,0),new(0,hip+.499f,0),.212f,trim,12);
         m.Oval(0,head,-.048f,.299f,.281f,.286f,hair,14,8);

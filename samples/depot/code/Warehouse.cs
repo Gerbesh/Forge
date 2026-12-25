@@ -1,4 +1,5 @@
 using Forge;
+using System.Text.Json;
 namespace Depot;
 
 public sealed class Warehouse : IGame
@@ -36,6 +37,12 @@ public sealed class Warehouse : IGame
     public string Hash()=>world.Hash();
     public object Inspect(uint id)
     {
+        if(id==7)
+        {
+            var actor=JsonSerializer.SerializeToNode(world.Inspect(id),Wire.Json)!.AsObject();
+            actor["pose"]=JsonSerializer.SerializeToNode(CourierPose.Sample(world).Describe(Tick),Wire.Json);
+            return actor;
+        }
         if(PickCell(id) is Cell c) return new {id,kind="floor",position=new[]{c.X,0,c.Z},free=world.CanPlace(c.X,c.Z)};
         if(id>=2000) return new {id,kind="scenery"};
         if(rack!=null && id is >=100 and <=252)
