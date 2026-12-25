@@ -1,0 +1,76 @@
+struct Scene {
+    clip: mat4x4f,
+    light_clip: mat4x4f,
+    world: mat4x4f,
+    sun: vec4f,
+    eye: vec4f,
+};
+@group(0) @binding(0) var<uniform> scene: Scene;
+@group(0) @binding(1) var color: texture_2d<f32>;
+@group(0) @binding(2) var depths: texture_depth_2d;
+@group(0) @binding(3) var normals: texture_2d<f32>;
+@group(0) @binding(4) var smooth_sampler: sampler;
+
+@vertex fn vertex(@builtin(vertex_index) ix: u32) -> @builtin(position) vec4f {
+    return vec4f(vec2f(f32(ix & 2u), f32((ix << 1u) & 2u)) * 2. - 1., 0., 1.);
+}
+fn to_world(uv: vec2f, depth: f32) -> vec3f {
+    let v = scene.world * vec4f(uv * vec2f(2.,-2.) + vec2f(-1.,1.), depth, 1.);
+    return v.xyz / v.w;
+}
+
+fn contact(uv: vec2f, q: vec2i, dims: vec2f, normal: vec4f) -> f32 {
+    if (normal.w < 0.5) {return 1.;}
+    let depth = textureLoad(depths, q, 0);
+    let p = to_world(uv, depth);
+    let n = normal.xyz * 2. - 1.;
+    let dx = length(to_world(uv + vec2f(1. / dims.x, 0.), depth) - p);
+    let radius = clamp(0.26 / max(dx, 0.0001), 2., 38.);
+    var sum = 0.;
+    // Deterministic spiral prevents temporal noise in paused frames.
+    var ray = vec2f(1.,0.);
+    for (var i = 0; i < 12; i++) {
+        let d = vec2i(round(ray * (0.9 + radius * (f32(i) / 12.))));
+        let coord = clamp(q + d, vec2i(0), vec2i(dims) - 1);
+        let point = to_world((vec2f(coord) + 0.5) / dims, textureLoad(depths,coord,0));
+        let v = point - p;
+        let dist = max(length(v), 0.001);
+        let weight = max(0., 1. - dist * dist * 5.);
+        sum += weight * max(0., dot(n,v) / dist - 0.085);
+        ray = mat2x2f(vec2f(-0.73737,0.67549),vec2f(-0.67549,-0.73737)) * ray;
+    }
+    return max(0.52, 1. - sum * 0.16);
+}
+
+fn sample_rgb(uv: vec2f) -> vec3f {
+    return textureSampleLevel(color, smooth_sampler, uv, 0.).rgb;
+}
+fn luma(c: vec3f) -> f32 {
+    return sqrt(max(0., dot(c, vec3f(0.299,0.587,0.114))));
+}
+fn smooth_edges(uv: vec2f, texel: vec2f) -> vec3f {
+    let c = sample_rgb(uv);
+    let nw = luma(sample_rgb(uv - texel));
+    let ne = luma(sample_rgb(uv + texel * vec2f(1.,-1.)));
+    let sw = luma(sample_rgb(uv + texel * vec2f(-1.,1.)));
+    let se = luma(sample_rgb(uv + texel));
+    let lo = min(luma(c),min(min(nw,ne),min(sw,se)));
+    let hi = max(luma(c),max(max(nw,ne),max(sw,se)));
+    if (hi-lo < max(0.052, hi*0.14)) {return c;}
+    let dir = vec2f(sw+se-nw-ne, nw+sw-ne-se);
+    let damp = max(0.01, (nw+ne+sw+se)*0.035);
+    let stride = texel * clamp(dir / (min(abs(dir.x),abs(dir.y)) + damp), vec2f(-5.), vec2f(5.));
+    let a = (sample_rgb(uv + stride/6.) + sample_rgb(uv - stride/6.)) * 0.5;
+    let b = a * 0.5 + (sample_rgb(uv + stride*0.5) + sample_rgb(uv - stride*0.5)) * 0.25;
+    let result = select(b,a,luma(b)<lo || luma(b)>hi);
+    return mix(c,result,0.78);
+}
+@fragment fn resolve(@builtin(position) p: vec4f) -> @location(0) vec4f {
+    let dims = vec2f(textureDimensions(color));
+    let uv = p.xy / dims;
+    let q = vec2i(p.xy);
+    let normal = textureLoad(normals,q,0);
+    let occlusion = contact(uv,q,dims,normal);
+    let rgb = smooth_edges(uv,1. / dims);
+    return vec4f(rgb * occlusion, 1.);
+}

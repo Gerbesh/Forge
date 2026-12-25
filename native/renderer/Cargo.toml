@@ -1,0 +1,18 @@
+[package]
+name = "forge-renderer"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "forge_renderer"
+crate-type = ["cdylib"]
+
+[dependencies]
+wgpu = { version = "24.0.5", default-features = false, features = ["dx12", "wgsl"] }
+pollster = "0.4"
+glam = "0.30"
+bytemuck = "1"
+
+[profile.release]
+opt-level = 2

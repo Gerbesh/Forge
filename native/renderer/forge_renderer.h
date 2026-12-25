@@ -1,0 +1,36 @@
+#ifndef FORGE_RENDERER_H
+#define FORGE_RENDERER_H
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct ForgeVertex {
+    float position[3]; /* world-space, Y up */
+    float normal[3];
+    float color[3]; /* sRGB [0,1], a component >1.001 selects unlit */
+    uint32_t id; /* flat per triangle, 0 reserved for background */
+} ForgeVertex;
+
+/* Returns zero on success. The caller owns all buffers. Vertices are an
+   unindexed triangle list. view_projection is a column-major matrix acting
+   on column vectors (equivalent to raw System.Numerics row-vector layout).
+   Each output requires width * height * 4 bytes, top-left origin, no padding.
+   ids and depth may independently be NULL. Depth range is 0..1. */
+int32_t forge_render(uint32_t width, uint32_t height,
+                     const ForgeVertex *vertices, uint32_t vertex_count,
+                     const float *view_projection, uint8_t *bgra,
+                     uint32_t *ids, float *depth);
+
+/* Copy these thread-local strings before the next render or shutdown. */
+const char *forge_renderer_info(void);
+const char *forge_renderer_error(void);
+/* Last GPU frame and individual pass times in ms. -1 if unavailable.
+   Pass 0: shadow map. Pass 1: lit geometry. Pass 2: final composition. */
+double forge_gpu_ms(void);
+double forge_gpu_pass_ms(uint32_t pass);
+void forge_renderer_shutdown(void);
+#ifdef __cplusplus
+}
+#endif
+#endif

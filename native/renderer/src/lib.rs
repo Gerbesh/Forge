@@ -1,0 +1,137 @@
+//! Synchronous offscreen C ABI. An instance is shared across calls, while status
+//! and profiling information are local to the thread making the last call.
+mod gpu;
+use glam::Mat4;
+use std::cell::{Cell, RefCell};
+use std::ffi::{CString, c_char};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Mutex;
+
+static GPU: Mutex<Option<gpu::Gpu>> = Mutex::new(None);
+thread_local! {
+    static ERROR:RefCell<CString>=RefCell::new(CString::default());
+    static INFO:RefCell<CString>=RefCell::new(CString::new("Not initialized").unwrap());
+    static PROFILE:Cell<[f64;4]>=const {Cell::new([-1.;4])};
+}
+
+#[repr(C)]
+pub struct Vertex {
+    position: [f32; 3],
+    normal: [f32; 3],
+    color: [f32; 3],
+    id: u32,
+}
+const _: () = assert!(std::mem::size_of::<Vertex>() == 40);
+
+#[unsafe(no_mangle)]
+pub extern "C" fn forge_renderer_info() -> *const c_char {
+    INFO.with_borrow(|s| s.as_ptr())
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn forge_renderer_error() -> *const c_char {
+    ERROR.with_borrow(|s| s.as_ptr())
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn forge_gpu_ms() -> f64 {
+    PROFILE.get()[0]
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn forge_gpu_pass_ms(pass: u32) -> f64 {
+    PROFILE.get().get(1 + pass as usize).copied().unwrap_or(-1.)
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn forge_renderer_shutdown() {
+    let _ = catch_unwind(|| {
+        let mut gpu = GPU.lock().unwrap_or_else(|e| e.into_inner());
+        *gpu = None;
+        INFO.set(CString::new("Not initialized").unwrap());
+        PROFILE.set([-1.; 4]);
+    });
+}
+
+fn message(s: &str) -> CString {
+    CString::new(s.replace('\0', " ")).unwrap_or_default()
+}
+
+/// # Safety
+/// All non-null output pointers must be writable and disjoint, with at least
+/// width * height * 4 bytes each. The 16 matrix floats and count vertices must
+/// remain readable and unmoved for the entire call. See forge_renderer.h.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn forge_render(
+    width: u32,
+    height: u32,
+    vertices: *const Vertex,
+    count: u32,
+    view_projection: *const f32,
+    bgra: *mut u8,
+    ids: *mut u32,
+    depth: *mut f32,
+) -> i32 {
+    PROFILE.set([-1.; 4]);
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
+        if width == 0 || height == 0 || width > 8192 || height > 8192 || width * height > 16_777_216
+        {
+            return Err("Invalid frame dimensions (maximum 8192 per side and 16 Mi pixels)".into());
+        }
+        if count > 6_000_000 || !count.is_multiple_of(3) {
+            return Err("Invalid triangle list size".into());
+        }
+        if bgra.is_null() || view_projection.is_null() || (count != 0 && vertices.is_null()) {
+            return Err("A required buffer pointer is null".into());
+        }
+        let matrix =
+            Mat4::from_cols_array(&unsafe { view_projection.cast::<[f32; 16]>().read_unaligned() });
+        if !matrix.is_finite() || matrix.determinant() == 0. {
+            return Err("Non-finite or singular view-projection matrix".into());
+        }
+        let bytes = if count == 0 {
+            &[][..]
+        } else {
+            unsafe {
+                std::slice::from_raw_parts(
+                    vertices.cast::<u8>(),
+                    count as usize * std::mem::size_of::<Vertex>(),
+                )
+            }
+        };
+        let mut gpu = GPU.lock().unwrap_or_else(|e| e.into_inner());
+        if gpu.is_none() {
+            *gpu = Some(gpu::Gpu::new()?);
+        }
+        let gpu = gpu.as_mut().unwrap();
+        let profile = gpu.render(
+            width,
+            height,
+            bytes,
+            matrix,
+            [bgra, ids.cast(), depth.cast()],
+        )?;
+        INFO.set(message(&gpu.info));
+        PROFILE.set(profile);
+        Ok(())
+    }));
+    match result {
+        Ok(Ok(())) => {
+            ERROR.set(CString::default());
+            0
+        }
+        Ok(Err(e)) => {
+            ERROR.set(message(&e));
+            1
+        }
+        Err(e) => {
+            let reason = e
+                .downcast_ref::<String>()
+                .map(|s| s.as_str())
+                .or_else(|| e.downcast_ref::<&str>().copied())
+                .unwrap_or("Renderer failure");
+            forge_renderer_shutdown();
+            ERROR.set(message(reason));
+            2
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,93 @@
+struct Scene {
+    clip: mat4x4f,
+    light_clip: mat4x4f,
+    world: mat4x4f,
+    sun: vec4f,
+    eye: vec4f,
+};
+@group(0) @binding(0) var<uniform> scene: Scene;
+@group(0) @binding(1) var shadow_map: texture_depth_2d;
+@group(0) @binding(2) var shadow_sampler: sampler_comparison;
+
+struct Vertex {
+    @location(0) point: vec3f,
+    @location(1) normal: vec3f,
+    @location(2) tint: vec3f,
+    @location(3) id: u32,
+};
+struct Interpolated {
+    @builtin(position) pos: vec4f,
+    @location(0) world: vec3f,
+    @location(1) normal: vec3f,
+    @location(2) color: vec3f,
+    @location(3) @interpolate(flat) id: u32,
+};
+
+@vertex fn shadow(v: Vertex) -> @builtin(position) vec4f {
+    return scene.light_clip * vec4f(v.point, 1.);
+}
+
+@vertex fn vertex(v: Vertex) -> Interpolated {
+    var p: Interpolated;
+    p.pos = scene.clip * vec4f(v.point, 1.);
+    p.world = v.point;
+    p.normal = v.normal;
+    let c = max(v.tint, vec3f(0.));
+    p.color = select(pow((c + 0.055) / 1.055, vec3f(2.4)), c / 12.92, c <= vec3f(0.04045));
+    p.id = v.id;
+    return p;
+}
+
+fn light_visibility(pt: vec3f, normal: vec3f, ndl: f32) -> f32 {
+    // Bias measured in world units. Move grazing receivers farther off the plane.
+    let p = scene.light_clip * vec4f(pt + normal * (0.008 + 0.018 * (1. - ndl)), 1.);
+    let uv = p.xy * vec2f(0.5,-0.5) + 0.5;
+    if (p.z <= 0. || p.z >= 1. || any(uv <= vec2f(0.)) || any(uv >= vec2f(1.))) {
+        return 1.;
+    }
+    let texel = 1. / f32(textureDimensions(shadow_map).x);
+    var amount = 0.;
+    // Each tap performs a bilinear comparison. Weights form a separable tent.
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let weight = f32((2 - abs(x)) * (2 - abs(y)));
+            amount += weight * textureSampleCompareLevel(shadow_map, shadow_sampler,
+                uv + vec2f(f32(x), f32(y)) * (texel * 1.36), p.z - 0.00023);
+        }
+    }
+    return amount / 16.;
+}
+
+struct Targets {
+    @location(0) color: vec4f,
+    @location(1) id: u32,
+    @location(2) normal: vec4f,
+};
+@fragment fn shade(p: Interpolated) -> Targets {
+    var n = p.normal * inverseSqrt(max(1.e-10, dot(p.normal, p.normal)));
+    if (dot(n,n) < 0.01) { n = vec3f(0.,1.,0.); }
+    let base = p.color;
+    var out: Targets;
+    out.id = p.id;
+    out.normal = vec4f(n * 0.5 + 0.5, 1.);
+    if (any(base > vec3f(1.001))) {
+        out.color = vec4f(base, 1.);
+        out.normal.a = 0.;
+        return out;
+    }
+    let sun = scene.sun.xyz;
+    let ndl = max(dot(sun,n), 0.);
+    let vis = light_visibility(p.world, n, ndl);
+    let hemi = mix(vec3f(0.325,0.28,0.24), vec3f(0.51,0.565,0.66), n.y * 0.5 + 0.5);
+    // Cool reflected sky on the far side of the silhouette, warm key light.
+    let edge = pow(clamp(1. - abs(dot(n, scene.eye.xyz)),0.,1.), 4.);
+    let sky = hemi + vec3f(0.09,0.115,0.15) * max(dot(n,-sun),0.);
+    let diffuse = sky + vec3f(0.82,0.745,0.61) * ndl * vis;
+    let half_vec = normalize(sun + scene.eye.xyz + vec3f(0.,1.e-6,0.));
+    let spec = pow(max(dot(n,half_vec),0.), 18.) * vis * ndl;
+    let lit = base * diffuse + vec3f(0.025 * spec) + edge * vec3f(0.011,0.015,0.02);
+    // A soft shoulder preserves detail in bright painted surfaces.
+    let rolled = vec3f(1.) - 0.25 * exp(-4. * max(lit - 0.75, vec3f(0.)));
+    out.color = vec4f(select(lit, rolled, lit > vec3f(0.75)), 1.);
+    return out;
+}
