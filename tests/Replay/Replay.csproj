@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <NuGetAudit>false</NuGetAudit>
+    <CoreTarget>$(MSBuildProjectDirectory)/obj/core</CoreTarget>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../managed/Forge.SDK/Forge.SDK.csproj" />
+    <Compile Include="../../samples/depot/code/*.cs" Link="Depot/%(Filename)%(Extension)" />
+  </ItemGroup>
+  <Target Name="BuildOfflineCore" BeforeTargets="CopyFilesToOutputDirectory">
+    <Exec WorkingDirectory="../../native/core" Command="cargo build --quiet --release --locked --offline --target-dir &quot;$(CoreTarget)&quot;" />
+    <Copy SourceFiles="$(CoreTarget)/release/forge_core.dll" DestinationFolder="$(TargetDir)" SkipUnchangedFiles="true" />
+  </Target>
+</Project>

@@ -1,0 +1,8 @@
+[game]
+id = "depot"
+version = "0.1.0"
+engine = "0.1.0"
+schema = 1
+entry = "Depot.Warehouse"
+seed = 42
+ticks_per_second = 20

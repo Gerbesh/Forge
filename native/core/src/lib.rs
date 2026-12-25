@@ -53,6 +53,8 @@ struct Point {
     tick: u64,
     cursor: usize,
     data: String,
+    #[serde(default)]
+    rejection: Option<String>,
 }
 #[derive(Clone, Deserialize, Serialize, Default)]
 struct Branch {
@@ -196,6 +198,7 @@ impl Timeline {
                     tick: 0,
                     cursor: 0,
                     data: field(v, "data")?.into(),
+                    rejection: None,
                 }],
                 ..Default::default()
             };
@@ -244,6 +247,7 @@ impl Timeline {
                     tick: b.tick,
                     cursor: b.log.len(),
                     data: data.into(),
+                    rejection: v["rejection"].as_str().map(str::to_owned),
                 });
                 Ok(json!({"name":id,"tick":b.tick}))
             }

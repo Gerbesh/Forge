@@ -115,8 +115,9 @@ public sealed class Session : IDisposable
         if (result.GetProperty("duplicate").GetBoolean()) return result;
         if (result.GetProperty("at").GetInt64()==Game.Tick)
         {
+            byte[] rollback=Game.Save();
             try { Game.Apply(input); }
-            catch { core.Call(new {op="load",value=before}); throw; }
+            catch { core.Call(new {op="load",value=before}); Game.Restore(rollback); throw; }
         }
         Revision=result.GetProperty("revision").GetInt64(); Dirty=true;
         return result;
@@ -146,14 +147,14 @@ public sealed class Session : IDisposable
     }
     public JsonElement Snapshot(string name)
     {
-        var result=core.Call(new {op="snapshot",branch=Branch,name,data=Game.Save()});Dirty=true;return result;
+        var result=core.Call(new {op="snapshot",branch=Branch,name,data=Game.Save(),rejection=Rejection});Dirty=true;return result;
     }
     IGame Restore(JsonElement plan,out string? rejection)
     {
         var b=plan.GetProperty("base");
         var game=create();game.Restore(b.GetProperty("data").GetBytesFromBase64());
         if (game.Tick!=b.GetProperty("tick").GetInt64()) throw new InvalidDataException("Corrupt snapshot clock");
-        rejection=Run(game,plan);
+        rejection=Run(game,plan)??b.GetProperty("rejection").GetString();
         return game;
     }
     public IGame Read(string branch,long? tick=null,string? point=null,bool cold=false) =>
