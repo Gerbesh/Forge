@@ -1,0 +1,10 @@
+.work/
+out/
+**/target/
+**/bin/
+**/obj/
+**/.forge/
+**/dist/
+*.user
+.vs/
+**/__pycache__/

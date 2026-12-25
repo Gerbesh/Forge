@@ -1,0 +1,175 @@
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Microsoft.Win32.SafeHandles;
+
+namespace Forge;
+
+public static class Wire
+{
+    public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
+    {
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        IncludeFields = true
+    };
+    public static string Text(object o) => JsonSerializer.Serialize(o, Json);
+    public static string Digest(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
+    public static void Atomic(string path, byte[] bytes)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+        var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            { stream.Write(bytes); stream.Flush(true); }
+            File.Move(temp, path, true);
+        }
+        finally { File.Delete(temp); }
+    }
+}
+
+public sealed class Kernel : SafeHandleZeroOrMinusOneIsInvalid
+{
+    [DllImport("forge_core")] static extern uint forge_abi_version();
+    [DllImport("forge_core")] static extern IntPtr forge_open();
+    [DllImport("forge_core")] static extern IntPtr forge_call(Kernel handle, [MarshalAs(UnmanagedType.LPUTF8Str)] string json);
+    [DllImport("forge_core")] static extern void forge_free(IntPtr ptr);
+    [DllImport("forge_core")] static extern void forge_close(IntPtr ptr);
+
+    public static uint Abi => forge_abi_version();
+    public Kernel() : base(true)
+    {
+        if (Abi != 1) throw new NotSupportedException("Incompatible Forge core ABI");
+        SetHandle(forge_open());
+    }
+    protected override bool ReleaseHandle() { forge_close(handle); return true; }
+    public JsonElement Call(object request)
+    {
+        lock (this)
+        {
+            var ptr = forge_call(this, Wire.Text(request));
+            try
+            {
+                using var msg = JsonDocument.Parse(Marshal.PtrToStringUTF8(ptr)!);
+                if (msg.RootElement.TryGetProperty("error", out var err))
+                    throw new InvalidOperationException(err.GetString());
+                return msg.RootElement.GetProperty("data").Clone();
+            }
+            finally { forge_free(ptr); }
+        }
+    }
+}
+
+// One session has one writer. All calls, including UI actions, run on the same thread.
+public sealed class Session : IDisposable
+{
+    readonly Kernel core = new();
+    readonly Func<IGame> create;
+    readonly string contract;
+    public string Name { get; }
+    public string Branch { get; private set; } = "A";
+    public IGame Game { get; private set; }
+    public int Hz { get; }
+    public long Revision { get; private set; }
+    public int Seed { get; }
+    public bool Dirty { get; private set; }
+    public string? Rejection { get; private set; }
+    public Session(Func<IGame> create, string contract, string name, int hz, int seed, string? file = null)
+    {
+        this.create = create; this.contract = contract; Name = name; Hz = hz; Seed = seed;
+        Game = create();
+        Game.Start(seed);
+        if (file is null || !File.Exists(file))
+        {
+            core.Call(new {op="init",branch=Branch,data=Game.Save()});
+            Dirty = true;
+        }
+        else
+        {
+            var e = JsonSerializer.Deserialize<Envelope>(File.ReadAllBytes(file),Wire.Json) ?? throw new InvalidDataException("Missing session");
+            if (e.Contract != contract || e.Name != name || Wire.Digest(Encoding.UTF8.GetBytes(e.Data)) != e.Hash)
+                throw new InvalidDataException("Incompatible or damaged recording. Start a new --session or restore matching game files.");
+            core.Call(new {op="load",value=JsonSerializer.Deserialize<JsonElement>(e.Data)});
+            Switch(e.Branch);
+            if (Game.Hash() != e.World) throw new InvalidDataException("Replay diverged from saved world");
+            Dirty = false;
+        }
+    }
+    record Envelope(string Contract, string Name, string Branch, string Hash, string World, string Data);
+    public void Save(string file)
+    {
+        if (!Dirty) return;
+        var data=Dump().GetRawText();
+        var e=new Envelope(contract,Name,Branch,Wire.Digest(Encoding.UTF8.GetBytes(data)),Game.Hash(),data);
+        Wire.Atomic(file,JsonSerializer.SerializeToUtf8Bytes(e,Wire.Json)); Dirty=false;
+    }
+    public JsonElement Dump()=>core.Call(new {op="dump"});
+    public JsonElement List()=>core.Call(new {op="list"});
+    public JsonElement Head()=>core.Call(new {op="head",branch=Branch});
+    public object Report()=>new {session=Name,branch=Branch,revision=Revision,tick=Game.Tick,hash=Game.Hash(),world=Game.Inspect(0),rejection=Rejection};
+    public JsonElement Submit(Input input,string? key=null,long? expected=null,long? at=null)
+    {
+        var before=Dump();
+        var result=core.Call(new {op="submit",branch=Branch,input,key=key??Guid.NewGuid().ToString("N"),expected=expected??Revision,at});
+        if (result.GetProperty("duplicate").GetBoolean()) return result;
+        if (result.GetProperty("at").GetInt64()==Game.Tick)
+        {
+            try { Game.Apply(input); }
+            catch { core.Call(new {op="load",value=before}); throw; }
+        }
+        Revision=result.GetProperty("revision").GetInt64(); Dirty=true;
+        return result;
+    }
+    static string? Run(IGame game,JsonElement plan)
+    {
+        string? rejection=null;
+        foreach(var cmd in plan.GetProperty("commands").EnumerateArray())
+        {
+            var at=cmd.GetProperty("at").GetInt64();
+            if (game.Tick<at) game.Step(at);
+            try { game.Apply(cmd.GetProperty("input").Deserialize<Input>(Wire.Json)!); }
+            catch(Exception e) when (cmd.GetProperty("issued").GetInt64()<at && e is ArgumentException or InvalidOperationException)
+            { rejection = $"{at}: {e.Message}"; }
+        }
+        long end=plan.GetProperty("tick").GetInt64();
+        if (game.Tick<end) game.Step(end);
+        if (game.Tick!=end) throw new InvalidDataException("Game clock diverged");
+        return rejection;
+    }
+    public void Advance(long steps)
+    {
+        if (steps==0) return;
+        var plan=core.Call(new {op="advance",branch=Branch,steps});
+        Rejection=Run(Game,plan)??Rejection;
+        Revision=plan.GetProperty("revision").GetInt64();Dirty=true;
+    }
+    public JsonElement Snapshot(string name)
+    {
+        var result=core.Call(new {op="snapshot",branch=Branch,name,data=Game.Save()});Dirty=true;return result;
+    }
+    IGame Restore(JsonElement plan,out string? rejection)
+    {
+        var b=plan.GetProperty("base");
+        var game=create();game.Restore(b.GetProperty("data").GetBytesFromBase64());
+        if (game.Tick!=b.GetProperty("tick").GetInt64()) throw new InvalidDataException("Corrupt snapshot clock");
+        rejection=Run(game,plan);
+        return game;
+    }
+    public IGame Read(string branch,long? tick=null,string? point=null,bool cold=false) =>
+        Restore(core.Call(new {op="plan",branch,tick,point,cold}),out _);
+    public void Switch(string branch)
+    {
+        var plan=core.Call(new {op="plan",branch});
+        Game=Restore(plan,out var rejection);Rejection=rejection;
+        Branch=branch;Revision=Game.Tick+plan.GetProperty("cursor").GetInt64();Dirty=true;
+    }
+    public void Fork(string to,long? tick=null,string? point=null)
+    {
+        var plan=core.Call(new {op="plan",branch=Branch,tick,point});
+        var game=Restore(plan,out var rejection);
+        core.Call(new {op="fork",branch=Branch,to,tick,point});
+        Game=game;Rejection=rejection;Branch=to;Revision=game.Tick+plan.GetProperty("cursor").GetInt64();Dirty=true;
+    }
+    public void Dispose()=>core.Dispose();
+}
