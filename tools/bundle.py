@@ -1,4 +1,4 @@
-"""Assemble two local Windows games, a development runtime and A/B recordings."""
+"""Assemble three local Windows games, a development runtime and A/B recordings."""
 import argparse
 import hashlib
 import json
@@ -79,29 +79,43 @@ def smoke(root, profile):
         require(recording['world']['satisfaction'] == score and recording['world']['cleaned'] == 2, 'Wrong cleanup result')
         require(clean('switch', branch)['hash'] == recording['hash'], 'Modified cleanup history')
         require(clean('replay')['matchesHead'], 'Cleanup replay mismatch')
+    def orbit(*args):
+        return command(*args,project=studio/'orbit')
+    def play(*tubes):
+        for tube in tubes:
+            orbit('command',tube)
+            result=orbit('simulate','--ticks','80')
+        require(orbit('replay')['matchesHead'],'Orbit replay mismatch')
+        return result
+    win=play('center','left','right')
+    orbit('fork','B','--point','origin')
+    miss=play('left','center','right')
+    require(win['world']['won'] and win['world']['score']==84 and miss['world']['score']==64, 'Invalid orbit outcomes')
+    orbit('switch','A')
     examples = root/'Replays'
     examples.mkdir()
-    for game, call, states in [('depot',command,[a,b]),('cleanup',clean,[exit_first,cafe_first])]:
+    for game, call, states in [('depot',command,[a,b]),('cleanup',clean,[exit_first,cafe_first]),('orbit',orbit,[win,miss])]:
         for branch, recording in zip(('A','B'),states):
             preview=call('support','preview','--inputs','--branch',branch)
             path=examples/f'{game}-{branch}.json'
             path.write_text(json.dumps(preview['packet'],indent=2),encoding='utf-8')
             require(call('support','replay',path)['hash']==recording['hash'], 'Report differs from original')
-    for folder in (depot, root/'Cleanup'):
+    for folder in (depot, root/'Cleanup',root/'Orbit'):
         run([folder/'ForgePlayer.exe', '--smoke'], profile, env)
         require(not (folder/'.forge').exists(), 'Unexpected ordinary player session')
     compare = ' --session comparison --branch A --compare'
-    for name, folder, extra in [('Compare','.',compare),('Clean','cleanup',''),('CleanCompare','cleanup',compare)]:
+    for name, folder, extra in [('Compare','.',compare),('Clean','cleanup',''),('CleanCompare','cleanup',compare),
+                                ('Orbit','orbit',''),('OrbitCompare','orbit',compare),('Pose','.',' --session comparison --branch A --pose')]:
         (studio/(name+'.cmd')).write_text(f'@echo off\n"%~dp0forge.exe" run --project "%~dp0{folder}"{extra}\n',
                                           encoding='ascii', newline='\r\n')
     (root/'verification.json').write_text(json.dumps(dict(
         sdkOnPath=False, isolatedProfileVariables=True, networkDisabled=False, mcp=True, playerRender=[1920,1080],
-        A=a, B=b, cleanup=dict(A=exit_first,B=cafe_first)), ensure_ascii=False, indent=2), encoding='utf-8')
+        A=a, B=b, cleanup=dict(A=exit_first,B=cafe_first),orbit=dict(A=win,B=miss)), ensure_ascii=False, indent=2), encoding='utf-8')
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--name', default='Forge-0.2.0')
+    parser.add_argument('--name', default='Forge-0.3.0')
     args = parser.parse_args()
     require(args.name.startswith('Forge-') and all(c.isalnum() or c in '.-_' for c in args.name), 'Invalid folder name')
     dest = ROOT/'out'/args.name
@@ -117,15 +131,19 @@ def main():
             contracts.append(package['contract'])
             shutil.copytree(Path(package['exe']).parent, root/folder)
         require(contracts[0] == contracts[1], 'Game versions differ')
-        cleanup = json.loads(run([EXE, 'build', 'windows', '--release', '--project', ROOT/'samples/cleanup']))
-        shutil.copytree(Path(cleanup['exe']).parent, root/'Cleanup')
-        project = root/'Studio/cleanup'
-        project.mkdir()
-        for name in ('Game.dll', 'game.toml'):
-            shutil.copy2(root/'Cleanup'/name, project/name)
-        for name in ('entities','worlds','materials','assets','shaders','localization','ui','scenarios'):
-            if (root/'Cleanup'/name).is_dir():
-                shutil.copytree(root/'Cleanup'/name, project/name)
+        games={}
+        for sample in ['cleanup','orbit']:
+            pkg=json.loads(run([EXE,'build','windows','--release','--project',ROOT/'samples'/sample]))
+            games[sample]=pkg['contract']
+            player=root/sample.title()
+            shutil.copytree(Path(pkg['exe']).parent,player)
+            project=root/'Studio'/sample
+            project.mkdir()
+            for name in ('Game.dll','game.toml'):
+                shutil.copy2(player/name,project/name)
+            for name in ('entities','worlds','materials','assets','shaders','localization','ui','scenarios','mods'):
+                if (player/name).is_dir():
+                    shutil.copytree(player/name,project/name)
         shutil.copytree(EXE.parent/'templates', root/'Studio/templates')
         shutil.copy2(ROOT/'docs/START.txt',root/'START.txt')
         smoke(root, Path(work)/'profile')
@@ -140,7 +158,7 @@ def main():
         digest = hashlib.file_digest(f, 'sha256').hexdigest()
     archive.with_suffix('.zip.sha256').write_text(f'{digest}  {archive.name}\n', encoding='ascii')
     print(json.dumps(dict(archive=str(archive), folder=str(dest), bytes=archive.stat().st_size,
-                          sha256=digest, contract=contracts[0], cleanup=cleanup['contract'], smoke=True)))
+                          sha256=digest, contract=contracts[0], **games, smoke=True)))
 
 
 if __name__ == '__main__':

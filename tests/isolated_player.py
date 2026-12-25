@@ -172,7 +172,7 @@ class Desktop:
         if key is None:
             require(self.post(hwnd, 0x10, 0, 0))  # WM_CLOSE
         else:
-            scan = {"D": 0x20, "C": 0x2E, "F": 0x21, "G": 0x22}[key]
+            scan = {"D": 0x20, "C": 0x2E, "F": 0x21, "G": 0x22, "Z":0x2C, "X":0x2D}[key]
             require(self.post(hwnd, 0x100, ord(key), 1 | (scan << 16)))
             require(self.post(hwnd, 0x101, ord(key), 0xC0000001 | (scan << 16)))
 
@@ -201,7 +201,7 @@ class Desktop:
             report = json.loads(self.result(client, output))
         world = report["world"]
         keys = ("tick", "state", "delivered", "carrying", "blockedBy", "courierX", "courierZ")
-        summary = {k: world[k] for k in (*keys,"priority","hasBrush","satisfaction","cleaned") if k in world}
+        summary = {k: world[k] for k in (*keys,"priority","hasBrush","satisfaction","cleaned","score","completed","won") if k in world}
         summary["branch"] = report["branch"]
         if report["session"] != flags[-1]:
             raise RuntimeError(f"Unexpected live session: {summary}")
@@ -259,6 +259,14 @@ def run(options):
                     if dev:
                         keys.append(("F",300,blocked,"B"))
                     keys.append(("G",13000,done,"B" if dev else "A"))
+                if options.orbit:
+                    blocked=dict(state="Ready",completed=1,score=28,tick=59)
+                    done=dict(state="Done",completed=3,score=84,won=True,tick=186)
+                    keys=[("X",4200,blocked,"A")]
+                    if dev:
+                        keys.append(("F",300,blocked,"B"))
+                    keys+=[("Z",4500,dict(state="Ready",completed=2,score=58),"B" if dev else "A"),
+                           ("C",3300,done,"B" if dev else "A")]
                 for key, delay, expected, branch in keys:
                     desk.send(player, window, key)
                     if desk.finished(player, delay):
@@ -290,6 +298,7 @@ if __name__ == "__main__":
     parser.add_argument("--height", type=int, required=True)
     parser.add_argument("--session")
     parser.add_argument("--cleanup",action="store_true")
+    parser.add_argument("--orbit",action="store_true")
     try:
         print(json.dumps(run(parser.parse_args())))
     except Exception as error:

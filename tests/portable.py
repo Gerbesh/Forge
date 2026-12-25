@@ -55,27 +55,34 @@ def verify(archive):
             if not result['matchesHead'] or result['world']['satisfaction'] != score or result['world']['cleaned'] != 2:
                 raise RuntimeError(f'Could not replay cleanup {branch}')
             data['cleanup'+branch]=result['hash']
-        for game, folder, prefix in [('depot',sdk,''),('cleanup',sdk/'cleanup','cleanup')]:
+        for branch, score in [('A',84), ('B',64)]:
+            result=run(cli,'replay','--project',sdk/'orbit','--session','comparison','--branch',branch)
+            if not result['matchesHead'] or result['world']['score']!=score:
+                raise RuntimeError(f'Could not replay orbit {branch}')
+            data['orbit'+branch]=result['hash']
+        for game, folder, prefix in [('depot',sdk,''),('cleanup',sdk/'cleanup','cleanup'),('orbit',sdk/'orbit','orbit')]:
             for branch in ('A','B'):
                 packet=root/'Replays'/f'{game}-{branch}.json'
                 result=run(cli,'support','replay',packet,'--project',folder,'--session','packet')
                 if not result['matches'] or result['hash'] != data[prefix+branch] or result['sent']:
                     raise RuntimeError(f'Portable report failed for {game}-{branch}')
-        data['reports']=4
+        data['reports']=6
         for w,h in ((1920,1080),(2560,1440)):
-            for mode in ('Studio','Depot','StudioCleanup','Cleanup'):
+            for mode in ('Studio','Depot','StudioCleanup','Cleanup','StudioOrbit','Orbit'):
                 command=[sys.executable, ROOT/'tests/isolated_player.py','--width',str(w),'--height',str(h),'--exe']
-                project = sdk/'cleanup' if mode.endswith('Cleanup') else sdk
+                project = sdk/'cleanup' if mode.endswith('Cleanup') else sdk/'orbit' if mode.endswith('Orbit') else sdk
                 command += [cli,'--project',project] if mode.startswith('Studio') else [root/mode/'ForgePlayer.exe']
                 if mode.endswith('Cleanup'):
                     command.append('--cleanup')
+                if mode.endswith('Orbit'):
+                    command.append('--orbit')
                 result=run(*command)
                 result['mode']=mode
                 data['runs'].append(result)
                 print(mode, w, result['postedKeys'], result['exitCode'], flush=True)
-        if any((root/name/'.forge').exists() for name in ['Depot','Cleanup']):
+        if any((root/name/'.forge').exists() for name in ['Depot','Cleanup','Orbit']):
             raise RuntimeError('Player created a development session')
-    target=ROOT/'out/review/portable.json'
+    target=ROOT/'out/review-0.3.0/portable.json'
     target.parent.mkdir(exist_ok=True,parents=True)
     target.write_text(json.dumps(data,indent=2),encoding='utf-8')
     print(target)
@@ -83,5 +90,5 @@ def verify(archive):
 
 if __name__ == '__main__':
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('archive',type=Path,nargs='?',default=ROOT/'out/Forge-0.2.0.zip')
+    parser.add_argument('archive',type=Path,nargs='?',default=ROOT/'out/Forge-0.3.0.zip')
     verify(parser.parse_args().archive.resolve(strict=True))

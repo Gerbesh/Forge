@@ -43,9 +43,9 @@ def main():
         exe=path/'out/cli/forge.exe'
         report['doctor']=json.loads(run(exe,'doctor'))
         report['projects']=[]
-        for name, sample in [('depot_a','depot'),('depot_b','depot'),('hall','cleanup')]:
+        for name, sample in [('depot_a','depot'),('depot_b','depot'),('hall','cleanup'),('pins','orbit')]:
             project=path/name
-            run(exe,'create',name,'--sample',sample,'--3d')
+            run(exe,'create',name,'--sample',sample,'--2d' if sample=='orbit' else '--3d')
             def command(*args):
                 return json.loads(run(exe,*args,'--project',project))
             valid=command('validate')
@@ -56,6 +56,12 @@ def main():
                 state=command('simulate','--ticks','40')
                 if state['world']['blockedBy']!=18:
                     raise RuntimeError('Clean delivery failed')
+            elif sample=='orbit':
+                for action in ['center','left','right']:
+                    command('command',action)
+                    state=command('simulate','--ticks','80')
+                if state['world']['score']!=84 or not state['world']['won']:
+                    raise RuntimeError('Clean orbit failed')
             else:
                 if valid['entities']!=4:
                     raise RuntimeError('Fresh hall failed validation')
@@ -68,11 +74,11 @@ def main():
             if not command('replay')['matchesHead'] or not command('ui-check')['ok']:
                 raise RuntimeError('Clean replay or UI check failed')
             report['projects'].append(dict(name=name,hash=state['hash']))
-        for name in ['depot_a','hall']:
+        for name in ['depot_a','hall','pins']:
             player=json.loads(run(exe,'build','windows','--release','--project',path/name))
             run(player['exe'],'--smoke')
         report['playerRender']=True
-    target=ROOT/'out/review/source-build.json'
+    target=ROOT/'out/review-0.3.0/source-build.json'
     target.parent.mkdir(exist_ok=True,parents=True)
     target.write_text(json.dumps(report,indent=2),encoding='utf-8')
     print(report)
