@@ -252,6 +252,17 @@ try
         }
         if(preview[^3]!=255 || preview[^1]!=255 || preview[4*319+1]!=255)
             throw new Exception("Preview lost filter state, row stride or opacity");
+        renderer.Grade="return scene.grade_parameters.rgb;";
+        foreach (var color in new[]{Vector4.UnitX,Vector4.UnitX,Vector4.UnitY})
+        {
+            renderer.GradeParameters=color;
+            renderer.Submit(w,h,camera);
+            renderer.Present(0);
+            renderer.Capture(captured);
+            if(captured[mid+2]!=(byte)(color.X*255) || captured[mid+1]!=(byte)(color.Y*255))
+                throw new Exception("Retained scene ignored grade or uniform change");
+        }
+        renderer.GradeParameters=default;
         renderer.Grade="";
         FrameRenderer.DetachWindow();
         Console.WriteLine($"{w}x{h} projection, picking, direct composition and resize passed on {FrameRenderer.Device}");

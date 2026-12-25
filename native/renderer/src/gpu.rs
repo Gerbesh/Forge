@@ -1,5 +1,7 @@
 #[path = "preview.rs"]
 mod preview;
+#[path = "retained.rs"]
+mod retained;
 #[path = "window.rs"]
 mod window;
 pub const DIRECT: u32 = 1 << 12;
@@ -408,6 +410,7 @@ struct Timing {
 }
 
 pub struct Gpu {
+    retained: retained::RetainedWorld,
     preview: Option<preview::Preview>,
     preview_pipeline: RenderPipeline,
     screen: Option<window::Screen>,
@@ -594,6 +597,7 @@ impl Gpu {
         Ok(Self {
             screen: None,
             preview: None,
+            retained: Default::default(),
             preview_pipeline: preview::make_pipeline(&device),
             instance,
             adapter,
@@ -632,6 +636,7 @@ impl Gpu {
                 return;
             }
             self.lookup_key = None;
+            self.retained.invalidate();
             self.queue.write_texture(
                 self.lookup.texture.as_image_copy(),
                 &vec![0; (self.lookup.texture.width() * self.lookup.texture.height() * 4) as usize],
@@ -658,6 +663,7 @@ impl Gpu {
         } else if key != 0 && self.lookup_key == Some(key) {
             return;
         }
+        self.retained.invalidate();
         self.queue.write_texture(
             self.lookup.texture.as_image_copy(),
             bytes,
@@ -673,6 +679,7 @@ impl Gpu {
 
     pub fn configure(&mut self, flags: u32, grade: &str) -> Result<(), String> {
         if self.grade != grade {
+            self.retained.invalidate();
             // Only a function body may be inserted. Permit conditional blocks,
             // retaining the enclosing function scope. The WGSL compiler checks types.
             let mut depth = 0i32;
@@ -794,9 +801,6 @@ impl Gpu {
         data[OPTIONS + 1] = f32::from_bits((self.flags & crate::graph::GRADE_MODE) >> 16);
         data[OPTIONS + 2] = f32::from_bits(u32::from(self.lookup_key.is_some()));
         data[OPTIONS + 3] = f32::from_bits((transforms.len() / 80) as u32);
-        if !transforms.is_empty() {
-            self.queue.write_buffer(&self.transforms, 0, transforms);
-        }
         data[OPTIONS + 4..OPTIONS + 8].copy_from_slice(&parameters);
         data[OPTIONS + 8..OPTIONS + 13].copy_from_slice(&lens);
         data[OPTIONS + 13] = if self.flags & crate::graph::INVERSE_SQUARE != 0 {
@@ -817,6 +821,35 @@ impl Gpu {
             dst[3] = src[3] * origin_scale[3];
         }
         bin_lights(&mut data, lamps.len(), vp, w, h);
+        // A zero revision makes the fixed prefix mutable. Don't copy large
+        // streamed scenes, or reuse a world after another view drew into it.
+        let retain = self.flags & DIRECT != 0
+            && (fixed_count == 0 || revision != 0)
+            && triangles.len() + transforms.len() + std::mem::size_of_val(ranges) <= 512 * 1024;
+        if !retain {
+            self.retained.invalidate();
+        } else if self.retained.matches(
+            [
+                w.into(),
+                h.into(),
+                self.flags.into(),
+                fixed_count.into(),
+                revision,
+            ],
+            [
+                bytemuck::cast_slice(&data),
+                bytemuck::cast_slice(ranges),
+                transforms,
+                triangles,
+            ],
+        ) {
+            self.retained.commit();
+            self.submitted = true;
+            return Ok(NO_TIMES);
+        }
+        if !transforms.is_empty() {
+            self.queue.write_buffer(&self.transforms, 0, transforms);
+        }
         self.queue
             .write_buffer(&self.uniform, 0, bytemuck::cast_slice(&data));
         if len > 0 {
@@ -1032,6 +1065,9 @@ impl Gpu {
         }
         if self.flags & DIRECT != 0 {
             self.queue.submit([encoder.finish()]);
+            if retain {
+                self.retained.commit();
+            }
             self.submitted = true;
             return Ok(NO_TIMES);
         }
