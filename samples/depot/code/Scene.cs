@@ -15,6 +15,8 @@ public static partial class Scene
 
     sealed class Cache
     {
+        public StaticMesh? Rack;
+        public int Lod;
         public readonly Mesh Fixed = new(), Live = new();
         public readonly List<(int X, int Z)> Cells = [];
         public Vertex[] Buffer = [];
@@ -22,16 +24,17 @@ public static partial class Scene
     }
 
     /// <summary>The returned triangle buffer is borrowed until the next Build on this thread.</summary>
-    public static Vertex[] Build(World w, uint selected)
+    public static Vertex[] Build(World w, uint selected, StaticMesh? rack = null, int lod = 0)
     {
-        Cache c = threadCache ??= new();
-        if (c.Fixed.Points.Count == 0 || !c.Cells.SequenceEqual(w.Walls))
+        var c = threadCache;
+        if (c == null || !ReferenceEquals(c.Rack,rack) || c.Lod != lod ||
+            !c.Cells.SequenceEqual(w.Walls))
         {
-            c.Cells.Clear();
-            c.Cells.AddRange(w.Walls);
-            c.Fixed.Points.Clear();
-            Warehouse(c.Fixed, c.Cells);
-            c.Buffer = [];
+            // Build separately so a rejected asset cannot corrupt the last valid scene.
+            Cache next = new() { Rack = rack, Lod = lod };
+            next.Cells.AddRange(w.Walls);
+            Warehouse(next.Fixed, next.Cells, rack, lod);
+            c = threadCache = next;
         }
 
         Mesh m = c.Live;

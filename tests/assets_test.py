@@ -75,6 +75,98 @@ class AssetsTest(unittest.TestCase):
             self.assertEqual((self.root/report["cache"]/"report.json").read_bytes(), p.stdout)
         return report
 
+    def test_portable_rack(self):
+        run = subprocess.run([sys.executable, "-B", str(TOOL.with_name("make_rack.py")),
+                              "--project", str(self.root)], cwd=self.root, capture_output=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        report = json.loads(run.stdout)
+        self.assertEqual(report["status"], "ok")
+        self.assertEqual(report["review_status"], "pending")
+        self.assertEqual(report["package"], "assets/rack")
+        checked_in = TOOL.parents[1] / "samples/depot"
+        package = self.root / report["package"]
+        manifest = json.loads((package / "manifest.json").read_bytes())
+        payload = (package / "geometry.bin").read_bytes()
+        self.assertEqual(manifest["validation"], "ok")
+        self.assertEqual(manifest["source"], "models/rack.glb")
+        self.assertEqual(manifest["bounds"]["base_center"], [0,0,0])
+        self.assertEqual(manifest["sidecar"]["expected_size"], [.96,1.74,.96])
+        self.assertEqual([p["position"] for p in manifest["bounds"]["interactions"]], [[-1,0,0],[1,0,0]])
+        self.assertEqual(hashlib.sha256(payload).hexdigest(), manifest["geometry_sha256"])
+        self.assertEqual(hashlib.sha256((self.root/manifest["source"]).read_bytes()).hexdigest(),
+                         manifest["source_sha256"])
+        self.assertEqual(len(manifest["lods"]), 2)
+        self.assertGreater(manifest["triangles"], manifest["lods"][1]["triangles"])
+        for lod in manifest["lods"]:
+            self.assertEqual({p["part"] for p in lod["primitives"]}, {"tier.0","tier.1","tier.2"})
+            buf = payload[lod["offset"]:lod["offset"]+lod["size"]]
+            self.assertEqual(hashlib.sha256(buf).hexdigest(), lod["sha256"])
+            self.assertEqual(lod["triangles"], sum(p["triangles"] for p in lod["primitives"]))
+            for primitive in lod["primitives"]:
+                self.assertIn(primitive["material"], range(len(manifest["materials"])))
+                self.assertTrue(primitive["uv0"] and primitive["normals"])
+                self.assertFalse(primitive["collapsed_uv_triangles"])
+                # Rack surfaces have flat normals, including the bevels. Check winding as well.
+                for i in range(primitive["triangles"]):
+                    ids = struct.unpack_from("<3I",buf,primitive["index_offset"]+i*12)
+                    a,b,c = [struct.unpack_from("<6f",buf,primitive["vertex_offset"]+j*32) for j in ids]
+                    x,y,z = [b[k]-a[k] for k in range(3)]
+                    u,v,w = [c[k]-a[k] for k in range(3)]
+                    self.assertGreater((y*w-z*v)*a[3] + (z*u-x*w)*a[4] + (x*v-y*u)*a[5], 0)
+        clean = self.root / "cold"
+        (clean/"models").mkdir(parents=True)
+        for path in ["models/rack.glb", "models/rack.glb.forge.json",
+                     "assets/rack/manifest.json", "assets/rack/geometry.bin"]:
+            actual, expected = (self.root/path).read_bytes(), (checked_in/path).read_bytes()
+            self.assertEqual(actual, expected.replace(b"\r\n", b"\n") if path.endswith(".json") else expected, path)
+            if path.startswith("models/"):
+                (clean/path).write_bytes(actual)
+        cmd = [sys.executable, str(TOOL), "--project", str(clean), "--source", manifest["source"], "--pack"]
+        self.assertEqual(json.loads(subprocess.check_output(cmd)), report)
+        for name in ("manifest.json", "geometry.bin"):
+            self.assertEqual((clean/report["package"]/name).read_bytes(), (package/name).read_bytes())
+        self.assertFalse((clean/".forge").exists())
+        # A bad placement cannot overwrite a working package.
+        bad = manifest["sidecar"]
+        bad["interaction_points"][1]["position"] = [0,.5,0]
+        (clean/"models/rack.glb.forge.json").write_text(json.dumps(bad))
+        fail = subprocess.run(cmd, capture_output=True)
+        self.assertEqual(fail.returncode, 1)
+        self.assertIn("inside collision",json.loads(fail.stdout)["error"])
+        self.assertEqual((clean/report["package"]/"manifest.json").read_bytes(), (package/"manifest.json").read_bytes())
+
+    def test_pack_rejects_textures_and_alpha(self):
+        cmd = [sys.executable, str(TOOL), "--project", str(self.root), "--source", "models/sample.glb", "--pack"]
+        for error in ("solid materials", "translucent material"):
+            self.source.write_bytes(glb(self.data, self.raw))
+            result = subprocess.run(cmd, capture_output=True)
+            self.assertEqual(result.returncode, 2, result.stdout)
+            self.assertIn(error, json.loads(result.stdout)["error"])
+            self.assertFalse((self.root/"assets").exists())
+            if error == "solid materials":
+                del self.data["images"], self.data["textures"]
+                self.data["materials"][0]["pbrMetallicRoughness"] = {"baseColorFactor":[1,1,1,.5]}
+
+    def test_bad_lod_never_publishes(self):
+        source = (TOOL.parents[1] / "samples/depot/models/rack.glb").read_bytes()
+        length = struct.unpack_from("<I",source,12)[0]
+        binary = source[28+length:]
+        cmd = [sys.executable, str(TOOL), "--project", str(self.root), "--source", "models/sample.glb", "--pack"]
+        for field, value, error in (("name","wrong","LOD node names differ"),
+                                    ("translation",[.1,0,0],"LOD bounds differ"),
+                                    ("mesh",0,"LOD does not reduce")):
+            data = json.loads(source[20:20+length])
+            if field == "mesh":
+                for i in range(3):
+                    data["nodes"][i+3]["mesh"] = i
+            else:
+                data["nodes"][3][field] = value
+            self.source.write_bytes(glb(data,binary))
+            result = subprocess.run(cmd, capture_output=True)
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertIn(error, json.loads(result.stdout)["error"])
+            self.assertFalse((self.root/"assets").exists())
+
     def test_geometry_and_cache(self):
         report = self.run_tool()
         self.assertEqual(report["status"], "ok")

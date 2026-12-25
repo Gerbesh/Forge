@@ -1,0 +1,1 @@
+{"collisions":[{"id":"rack","max":[0.48,1.74,0.48],"min":[-0.48,0,-0.48]}],"expected_size":[0.96,1.74,0.96],"interaction_points":[{"id":"left","position":[-1,0,0]},{"id":"right","position":[1,0,0]}],"pivot":"base_center","tolerance":0.001}

@@ -10,7 +10,7 @@ import sys
 import tempfile
 
 
-VERSION = 1
+VERSION = 2
 FORMATS = {5121: "B", 5123: "H", 5125: "I", 5126: "f"}
 SHAPES = {"SCALAR": 1, "VEC2": 2, "VEC3": 3}
 IDENTITY = (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)
@@ -119,7 +119,7 @@ def sub(a, b):
     return tuple(x-y for x, y in zip(a, b))
 
 
-def instances(data):
+def instances(data, lod_index=0):
     nodes = data.get("nodes", [])
     if not nodes and not data.get("scenes"):
         for i in range(len(data["meshes"])):
@@ -141,6 +141,9 @@ def instances(data):
             raise Unsupported("multiple scenes without default scene")
         scene = ref(data["scenes"], data.get("scene", 0), "scene")
         roots = scene.get("nodes", [])
+    if lod_index:
+        roots = [ref(ref(nodes, i, "node")["extensions"]["MSFT_lod"]["ids"],
+                     lod_index-1, "LOD") for i in roots]
     seen = set()
     stack = [(i, IDENTITY) for i in reversed(roots)]
     while stack:
@@ -364,7 +367,7 @@ def placement(options, lo, hi):
                 interactions=points, collisions=solids, pathfinding="not_checked")
 
 
-def build(raw, options):
+def build(raw, options, *, lod_index=0, packing=False):
     data, binary = parse_glb(raw)
     model = Model(data, binary)
     nodes = data.get("nodes", [])
@@ -384,16 +387,18 @@ def build(raw, options):
         raise Unsupported(f"skeletal deformation ({len(skins)} skins)")
     if features["animations"]:
         model.warnings.add("animations omitted, static transforms only")
-    if lod:
+    if lod and not packing:
         model.warnings.add("MSFT_lod references recorded, only active scene meshes extracted")
     if set(data.get("extensionsUsed", [])) - {"MSFT_lod"}:
         model.warnings.add("optional extensions ignored, core fallback only")
     images = model.images()
     materials = model.materials(images)
-    for node, mesh_id, matrix in instances(data):
+    for node, mesh_id, matrix in instances(data, lod_index):
         mesh = ref(data["meshes"], mesh_id, "mesh")
         for prim in mesh["primitives"]:
             model.primitive(node, mesh_id, matrix, prim, materials)
+            if node is not None:
+                model.parts[-1]["part"] = nodes[node].get("name", "")
     check(model.parts, "no triangle meshes in default scene")
     bounds = placement(options, model.lower, model.upper)
     rgba = sum(4*i["width"]*i["height"] for i in images)
@@ -421,7 +426,7 @@ def publish(path, payload):
         pending.unlink(missing_ok=True)
 
 
-def validate(project, source):
+def read_source(project, source):
     project = Path(project).resolve(strict=True)
     source = Path(source)
     check(project.is_dir() and not source.anchor and ".." not in source.parts and
@@ -432,6 +437,11 @@ def validate(project, source):
         check(file.resolve().is_relative_to(project), "file outside project")
     raw = path.read_bytes()
     options = json.loads(sidecar.read_text(encoding="utf-8-sig")) if sidecar.exists() else {}
+    return project, raw, options
+
+
+def validate(project, source):
+    project, raw, options = read_source(project, source)
     report, geometry = build(raw, options)
     sha = hashlib.sha256(raw).hexdigest()
     key = hashlib.sha256(canonical([VERSION, sha, options])).hexdigest()
@@ -447,13 +457,66 @@ def validate(project, source):
     return report
 
 
+def pack(project, source):
+    """Create a portable static model for Forge.SDK from the GLB and placement rules."""
+    project, raw, options = read_source(project, source)
+    report, geometry = build(raw, options, packing=True)
+    data, _ = parse_glb(raw)
+    if report["images"] or report["features"]["animations"]:
+        raise Unsupported("static runtime supports solid materials and no animation")
+    if any(m.get("alphaMode", "OPAQUE") != "OPAQUE" or
+           m.get("pbrMetallicRoughness", {}).get("baseColorFactor", [1]*4)[3] != 1
+           for m in data.get("materials", [])):
+        raise Unsupported("translucent material")
+    lod = report["features"]["lod"]
+    levels = 1
+    if lod:
+        roots = data["scenes"][data.get("scene", 0)]["nodes"]
+        counts = {len(entry["levels"]) for entry in lod}
+        if (len(counts) != 1 or 0 in counts or {entry["node"] for entry in lod} != set(roots)):
+            raise Unsupported("pack requires matching MSFT_lod chains on all scene roots")
+        levels += counts.pop()
+    combined, streams = bytearray(), []
+    for i in range(levels):
+        part, mesh = (report, geometry) if i == 0 else build(raw, options, lod_index=i, packing=True)
+        check(part["status"] == "ok", "resolve before packing: " + ", ".join(part["warnings"]))
+        check(all(p["normals"] and p["uv0"] for p in part["primitives"]), "missing vertex attributes")
+        if i:
+            check(part["triangles"] < streams[-1]["triangles"], "LOD does not reduce triangle count")
+            for corner in ("min", "max"):
+                check(all(abs(x-y) <= .001 for x,y in zip(report["bounds"][corner],part["bounds"][corner])),
+                      "LOD bounds differ")
+            check({p["part"] for p in part["primitives"]} == {p["part"] for p in report["primitives"]},
+                  "LOD node names differ")
+        streams.append(dict(offset=len(combined), size=len(mesh), triangles=part["triangles"],
+                            primitives=part["primitives"], sha256=part["geometry_sha256"]))
+        combined.extend(mesh)
+    manifest = dict(version=VERSION, source=Path(source).as_posix(), source_sha256=hashlib.sha256(raw).hexdigest(),
+                    origin=data["asset"].get("generator", "unspecified"), sidecar=options,
+                    sidecar_sha256=hashlib.sha256(canonical(options)).hexdigest(),
+                    review_status="pending", validation=report["status"], bounds=report["bounds"],
+                    materials=report["materials"], triangles=report["triangles"], lods=streams,
+                    geometry_sha256=hashlib.sha256(combined).hexdigest())
+    directory = project / "assets" / Path(source).stem
+    check(directory.resolve().is_relative_to(project), "output outside project")
+    directory.mkdir(parents=True, exist_ok=True)
+    for name in ("geometry.bin", "manifest.json"):
+        check(not (directory/name).is_symlink(), "output file is a symlink")
+    publish(directory/"geometry.bin", combined)
+    publish(directory/"manifest.json", canonical(manifest))
+    return dict(status="ok", package=directory.relative_to(project).as_posix(),
+                geometry_sha256=manifest["geometry_sha256"], source_sha256=manifest["source_sha256"],
+                triangles=[stream["triangles"] for stream in streams], review_status="pending")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", type=Path, required=True)
     parser.add_argument("--source", type=Path, required=True)
+    parser.add_argument("--pack", action="store_true", help="build assets/<stem> for Forge.SDK")
     args = parser.parse_args()
     try:
-        report = validate(args.project, args.source)
+        report = (pack if args.pack else validate)(args.project, args.source)
     except Unsupported as exc:
         report = {"status": "unsupported", "error": str(exc)}
     except (ValueError, KeyError, TypeError, AttributeError, IndexError, OSError,

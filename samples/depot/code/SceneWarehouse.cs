@@ -1,15 +1,18 @@
+using Forge;
+using System.Numerics;
+
 namespace Depot;
 
 public static partial class Scene
 {
     const int Concrete = 0x9FB2B9, Zinc = 0x78949F, Edge = 0x203D51, Brass = 0xE69948;
 
-    static void Warehouse(Mesh m, List<(int X,int Z)> cells)
+    static void Warehouse(Mesh m, List<(int X,int Z)> cells, StaticMesh? rack, int lod)
     {
         Foundation(m);
         Facade(m);
         foreach (var (x,z) in cells)
-            Rack(m,x,z);
+            Rack(m,x,z,rack,lod);
         for (int i=-1;i<=1;i+=2)
         {
             Station(m,i);
@@ -217,12 +220,23 @@ public static partial class Scene
         Corners(m,0,0,.433f,.013f,signal);
     }
 
-    static void Rack(Mesh m,int x,int z)
+    static void Rack(Mesh m,int x,int z,StaticMesh? rack,int lod)
     {
         m.At(World.WallId(x,z),x,z);
         int seed=(x+7)*19+(z+5)*53+x/4;
         // Low bins at the front keep the central route visible at the standard camera angle.
         int levels=z>0?1:z<=-2?3:2;
+        if (rack != null)
+        {
+            // Stacked bays share one footprint. Vary their order without removing the rack's ID.
+            for (int slot = 0; slot < levels; slot++)
+            {
+                int tier = (seed + slot) % 3;
+                var origin = new Vector3(x, (slot - tier) * rack.Size.Y / 3f, z);
+                rack.AppendTo(m.Points, World.WallId(x,z), origin, lod, $"tier.{tier}");
+            }
+            return;
+        }
         float height=.085f+.546f*levels;
         m.Box(0,.052f,0,.922f,.104f,.965f,Ink,.018f);
         for(int i=-1;i<=1;i+=2)
