@@ -27,7 +27,7 @@ fn manifest(src: &str) -> Answer {
         .map_err(|e| e.to_string())?
         .game;
     check_name(&c.id)?;
-    if c.engine != env!("CARGO_PKG_VERSION")
+    if (c.engine != env!("CARGO_PKG_VERSION") && c.engine != "0.1.0")
         || c.schema != 1
         || c.version.is_empty()
         || c.entry.is_empty()

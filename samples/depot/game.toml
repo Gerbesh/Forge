@@ -1,7 +1,7 @@
 [game]
 id = "depot"
-version = "0.1.0"
-engine = "0.1.0"
+version = "0.2.0"
+engine = "0.2.0"
 schema = 1
 entry = "Depot.Warehouse"
 seed = 42

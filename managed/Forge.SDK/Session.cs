@@ -65,8 +65,9 @@ public sealed class Kernel : SafeHandleZeroOrMinusOneIsInvalid
 public sealed class Session : IDisposable
 {
     readonly Kernel core = new();
-    readonly Func<IGame> create;
-    readonly string contract;
+    Func<IGame> create;
+    string contract;
+    public string Contract => contract;
     public string Name { get; }
     public string Branch { get; private set; } = "A";
     public IGame Game { get; private set; }
@@ -107,6 +108,33 @@ public sealed class Session : IDisposable
     public JsonElement Dump()=>core.Call(new {op="dump"});
     public JsonElement List()=>core.Call(new {op="list"});
     public JsonElement Head()=>core.Call(new {op="head",branch=Branch});
+    // Replace a module only after both restore paths and every saved point agree.
+    // The existing timeline stays authoritative, including its pending command queue.
+    public void Rebind(Func<IGame> factory,string version,Action<IGame> verify,string? file=null)
+    {
+        using var candidate=new Session(factory,version,Name,Hz,Seed);
+        candidate.core.Call(new{op="load",value=Dump()});
+        foreach (var b in List().EnumerateArray())
+        {
+            string id=b.GetProperty("branch").GetString()!;
+            var head=id==Branch?Game:Read(id);
+            candidate.Switch(id);
+            if (candidate.Game.Hash()!=head.Hash() || candidate.Read(id,cold:true).Hash()!=head.Hash())
+                throw new InvalidDataException($"Replay mismatch in {id} at {head.Tick}");
+            foreach(var entry in b.GetProperty("points").EnumerateArray())
+            {
+                var name=entry.GetProperty("name").GetString()!;
+                if(candidate.Read(id,point:name).Hash()!=Read(id,point:name).Hash())
+                    throw new InvalidDataException($"Snapshot mismatch in {id}/{name}");
+            }
+        }
+        candidate.Switch(Branch);
+        verify(candidate.Game);
+        if(candidate.Game.Hash()!=Game.Hash()||candidate.Rejection!=Rejection)
+            throw new InvalidDataException("Reload changed state or pending rejection");
+        if(file!=null)candidate.Save(file);
+        create=factory;contract=version;Game=candidate.Game;Dirty=file==null;
+    }
     public object Report()=>new {session=Name,branch=Branch,revision=Revision,tick=Game.Tick,hash=Game.Hash(),world=Game.Inspect(0),rejection=Rejection};
     public JsonElement Submit(Input input,string? key=null,long? expected=null,long? at=null)
     {
