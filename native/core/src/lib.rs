@@ -239,8 +239,24 @@ impl Timeline {
                 let id = field(v, "name")?;
                 check_name(id)?;
                 let data = field(v, "data")?;
+                let automatic = v["automatic"] == true;
+                if automatic != id.starts_with("_checkpoint_") {
+                    return Err("reserved checkpoint prefix".into());
+                }
                 if data.is_empty() || b.points.iter().any(|p| p.name == id) {
                     return Err("snapshot must be unique and nonempty".into());
+                }
+                if automatic {
+                    let mut points = b
+                        .points
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, p)| p.name.starts_with("_checkpoint_"));
+                    if let Some((oldest, _)) = points.next()
+                        && points.count() >= 7
+                    {
+                        b.points.remove(oldest);
+                    }
                 }
                 b.points.push(Point {
                     name: id.into(),

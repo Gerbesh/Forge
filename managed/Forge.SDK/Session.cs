@@ -141,6 +141,20 @@ public sealed class Session : IDisposable
     public void Advance(long steps)
     {
         if (steps==0) return;
+        // Keep only the last eight automatic checkpoints. Fast-forwarding years
+        // must not allocate a snapshot for every skipped interval.
+        if (steps<0 || steps>10_000_000_000L-Game.Tick) throw new ArgumentOutOfRangeException(nameof(steps));
+        long period=Hz*10L,end=Game.Tick+steps;
+        long next=Math.Max(Game.Tick/period+1,end/period-7)*period;
+        for(;next<=end;next+=period)
+        {
+            AdvanceTo(next-Game.Tick);
+            core.Call(new{op="snapshot",branch=Branch,name="_checkpoint_"+next,data=Game.Save(),rejection=Rejection,automatic=true});
+        }
+        if (end>Game.Tick) AdvanceTo(end-Game.Tick);
+    }
+    void AdvanceTo(long steps)
+    {
         var plan=core.Call(new {op="advance",branch=Branch,steps});
         Rejection=Run(Game,plan)??Rejection;
         Revision=plan.GetProperty("revision").GetInt64();Dirty=true;
