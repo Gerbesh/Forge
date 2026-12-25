@@ -51,7 +51,7 @@ internal sealed partial class Player
         if (!actor.TryGetProperty("route", out var route) || !actor.TryGetProperty("position", out var position)) return;
         PointF Project(JsonElement xyz)
         {
-            var point = Vector3.Transform(new Vector3(xyz[0].GetSingle(), World.Flat?xyz[1].GetSingle():.06f, xyz[2].GetSingle()), view.Matrix);
+            var point = Vector3.Transform(new Vector3(xyz[0].GetSingle(), World.Flat||World is IStreamedScene?xyz[1].GetSingle():.06f, xyz[2].GetSingle()), view.Matrix);
             return new(viewport.Left + (point.X + 1) * viewport.Width * .5f, viewport.Top + (1 - point.Y) * viewport.Height * .5f);
         }
         var state = canvas.Save();

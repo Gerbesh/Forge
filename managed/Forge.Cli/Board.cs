@@ -71,6 +71,26 @@ internal sealed partial class Player
         TextAt(World.Info.Name, 190, 17, 20, Ink, true, 160);
         Button(Design.Locale == "ru" ? "EN" : "RU", 1009, 16, 56, 36, CycleLocale);
         Button(T("sound") + "  M", 884, 16, 114, 36, ToggleSound, audio.Enabled ? Slate : Line, audio.Enabled ? Ink : Quiet, 14);
+        if (World is IProgressTrack track && (!dev || !showComparison))
+        {
+            var labels=track.Milestones;
+            if (labels.Count is >=2 and <=6 && float.IsFinite(track.Progress))
+            {
+                Panel(22,610,473,91,Deep,13);
+                BoundsOf("progress",22,610,473,91);
+                TextAt(track.TrackCaption,41,614,13,Quiet,true,430);
+                float current=Math.Clamp(track.Progress,0,1)*367;
+                Panel(74,654,367,4,Line,0);
+                if(current>0)Panel(74,654,current,4,accent,0);
+                for(int i=0;i<labels.Count;i++)
+                {
+                    float offset=i*367f/(labels.Count-1);
+                    Dot(74+offset,656,6,offset<=current+.001f?accent:Quiet);
+                    TextAt(labels[i],25+offset,663,14,Ink,true,98,28,true);
+                }
+                Dot(74+current,656,8,Sun);
+            }
+        }
         if (dev)
         {
             TextAt(T("branch"), 360, 20, 12, Quiet, true);
@@ -141,11 +161,23 @@ internal sealed partial class Player
             if (!World.Flat)
             {
                 Button(T(Design.Light) + "   L", 22, 83, 115, 35, CycleLight, Slate, Ink, 14);
-                Button((Design.Navigation == "bfs" ? "BFS" : "A*") + "   N", 146, 83, 93, 35, CycleNavigation, Slate, Ink, 14);
+                if (World is IStreamedScene)
+                {
+                    Panel(146,83,93,35,Deep,8);
+                    TextAt(actor.TryGetProperty("district",out var district)?"#"+district.ToString():"3D",146,83,14,accent,true,93,35,true);
+                    BoundsOf("district",146,83,93,35);
+                }
+                else Button((Design.Navigation == "bfs" ? "BFS" : "A*") + "   N", 146, 83, 93, 35, CycleNavigation, Slate, Ink, 14);
                 string[] modes = Design.Locale=="ru" ? ["Цвет","Нормали","Глубина","Контакт","Свет"] : ["Color","Normals","Depth","Contact","Lighting"];
                 Button(modes[Design.Mode]+"   F3", 910,83,145,35,CycleView,Design.Mode==0?Slate:accent,Design.Mode==0?Ink:Deep,14);
             }
             else TextAt(Field("solver"),22,86,16,accent,true,211);
+            if (Design.Mode==0)
+            {
+                bool compact=actor.TryGetProperty("pose",out _);
+                Button(compact?"F4":Design.Locale=="ru"?"Свечение   F4":"Bloom   F4",compact?842:705,83,compact?59:174,35,
+                    ()=>UpdateProject(Design.Overrides with {Bloom=!Design.Bloom}),Design.Bloom?accent:Slate,Design.Bloom?Deep:Ink,14);
+            }
             Button(T("route") + "   T", 248, 83, 143, 35, () => { showRoute = !showRoute; Invalidate(); }, showRoute ? accent : Slate, showRoute ? Deep : Ink, 14);
             Button(T("compare") + "   V", 400, 83, 143, 35, () => { showComparison = !showComparison; Invalidate(); }, showComparison ? accent : Slate, showComparison ? Deep : Ink, 14);
             Button(T("reload") + "   F5", 552, 83, 142, 35, () => UpdateProject(new(), false, true), Slate, Ink, 14);

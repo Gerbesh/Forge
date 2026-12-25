@@ -112,6 +112,7 @@ internal static class Profile
                 wallMs = Stats(samples),
                 gpuMs = Stats(gpu),
                 lastPassesMs = render ? View.Passes : null,
+                streaming = v.Streaming,
                 workingSetBytes = Environment.WorkingSet,
                 initialWorkingSetBytes = initialBytes,
                 peakWorkingSetBytes = process.PeakWorkingSet64,

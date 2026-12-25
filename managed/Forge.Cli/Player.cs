@@ -233,6 +233,8 @@ internal sealed partial class Player : Form
                     Invalidate(); return;
                 case Keys.F2: CycleLocale(); return;
                 case Keys.F3 when host != null && !World.Flat: CycleView(); return;
+                case Keys.F4 when host != null && Design.Mode==0:
+                    UpdateProject(Design.Overrides with { Bloom = !Design.Bloom }); return;
                 case Keys.M: ToggleSound(); return;
                 case Keys.L when !World.Flat: CycleLight(); return;
                 case Keys.N when host != null && !World.Flat: CycleNavigation(); return;

@@ -4,13 +4,14 @@ using System.Text.Json.Serialization;
 
 namespace Forge;
 
-internal record Preferences(string? Locale = null, string? Light = null, string? Navigation = null, string? View = null)
+internal record Preferences(string? Locale = null, string? Light = null, string? Navigation = null, string? View = null, bool? Bloom = null)
 {
-    internal static Preferences From(Args a) => new(a.Get("locale"), a.Get("light"), a.Get("navigation"),a.Get("view"));
+    internal static Preferences From(Args a) => new(a.Get("locale"), a.Get("light"), a.Get("navigation"),a.Get("view"),
+        a.Get("bloom") switch { "on"=>true, "off"=>false, null=>null, _=>throw new ArgumentException("Expected --bloom on|off") });
 }
 
 internal sealed record Card(int Schema, string Locale, string Light, string Navigation, string Accent,
-    int ActionHeight, int ActionGap, int ActionSize, string Primary, string Waiting, string[] Actions, string[] Focus);
+    int ActionHeight, int ActionGap, int ActionSize, string Primary, string Waiting, string[] Actions, string[] Focus, bool Bloom = false);
 
 internal sealed class StudioDesign
 {
@@ -35,7 +36,8 @@ internal sealed class StudioDesign
     internal static readonly string[] Views = ["color","normals","depth","ao","light"];
     internal byte[] Grade { get; }
     internal int Mode { get; }
-    public object Report => new { Locale, Light, Navigation, Lights, Card.Focus, Card.Actions, Card.Accent, view=Views[Mode], gradeBytes=Grade.Length };
+    public bool Bloom => Mode==0 && (Overrides.Bloom ?? Card.Bloom);
+    public object Report => new { Locale, Light, Navigation, Lights, Card.Focus, Card.Actions, Card.Accent, view=Views[Mode], Bloom, gradeBytes=Grade.Length };
     public StudioDesign(string root, Preferences prefs)
     {
         Overrides = prefs;

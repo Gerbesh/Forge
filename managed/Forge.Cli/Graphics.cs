@@ -18,7 +18,9 @@ internal sealed class View
     [DllImport("forge_renderer")] internal static extern void forge_renderer_shutdown();
     public static string Device => Marshal.PtrToStringUTF8(forge_renderer_info()) ?? "";
     public static double GPU => forge_gpu_ms();
-    public static object Passes => new { shadow = forge_gpu_pass_ms(0), scene = forge_gpu_pass_ms(1), composite = forge_gpu_pass_ms(2) };
+    public static object Passes => new { shadow = forge_gpu_pass_ms(0), scene = forge_gpu_pass_ms(1), composite = forge_gpu_pass_ms(2),
+        bloomExtract = forge_gpu_pass_ms(3), bloomHorizontal = forge_gpu_pass_ms(4), bloomVertical = forge_gpu_pass_ms(5) };
+    public object? Streaming { get; private set; }
     public byte[] Bgra = []; public uint[] Ids = []; public float[] Depth = [];
     public int Width, Height, Triangles;
     public Matrix4x4 Matrix;
@@ -40,14 +42,28 @@ internal sealed class View
                 * Matrix4x4.CreateOrthographic(w, w * height / width, .1f, 150f);
         var mat = Matrix;
         Lod = zoom < .82f ? 1 : 0;
-        Vertex[] vertices = game.Triangles(selected, Lod);
-        Triangles = vertices.Length / 3;
+        Vertex[] vertices;
+        int count;
+        if (game is IStreamedScene scene)
+        {
+            var geometry = scene.BuildFrame(selected,Lod,w);
+            (vertices,count,Streaming) = (geometry.Buffer,geometry.Count,geometry.Metrics);
+            if (vertices == null || (uint)count > vertices.Length || count % 3 != 0)
+                throw new InvalidDataException("Streamed geometry does not fit its vertex buffer");
+        }
+        else
+        {
+            vertices=game.Triangles(selected,Lod);
+            count=vertices.Length;
+            Streaming=null;
+        }
+        Triangles = count / 3;
         fixed (Vertex* v = vertices) fixed (byte* px = Bgra) fixed (uint* map = Ids) fixed (float* z = Depth)
         {
             byte[] grade=Design?.Grade??[];
-            uint flags=(uint)(Design?.Mode??0) | (game.Flat?256u:0u);
+            uint flags=(uint)(Design?.Mode??0) | (game.Flat?256u:0u) | (Design?.Bloom==true?512u:0u);
             fixed (float* light = Design?.Lighting ?? Neutral) fixed(byte* effect=grade)
-                if (forge_render_frame((uint)width, (uint)height, v, (uint)vertices.Length, (float*)&mat, px, ids ? map : null, depth ? z : null, light,flags,effect,(uint)grade.Length) != 0)
+                if (forge_render_frame((uint)width, (uint)height, v, (uint)count, (float*)&mat, px, ids ? map : null, depth ? z : null, light,flags,effect,(uint)grade.Length) != 0)
                     throw new InvalidOperationException(Marshal.PtrToStringUTF8(forge_renderer_error()));
         }
     }
@@ -146,6 +162,7 @@ internal static class Frames
             gpuMs = View.GPU,
             passesMs = View.Passes,
             triangles = view.Triangles,
+            streaming = view.Streaming,
             pixels
         };
         Wire.Atomic(Path.Combine(path, "frame.json"), JsonSerializer.SerializeToUtf8Bytes(new { metadata = common, view.Matrix, objects }, Wire.Json));
