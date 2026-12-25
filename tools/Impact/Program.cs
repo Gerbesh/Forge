@@ -3,16 +3,46 @@ using System.Text.Json;
 using Forge.Impact;
 
 var json = new JsonSerializerOptions(JsonSerializerDefaults.Web) { WriteIndented=true, AllowDuplicateProperties=false };
+(string Version, SourceGraph Graph, string[] CompilerGaps)? cache=null;
 try
 {
+    if (args is [var api,"impact","--project",var folder,"--mcp"])
+    {
+        var path=Path.GetFullPath(folder);
+        if (!File.Exists(Path.Combine(path,"Game.csproj"))) throw new InvalidDataException("Expected a source project");
+        return ImpactServer.Run((kind,value)=>Query(api,path,"--"+kind,value));
+    }
     if (args is not [var sdk,"impact","--project",var project,var mode,var query] || mode is not ("--file" or "--entity"))
-        throw new ArgumentException("forge.cmd impact --project <source> (--file <relative/path> | --entity <key>)");
-    var root = Path.GetFullPath(project);
+        throw new ArgumentException("forge.cmd impact --project <source> (--file <relative/path> | --entity <key> | --mcp)");
+    Console.WriteLine(JsonSerializer.Serialize(Query(sdk,Path.GetFullPath(project),mode,query),json));
+    return 0;
+}
+catch (Exception error) when (error is JsonException or IOException or InvalidDataException or ArgumentException or UnauthorizedAccessException)
+{
+    Console.WriteLine(JsonSerializer.Serialize(new {error=error.Message,testSelection="runFullSuite"},json));
+    return 2;
+}
+
+object Query(string sdk,string root,string mode,string query)
+{
+    if (string.IsNullOrWhiteSpace(query) || query.Length>512 || query.Any(char.IsControl) ||
+        (mode=="--file" && (Path.IsPathRooted(query) || query.Contains(':') ||
+            query.Replace('\\','/').Split('/').Any(piece=>piece is "." or ".." or ""))))
+        throw new ArgumentException("Expected a relative project path or an entity key");
     var paths = Index(root);
     var sdkVersion = Digest(sdk);
     var version = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new {paths,sdkVersion})));
     var graph = new SourceGraph(paths);
-    graph.Build(sdk,root);
+    if (cache is { } hit && hit.Version==version)
+        graph=hit.Graph;
+    else
+    {
+        graph.Build(sdk,root);
+        cache=(version,graph,graph.Gaps.ToArray());
+    }
+    // Resolve() reports query-local gaps, so an invalid earlier key cannot taint later requests.
+    graph.Gaps.Clear();
+    graph.Gaps.UnionWith(cache.Value.CompilerGaps);
     var catalog = new SortedDictionary<string,Entry>(StringComparer.Ordinal);
     foreach (var name in paths.Keys.Where(n=>n.StartsWith("entities/") && n.EndsWith(".json")))
     {
@@ -56,21 +86,14 @@ try
     // Refuse to bind the output to a mixed version when the project changes during analysis.
     if (!paths.SequenceEqual(Index(root)) || Digest(sdk)!=sdkVersion)
         throw new IOException("Project changed during analysis. Retry with a stable working copy.");
-    Console.WriteLine(JsonSerializer.Serialize(new {
+    return new {
         version, sdkVersion, mode, query, files=paths.Count, members=graph.Edges.Count,
         edges=graph.Edges.Values.Sum(x=>x.Count), entities=results, tests=candidates,
         testSelection=graph.Gaps.Count!=0 || candidates.Count==0 ? "runFullSuite" : "declaredCandidates",
         gaps=graph.Gaps.Order(StringComparer.Ordinal),
         scope="Static C# members, catalog, common runtime files and constant GameContent.Resource paths. Dynamic behavior and custom builds require full testing."
-    },json));
-    return 0;
+    };
 }
-catch (Exception error) when (error is JsonException or IOException or InvalidDataException or ArgumentException or UnauthorizedAccessException)
-{
-    Console.WriteLine(JsonSerializer.Serialize(new {error=error.Message,testSelection="runFullSuite"},json));
-    return 2;
-}
-
 static List<Site> Trace(Dictionary<Site,Site?> via, Site last)
 {
     var route = new List<Site>();

@@ -1,4 +1,4 @@
-"""Static dependency analysis on three templates and an isolated overload regression."""
+"""Static dependency analysis on four templates and an isolated overload regression."""
 import json
 import os
 from pathlib import Path
@@ -25,6 +25,7 @@ def main():
     for project,path,entity,expected in [
         ('depot','code/CourierPose.cs','depot.courier',['Courier','Sample']),
         ('orbit','mods/bonus.lua','orbit.probe',['Configure',None]),
+        ('line','code/Architecture.cs','line.tram',['BuildFrame','Tram','Eight']),
         ('cleanup','code/Art.cs','cleanup.robot',['Robot'])
     ]:
         root=ROOT/'samples'/project
@@ -40,6 +41,8 @@ def main():
         assert [e['key'] for e in reverse['entities']]==[entity]
         paths={d['file'] for d in reverse['entities'][0]['dependencies']}
         assert {path,'game.toml','shaders/grade.wgsl','ui/order.json'}<=paths
+        if project=='line':
+            assert 'worlds/coast.fpg' in paths
         assert data['version']==reverse['version']
         stats[project]={k:data[k] for k in ('files','members','edges','version','testSelection','gaps')}
         stats[project]['affected']=[e['key'] for e in data['entities']]
