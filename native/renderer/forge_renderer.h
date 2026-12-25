@@ -89,6 +89,25 @@ int32_t forge_render_composite(uint32_t width, uint32_t height,
                          const float *points, uint32_t point_count,
                          uint32_t fixed_count, uint64_t revision, const float *grade_parameters,
                          uint32_t tex_width, uint32_t tex_height, const uint8_t *rgba, uint64_t texture_revision);
+/* Optional per-vertex rigid transforms. IDs 0x20000000 + i for i less than
+   transform_count refer to the palette below. Negative tint.r keeps vertex
+   colors. Use rigid or uniformly scaled transforms. Both shadow and visible
+   passes use the same positions and resolved IDs. Max 65536 records. */
+typedef struct ForgeRigidTransform {
+    float model[16];
+    float tint[3];
+    uint32_t id;
+} ForgeRigidTransform;
+int32_t forge_render_transformed(uint32_t width, uint32_t height,
+                         const ForgeVertex *vertices, uint32_t vertex_count,
+                         const float *view_projection, uint8_t *bgra,
+                         uint32_t *ids, float *depth, const float *lighting,
+                         uint32_t flags, const uint8_t *grade, uint32_t grade_len,
+                         const float *origin_scale, const float *sun,
+                         const float *points, uint32_t point_count,
+                         uint32_t fixed_count, uint64_t revision, const float *grade_parameters,
+                         uint32_t tex_width, uint32_t tex_height, const uint8_t *rgba, uint64_t texture_revision,
+                         const ForgeRigidTransform *transforms, uint32_t transform_count);
 /* Copy these thread-local strings before the next render or shutdown. */
 const char *forge_renderer_info(void);
 const char *forge_renderer_error(void);

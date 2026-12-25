@@ -330,8 +330,80 @@ pub unsafe extern "C" fn forge_render_composite(
     rgba: *const u8,
     texture_revision: u64,
 ) -> i32 {
+    unsafe {
+        forge_render_transformed(
+            width,
+            height,
+            vertices,
+            count,
+            view_projection,
+            bgra,
+            ids,
+            depth,
+            lighting,
+            flags,
+            grade,
+            grade_len,
+            origin_scale,
+            sun,
+            points,
+            point_count,
+            fixed_count,
+            revision,
+            grade_parameters,
+            tex_width,
+            tex_height,
+            rgba,
+            texture_revision,
+            std::ptr::null(),
+            0,
+        )
+    }
+}
+
+/// # Safety
+/// Same requirements as forge_render_composite. transforms points to
+/// transform_count tightly packed records, each 80 bytes as in forge_renderer.h.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn forge_render_transformed(
+    width: u32,
+    height: u32,
+    vertices: *const Vertex,
+    count: u32,
+    view_projection: *const f32,
+    bgra: *mut u8,
+    ids: *mut u32,
+    depth: *mut f32,
+    lighting: *const f32,
+    flags: u32,
+    grade: *const u8,
+    grade_len: u32,
+    origin_scale: *const f32,
+    sun: *const f32,
+    points: *const f32,
+    point_count: u32,
+    fixed_count: u32,
+    revision: u64,
+    grade_parameters: *const f32,
+    tex_width: u32,
+    tex_height: u32,
+    rgba: *const u8,
+    texture_revision: u64,
+    transforms: *const u8,
+    transform_count: u32,
+) -> i32 {
     PROFILE.set(graph::NO_TIMES);
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
+        if transform_count > gpu::MAX_TRANSFORMS
+            || (transform_count > 0 && (transforms.is_null() || flags & graph::FLAT != 0))
+        {
+            return Err("Invalid transform palette".into());
+        }
+        let transforms = if transform_count == 0 {
+            &[][..]
+        } else {
+            unsafe { std::slice::from_raw_parts(transforms, transform_count as usize * 80) }
+        };
         if tex_width > 4096
             || tex_height > 4096
             || (tex_width == 0) != (tex_height == 0)
@@ -441,6 +513,7 @@ pub unsafe extern "C" fn forge_render_composite(
             width,
             height,
             gpu::Geometry {
+                transforms,
                 bytes,
                 fixed_count,
                 revision,

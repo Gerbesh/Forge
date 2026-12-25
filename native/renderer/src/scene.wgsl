@@ -11,8 +11,14 @@ struct Scene {
     options: vec4u,
 };
 @group(0) @binding(0) var<uniform> scene: Scene;
-@group(0) @binding(1) var shadow_map: texture_depth_2d;
-@group(0) @binding(2) var shadow_sampler: sampler_comparison;
+struct RigidTransform {
+    model: mat4x4f,
+    tint: vec3f,
+    id: u32,
+};
+@group(0) @binding(1) var<storage, read> transforms: array<RigidTransform>;
+@group(0) @binding(2) var shadow_map: texture_depth_2d;
+@group(0) @binding(3) var shadow_sampler: sampler_comparison;
 
 struct Vertex {
     @location(0) point: vec3f,
@@ -28,7 +34,21 @@ struct Interpolated {
     @location(3) @interpolate(flat) id: u32,
 };
 
-@vertex fn shadow(v: Vertex) -> @builtin(position) vec4f {
+fn apply_transform(input: Vertex) -> Vertex {
+    var v = input;
+    let ix = input.id - 0x20000000u;
+    if (ix < scene.options.w) {
+        let t = transforms[ix];
+        v.point = (t.model * vec4f(input.point,1.)).xyz;
+        v.normal = (t.model * vec4f(input.normal,0.)).xyz;
+        v.tint = select(input.tint, t.tint, t.tint.x >= 0.);
+        v.id = t.id;
+    }
+    return v;
+}
+
+@vertex fn shadow(input: Vertex) -> @builtin(position) vec4f {
+    let v = apply_transform(input);
     if (scene.options.x != 0u && (v.id & 0x40000000u) != 0u) {
         return vec4f(0.,0.,-1.,1.);
     }
@@ -36,7 +56,8 @@ struct Interpolated {
     return scene.light_clip * vec4f(local, 1.);
 }
 
-@vertex fn vertex(v: Vertex) -> Interpolated {
+@vertex fn vertex(input: Vertex) -> Interpolated {
+    let v = apply_transform(input);
     var p: Interpolated;
     p.world = (v.point - scene.origin_scale.xyz) * scene.origin_scale.w;
     p.pos = scene.clip * vec4f(p.world, 1.);

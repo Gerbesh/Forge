@@ -7,15 +7,20 @@ namespace Forge;
 [StructLayout(LayoutKind.Sequential)]
 public readonly record struct PointLight(Vector3 Position, float Range, Vector3 Color, float Energy);
 
+/// <summary>Rigid or uniformly scaled model matrix and resolved object ID.
+/// A negative red component leaves the original vertex colors unchanged.</summary>
+[StructLayout(LayoutKind.Sequential)]
+public readonly record struct RigidTransform(Matrix4x4 Model, Vector3 Tint, uint Id);
+
 /// <summary>Offscreen wgpu surface for a native C# host. Calls and readbacks belong on one thread.
 /// Returned pixel buffers are valid until Draw is called again. Pixel coordinates start at the top left.</summary>
 public sealed class FrameRenderer
 {
-    [DllImport("forge_renderer")] static extern unsafe int forge_render_composite(uint w, uint h,
+    [DllImport("forge_renderer")] static extern unsafe int forge_render_transformed(uint w, uint h,
         Vertex* v, uint count, float* camera, byte* pixels, uint* ids, float* depth,
         float* light, uint flags, byte* grade, uint gradeLength, float* originScale,
         float* sun, PointLight* lamps, uint lampCount,uint fixedCount,ulong revision,Vector4* parameters,
-        uint texWidth, uint texHeight, byte* rgba, ulong textureRevision);
+        uint texWidth, uint texHeight, byte* rgba, ulong textureRevision, RigidTransform* transforms, uint transformCount);
     [DllImport("forge_renderer")] static extern IntPtr forge_renderer_info();
     [DllImport("forge_renderer")] static extern IntPtr forge_renderer_error();
     [DllImport("forge_renderer")] static extern double forge_gpu_ms();
@@ -54,6 +59,11 @@ public sealed class FrameRenderer
     public const uint ShadowOnly = 0x80000000u;
     public const uint NoShadow = 0x40000000u;
     public const uint ObjectMask = 0x3fffffffu;
+    public const uint TransformBase = 0x20000000u;
+    public const int MaxTransforms = 65536;
+    /// <summary>Vertices with IDs TransformBase + i use transform i in both
+    /// passes. Keep this memory valid through any deferred picking request.</summary>
+    public ReadOnlyMemory<RigidTransform> Transforms { get; set; }
     /// <summary>Direction from the surface towards the sun.</summary>
     public Vector3 SunDirection { get; set; } = new(-.56f, 1, .37f);
     public PointLight[] Lights { get; set; } = [];
@@ -208,6 +218,8 @@ public sealed class FrameRenderer
         Vector4 normalization = new(origin, scale);
         var sun = SunDirection;
         var parameters = GradeParameters;
+        var transforms = Transforms.Span;
+        if (transforms.Length>MaxTransforms) throw new ArgumentOutOfRangeException(nameof(Transforms));
         var points = Lights;
         if (points.Length > 32) throw new ArgumentOutOfRangeException(nameof(Lights));
         readable = false;
@@ -217,11 +229,13 @@ public sealed class FrameRenderer
         fixed (float* z = depth) fixed (float* light = Lighting)
         fixed (byte* grade = gradeBytes) fixed (PointLight* lamps = points)
         fixed (byte* rgba=texture)
-            if (forge_render_composite((uint)width, (uint)height, v, (uint)count, (float*)&vp, px,
+        fixed (RigidTransform* transform=transforms)
+            if (forge_render_transformed((uint)width, (uint)height, v, (uint)count, (float*)&vp, px,
                     picking ? map : null, picking ? z : null, light,
                     (Bloom ? 512u : 0u) | (UseShadowFlags ? 1024u : 0u) | ((uint)GradeMode << 16), grade,
                     (uint)gradeBytes.Length, (float*)&normalization, (float*)&sun, lamps, (uint)points.Length,
-                    (uint)staticCount, revision, &parameters, texWidth, texHeight, rgba, textureRevision) != 0)
+                    (uint)staticCount, revision, &parameters, texWidth, texHeight, rgba, textureRevision,
+                    transform, (uint)transforms.Length) != 0)
                 throw new InvalidOperationException(Marshal.PtrToStringUTF8(forge_renderer_error()));
         readable = picking;
     }

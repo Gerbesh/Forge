@@ -119,6 +119,19 @@ try
         if (other.IdAt(w/2,h/2)!=34) throw new Exception("Wrong static scene");
         renderer.Draw(w,h,camera);
         if (renderer.IdAt(w/2,h/2)!=5) throw new Exception("Stale static scene after switch");
+        var model = actor.Select(v => v with { Position = v.Position - point, Id = FrameRenderer.TransformBase }).ToArray();
+        renderer.SetScene(ground.Concat(model).ToArray(),center,.4f);
+        renderer.Transforms = new RigidTransform[]{new(Matrix4x4.CreateTranslation(point),new(-1),91)};
+        renderer.Draw(w,h,camera,picking:false);
+        renderer.ReadPicking();
+        if(renderer.IdAt((int)projected.X,(int)projected.Y)!=91 ||
+           renderer.SurfaceAt((int)projected.X,(int)projected.Y) is not Vector3 pos || Vector3.Distance(pos,point)>.06f)
+            throw new Exception("Palette projection or deferred picking failed");
+        renderer.Transforms = new RigidTransform[]{new(Matrix4x4.CreateTranslation(point+Vector3.UnitX*12),new(-1),91)};
+        renderer.Draw(w,h,camera);
+        if(renderer.IdAt((int)projected.X,(int)projected.Y)!=5)throw new Exception("Stale transform");
+        renderer.Transforms=default;
+        renderer.SetScene(ground,center,.4f);
         try { renderer.Grade = new string('é',8193); throw new Exception("Accepted oversized grade"); }
         catch (ArgumentOutOfRangeException) { }
         Console.WriteLine($"{w}x{h} projection, picking and resize passed on {FrameRenderer.Device}");

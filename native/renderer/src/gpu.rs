@@ -12,7 +12,9 @@ const OUTPUT: TextureFormat = TextureFormat::Bgra8UnormSrgb;
 // Three matrices, five vec4s, up to 32 pairs of light vectors and pass options.
 const OPTIONS: usize = 3 * 16 + 5 * 4 + 32 * 8;
 const UNIFORM_FLOATS: usize = OPTIONS + 8;
+pub const MAX_TRANSFORMS: u32 = 65536;
 pub struct Geometry<'a> {
+    pub transforms: &'a [u8],
     pub bytes: &'a [u8],
     pub fixed_count: u32,
     pub revision: u64,
@@ -342,6 +344,7 @@ pub struct Gpu {
     device: Device,
     queue: Queue,
     uniform: Buffer,
+    transforms: Buffer,
     vertices: Buffer,
     fixed: Option<(Buffer, u64, u32)>,
     lookup: Image,
@@ -466,8 +469,18 @@ impl Gpu {
         if let Some(e) = pollster::block_on(device.pop_error_scope()) {
             return Err(e.to_string());
         }
+        let transforms = buffer(
+            &device,
+            "transform palette",
+            u64::from(MAX_TRANSFORMS) * 80,
+            BufferUsages::STORAGE | BufferUsages::COPY_DST,
+        );
         let shadow = Pass {
-            group: bind(&device, &shadow, &[uniform.as_entire_binding()]),
+            group: bind(
+                &device,
+                &shadow,
+                &[uniform.as_entire_binding(), transforms.as_entire_binding()],
+            ),
             pipeline: shadow,
         };
         let flat = Pass {
@@ -480,6 +493,7 @@ impl Gpu {
                 &scene,
                 &[
                     uniform.as_entire_binding(),
+                    transforms.as_entire_binding(),
                     BindingResource::TextureView(&shadow_map.view),
                     BindingResource::Sampler(&comparison),
                 ],
@@ -508,6 +522,7 @@ impl Gpu {
             lookup_key: None,
             queue,
             uniform,
+            transforms,
             vertices,
             fixed: None,
             shadow_map,
@@ -638,6 +653,7 @@ impl Gpu {
         w: u32,
         h: u32,
         Geometry {
+            transforms,
             bytes,
             fixed_count,
             revision,
@@ -690,6 +706,10 @@ impl Gpu {
         data[OPTIONS] = f32::from_bits(self.flags & crate::graph::SHADOW_FLAGS);
         data[OPTIONS + 1] = f32::from_bits((self.flags & crate::graph::GRADE_MODE) >> 16);
         data[OPTIONS + 2] = f32::from_bits(u32::from(self.lookup_key.is_some()));
+        data[OPTIONS + 3] = f32::from_bits((transforms.len() / 80) as u32);
+        if !transforms.is_empty() {
+            self.queue.write_buffer(&self.transforms, 0, transforms);
+        }
         data[OPTIONS + 4..].copy_from_slice(&parameters);
         for (dst, src) in data[68..OPTIONS]
             .as_chunks_mut::<8>()
