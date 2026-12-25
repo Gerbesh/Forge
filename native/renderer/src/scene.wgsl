@@ -112,6 +112,8 @@ struct Targets {
     let sun = scene.sun.xyz;
     let ndl = max(dot(sun,n), 0.);
     let vis = light_visibility(p.world, n, ndl);
+    // The lower half is reserved for unlit pixels (see contact in composite).
+    out.normal.a = 0.5 + 0.5 * vis;
     let hemi = mix(vec3f(0.325,0.28,0.24), vec3f(0.51,0.565,0.66), n.y * 0.5 + 0.5);
     // Cool reflected sky on the far side of the silhouette, warm key light.
     let edge = pow(clamp(1. - abs(dot(n, scene.eye.xyz)),0.,1.), 4.);

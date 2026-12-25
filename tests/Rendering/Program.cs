@@ -81,6 +81,8 @@ try
         if (renderer.IdAt((int)projected.X,(int)projected.Y) != (77u | FrameRenderer.ShadowOnly))
             throw new Exception("Full ID bits were not preserved by default");
         renderer.UseShadowFlags = true;
+        renderer.SetSceneParts([ground.AsMemory(0,3),ground.AsMemory(3)]);
+        renderer.SetRenderSpace(center,.4f);
         renderer.Draw(w,h,camera);
         int floorPixel = 4*(w/2 + h/2*w);
         byte lit = renderer.Pixels[floorPixel+2];
@@ -89,6 +91,13 @@ try
             renderer.Pixels[floorPixel+2] >= lit ||
             renderer.SurfaceAt(w/2,h/2) is not Vector3 below || Math.Abs(below.Y) > .01f)
             throw new Exception("Shadow caster changed visibility or did not shade the ground");
+        var savedGrade = renderer.Grade;
+        renderer.Grade = "return vec3f(clamp(2.*textureLoad(normals,vec2i(uv*vec2f(textureDimensions(color))),0).w-1.,0.,1.));";
+        renderer.Draw(w,h,camera,caster);
+        if (renderer.Pixels[floorPixel+2] > 45) throw new Exception("Missing direct shadow visibility");
+        renderer.Draw(w,h,camera);
+        if (renderer.Pixels[floorPixel+2] < 250) throw new Exception("False shadow after removing caster");
+        renderer.Grade = savedGrade;
         renderer.Draw(w,h,camera,actor.Select(v => v with { Id = v.Id | FrameRenderer.NoShadow }).ToArray());
         if (renderer.IdAt((int)projected.X,(int)projected.Y) != 77)
             throw new Exception("The shadow bit leaked into picking");

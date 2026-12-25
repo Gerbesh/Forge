@@ -104,6 +104,8 @@ public sealed class FrameRenderer
     string gradeSource = "";
     byte[] gradeBytes = [];
     /// <summary>Optional WGSL body for grade(rgb: vec3f, uv: vec2f) -> vec3f.
+    /// In lit scenes textureLoad(normals,q,0).w is zero for unlit pixels,
+    /// or 0.5 + 0.5 * directional light visibility on shaded surfaces.
     /// Set to an empty string to restore the default compositor.</summary>
     public string Grade
     {
@@ -126,15 +128,42 @@ public sealed class FrameRenderer
     public void SetScene(ReadOnlySpan<Vertex> vertices, Vector3 worldOrigin = default, float renderScale = 1)
     {
         Validate(vertices.Length);
+        SetRenderSpace(worldOrigin,renderScale);
+        staticCount = vertices.Length;
+        Ensure(staticCount);
+        Copy(vertices, 0);
+        revision = (ulong)System.Threading.Interlocked.Increment(ref nextRevision);
+    }
+
+    /// <summary>Copy disjoint triangle batches directly to the staging buffer.</summary>
+    public void SetSceneParts(ReadOnlySpan<ReadOnlyMemory<Vertex>> parts, Vector3 worldOrigin = default, float renderScale = 1)
+    {
+        int count = 0;
+        foreach (var part in parts)
+        {
+            Validate(part.Length);
+            count = checked(count + part.Length);
+        }
+        Validate(count);
+        SetRenderSpace(worldOrigin,renderScale);
+        Ensure(count);
+        staticCount = 0;
+        foreach (var part in parts)
+        {
+            Copy(part.Span,staticCount);
+            staticCount += part.Length;
+        }
+        revision = (ulong)System.Threading.Interlocked.Increment(ref nextRevision);
+    }
+
+    /// <summary>Recenter the shadow region without uploading the scene again.</summary>
+    public void SetRenderSpace(Vector3 worldOrigin, float renderScale)
+    {
         if (!float.IsFinite(renderScale) || renderScale <= 0) throw new ArgumentOutOfRangeException(nameof(renderScale));
         if (!float.IsFinite(worldOrigin.LengthSquared())) throw new ArgumentException("Invalid world origin", nameof(worldOrigin));
         canReplay = false;
         origin = worldOrigin;
         scale = renderScale;
-        staticCount = vertices.Length;
-        Ensure(staticCount);
-        Copy(vertices, 0);
-        revision = (ulong)System.Threading.Interlocked.Increment(ref nextRevision);
     }
 
     static void Validate(int count)
