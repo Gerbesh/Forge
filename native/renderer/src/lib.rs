@@ -271,8 +271,74 @@ pub unsafe extern "C" fn forge_render_stream(
     revision: u64,
     grade_parameters: *const f32,
 ) -> i32 {
+    unsafe {
+        forge_render_composite(
+            width,
+            height,
+            vertices,
+            count,
+            view_projection,
+            bgra,
+            ids,
+            depth,
+            lighting,
+            flags,
+            grade,
+            grade_len,
+            origin_scale,
+            sun,
+            points,
+            point_count,
+            fixed_count,
+            revision,
+            grade_parameters,
+            0,
+            0,
+            std::ptr::null(),
+            0,
+        )
+    }
+}
+
+/// # Safety
+/// Same requirements as forge_render_stream. When present, rgba points to a
+/// tightly packed texture with 4 * tex_width * tex_height bytes. A nonzero
+/// texture_revision denotes a unique immutable texture for the shared device.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn forge_render_composite(
+    width: u32,
+    height: u32,
+    vertices: *const Vertex,
+    count: u32,
+    view_projection: *const f32,
+    bgra: *mut u8,
+    ids: *mut u32,
+    depth: *mut f32,
+    lighting: *const f32,
+    flags: u32,
+    grade: *const u8,
+    grade_len: u32,
+    origin_scale: *const f32,
+    sun: *const f32,
+    points: *const f32,
+    point_count: u32,
+    fixed_count: u32,
+    revision: u64,
+    grade_parameters: *const f32,
+    tex_width: u32,
+    tex_height: u32,
+    rgba: *const u8,
+    texture_revision: u64,
+) -> i32 {
     PROFILE.set(graph::NO_TIMES);
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
+        if tex_width > 4096
+            || tex_height > 4096
+            || (tex_width == 0) != (tex_height == 0)
+            || (tex_width > 0 && rgba.is_null())
+        {
+            return Err("Invalid grade texture".into());
+        }
         if fixed_count > count || !fixed_count.is_multiple_of(3) {
             return Err("Invalid static triangle prefix".into());
         }
@@ -365,6 +431,12 @@ pub unsafe extern "C" fn forge_render_stream(
         }
         let gpu = gpu.as_mut().unwrap();
         gpu.configure(flags, grade)?;
+        let texels = if tex_width == 0 {
+            &[][..]
+        } else {
+            unsafe { std::slice::from_raw_parts(rgba, (tex_width * tex_height * 4) as usize) }
+        };
+        gpu.set_texture(tex_width, tex_height, texels, texture_revision);
         let profile = gpu.render(
             width,
             height,

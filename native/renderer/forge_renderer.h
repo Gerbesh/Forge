@@ -77,6 +77,18 @@ int32_t forge_render_stream(uint32_t width, uint32_t height,
                          const float *origin_scale, const float *sun,
                          const float *points, uint32_t point_count,
                          uint32_t fixed_count, uint64_t revision, const float *grade_parameters);
+/* Adds a tightly packed linear RGBA8 map up to 4096 per side. Pass 0,0,NULL,0
+   for no texture. A nonzero texture revision must uniquely identify immutable
+   content across clients. Sample with grade_texture and grade_sampler in WGSL. */
+int32_t forge_render_composite(uint32_t width, uint32_t height,
+                         const ForgeVertex *vertices, uint32_t vertex_count,
+                         const float *view_projection, uint8_t *bgra,
+                         uint32_t *ids, float *depth, const float *lighting,
+                         uint32_t flags, const uint8_t *grade, uint32_t grade_len,
+                         const float *origin_scale, const float *sun,
+                         const float *points, uint32_t point_count,
+                         uint32_t fixed_count, uint64_t revision, const float *grade_parameters,
+                         uint32_t tex_width, uint32_t tex_height, const uint8_t *rgba, uint64_t texture_revision);
 /* Copy these thread-local strings before the next render or shutdown. */
 const char *forge_renderer_info(void);
 const char *forge_renderer_error(void);

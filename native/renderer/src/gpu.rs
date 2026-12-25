@@ -222,6 +222,8 @@ impl BloomTargets {
                 BindingResource::TextureView(&surface.depth.view),
                 BindingResource::TextureView(&surface.normals.view),
                 BindingResource::Sampler(&surface.filter),
+                BindingResource::TextureView(&gpu.lookup.view),
+                BindingResource::Sampler(&gpu.repeat),
                 BindingResource::TextureView(&a.view),
             ],
         );
@@ -289,6 +291,8 @@ impl Surface {
                 BindingResource::TextureView(&depth.view),
                 BindingResource::TextureView(&normals.view),
                 BindingResource::Sampler(&filter),
+                BindingResource::TextureView(&gpu.lookup.view),
+                BindingResource::Sampler(&gpu.repeat),
             ],
         );
         let pitch = (w * 4).next_multiple_of(COPY_BYTES_PER_ROW_ALIGNMENT);
@@ -340,6 +344,9 @@ pub struct Gpu {
     uniform: Buffer,
     vertices: Buffer,
     fixed: Option<(Buffer, u64, u32)>,
+    lookup: Image,
+    repeat: Sampler,
+    lookup_key: Option<u64>,
     shadow_map: Image,
     shadow: Pass,
     scene: Pass,
@@ -479,8 +486,26 @@ impl Gpu {
             ),
             pipeline: scene,
         };
+        let lookup = Image::new(
+            &device,
+            "grade texture",
+            1,
+            1,
+            TextureFormat::Rgba8Unorm,
+            TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        );
+        let repeat = device.create_sampler(&SamplerDescriptor {
+            address_mode_u: AddressMode::Repeat,
+            address_mode_v: AddressMode::Repeat,
+            min_filter: FilterMode::Linear,
+            mag_filter: FilterMode::Linear,
+            ..Default::default()
+        });
         Ok(Self {
             device,
+            lookup,
+            repeat,
+            lookup_key: None,
             queue,
             uniform,
             vertices,
@@ -502,6 +527,52 @@ impl Gpu {
 
     // Keep the installed pipeline and its auto-layout bind group until the
     // candidate compiles and validates. A rejected edit must be recoverable.
+    pub fn set_texture(&mut self, w: u32, h: u32, bytes: &[u8], key: u64) {
+        if bytes.is_empty() {
+            // A thumbnail with no texture must not see the previous surface's texels.
+            if self.lookup_key.is_none() {
+                return;
+            }
+            self.lookup_key = None;
+            self.queue.write_texture(
+                self.lookup.texture.as_image_copy(),
+                &vec![0; (self.lookup.texture.width() * self.lookup.texture.height() * 4) as usize],
+                TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(self.lookup.texture.width() * 4),
+                    rows_per_image: None,
+                },
+                self.lookup.texture.size(),
+            );
+            return;
+        }
+        if self.lookup.texture.width() != w || self.lookup.texture.height() != h {
+            self.lookup = Image::new(
+                &self.device,
+                "grade texture",
+                w,
+                h,
+                TextureFormat::Rgba8Unorm,
+                TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            );
+            self.surface = None;
+            self.small_surface = None;
+        } else if key != 0 && self.lookup_key == Some(key) {
+            return;
+        }
+        self.queue.write_texture(
+            self.lookup.texture.as_image_copy(),
+            bytes,
+            TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(w * 4),
+                rows_per_image: None,
+            },
+            self.lookup.texture.size(),
+        );
+        self.lookup_key = Some(key);
+    }
+
     pub fn configure(&mut self, flags: u32, grade: &str) -> Result<(), String> {
         if self.grade != grade {
             // Only a function body may be inserted. Permit conditional blocks,
@@ -618,6 +689,7 @@ impl Gpu {
         data[64..68].copy_from_slice(&origin_scale);
         data[OPTIONS] = f32::from_bits(self.flags & crate::graph::SHADOW_FLAGS);
         data[OPTIONS + 1] = f32::from_bits((self.flags & crate::graph::GRADE_MODE) >> 16);
+        data[OPTIONS + 2] = f32::from_bits(u32::from(self.lookup_key.is_some()));
         data[OPTIONS + 4..].copy_from_slice(&parameters);
         for (dst, src) in data[68..OPTIONS]
             .as_chunks_mut::<8>()

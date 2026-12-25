@@ -16,7 +16,9 @@ struct Scene {
 @group(0) @binding(2) var depths: texture_depth_2d;
 @group(0) @binding(3) var normals: texture_2d<f32>;
 @group(0) @binding(4) var smooth_sampler: sampler;
-@group(0) @binding(5) var glow: texture_2d<f32>;
+@group(0) @binding(5) var lookup: texture_2d<f32>;
+@group(0) @binding(6) var wrap_filter: sampler;
+@group(0) @binding(7) var glow: texture_2d<f32>;
 
 @vertex fn vertex(@builtin(vertex_index) ix: u32) -> @builtin(position) vec4f {
     return vec4f(vec2f(f32(ix & 2u), f32((ix << 1u) & 2u)) * 2. - 1., 0., 1.);
@@ -72,7 +74,7 @@ fn smooth_edges(uv: vec2f, texel: vec2f) -> vec3f {
     let result = select(b,a,luma(b)<lo || luma(b)>hi);
     return mix(c,result,0.78);
 }
-fn grade(rgb: vec3f, uv: vec2f) -> vec3f {
+fn grade(rgb: vec3f, uv: vec2f, grade_texture: texture_2d<f32>, grade_sampler: sampler) -> vec3f {
     return rgb; // FORGE_GRADE
 }
 @fragment fn resolve(@builtin(position) p: vec4f) -> @location(0) vec4f {
@@ -91,7 +93,7 @@ fn grade(rgb: vec3f, uv: vec2f) -> vec3f {
     }
     if (mode == 3u) { return vec4f(vec3f(occlusion), 1.); }
     if (mode == 4u) { return vec4f(rgb, 1.); }
-    return vec4f(grade(rgb * occlusion, uv), 1.);
+    return vec4f(grade(rgb * occlusion, uv, lookup, wrap_filter), 1.);
 }
 
 // Separate entry point keeps the ordinary and diagnostic pipelines free of
@@ -106,5 +108,5 @@ fn grade(rgb: vec3f, uv: vec2f) -> vec3f {
     let halo = textureSampleLevel(glow,smooth_sampler,bloom_uv,0.).rgb;
     let headroom = max(vec3f(1.) - base, vec3f(0.));
     let lit = base + headroom * (vec3f(1.) - exp(-0.16 * halo));
-    return vec4f(grade(lit,uv),1.);
+    return vec4f(grade(lit,uv,lookup,wrap_filter),1.);
 }

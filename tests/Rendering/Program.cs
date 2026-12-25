@@ -100,6 +100,18 @@ try
         if (renderer.Pixels.Slice(pixel,3).ContainsAnyExcept((byte)0))
             throw new Exception("Grade parameter ignored");
         renderer.GradeParameters = Vector4.Zero;
+        renderer.Grade = "return textureSampleLevel(grade_texture,grade_sampler,vec2f(1.25,0.5),0.).rgb;";
+        renderer.SetGradeTexture(2,1,[255,0,0,255,0,255,0,255]);
+        renderer.Draw(w,h,camera);
+        if(renderer.Pixels[pixel+2]!=255 || renderer.Pixels[pixel+1]!=0)
+            throw new Exception("Lookup texture failed");
+        var secondary = new FrameRenderer { Grade = renderer.Grade, Bloom = true };
+        secondary.ShareGradeTexture(renderer);
+        secondary.Draw(w,h,camera);
+        if (secondary.Pixels[pixel+2]!=255) throw new Exception("Shared texture missing");
+        renderer.SetGradeTexture(0,0,[]);
+        renderer.Draw(w,h,camera);
+        if(renderer.Pixels[pixel+2]!=0) throw new Exception("Stale lookup");
         renderer.Grade = "";
         var other = new FrameRenderer();
         other.SetScene(ground.Select(v => v with { Id = 34 }).ToArray(),center,.4f);

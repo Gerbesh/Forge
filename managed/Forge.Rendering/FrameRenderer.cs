@@ -11,10 +11,11 @@ public readonly record struct PointLight(Vector3 Position, float Range, Vector3 
 /// Returned pixel buffers are valid until Draw is called again. Pixel coordinates start at the top left.</summary>
 public sealed class FrameRenderer
 {
-    [DllImport("forge_renderer")] static extern unsafe int forge_render_stream(uint w, uint h,
+    [DllImport("forge_renderer")] static extern unsafe int forge_render_composite(uint w, uint h,
         Vertex* v, uint count, float* camera, byte* pixels, uint* ids, float* depth,
         float* light, uint flags, byte* grade, uint gradeLength, float* originScale,
-        float* sun, PointLight* lamps, uint lampCount,uint fixedCount,ulong revision,Vector4* parameters);
+        float* sun, PointLight* lamps, uint lampCount,uint fixedCount,ulong revision,Vector4* parameters,
+        uint texWidth, uint texHeight, byte* rgba, ulong textureRevision);
     [DllImport("forge_renderer")] static extern IntPtr forge_renderer_info();
     [DllImport("forge_renderer")] static extern IntPtr forge_renderer_error();
     [DllImport("forge_renderer")] static extern double forge_gpu_ms();
@@ -61,6 +62,35 @@ public sealed class FrameRenderer
     public byte GradeMode { get; set; }
     /// <summary>Four finite values available in WGSL as scene.grade_parameters.</summary>
     public Vector4 GradeParameters { get; set; }
+    byte[] texture = [];
+    uint texWidth, texHeight;
+    ulong textureRevision;
+    /// <summary>Reuse the source's current immutable lookup map when alternating views.
+    /// Call again to adopt a subsequent replacement on the source.</summary>
+    public void ShareGradeTexture(FrameRenderer source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        if (textureRevision == source.textureRevision) return;
+        texture = source.texture;
+        texWidth = source.texWidth;
+        texHeight = source.texHeight;
+        textureRevision = source.textureRevision;
+        canReplay = false;
+    }
+    /// <summary>Copy a linear RGBA8 lookup map for textureSampleLevel(grade_texture,
+    /// grade_sampler, uv, 0.) in the grade. The sampler uses linear filtering and repeat.
+    /// Pass zero dimensions and an empty span to clear. scene.options.z indicates presence.</summary>
+    public void SetGradeTexture(int width, int height, ReadOnlySpan<byte> rgba)
+    {
+        if (width is < 0 or > 4096 || height is < 0 or > 4096 ||
+            (width==0)!=(height==0) || rgba.Length!=width*height*4)
+            throw new ArgumentException("Expected tightly packed RGBA8 up to 4096 per side");
+        texture=rgba.ToArray();
+        texWidth=(uint)width;
+        texHeight=(uint)height;
+        textureRevision=(ulong)System.Threading.Interlocked.Increment(ref nextRevision);
+        canReplay=false;
+    }
     string gradeSource = "";
     byte[] gradeBytes = [];
     /// <summary>Optional WGSL body for grade(rgb: vec3f, uv: vec2f) -> vec3f.
@@ -186,11 +216,12 @@ public sealed class FrameRenderer
         fixed (Vertex* v = buffer) fixed (byte* px = bgra) fixed (uint* map = ids)
         fixed (float* z = depth) fixed (float* light = Lighting)
         fixed (byte* grade = gradeBytes) fixed (PointLight* lamps = points)
-            if (forge_render_stream((uint)width, (uint)height, v, (uint)count, (float*)&vp, px,
+        fixed (byte* rgba=texture)
+            if (forge_render_composite((uint)width, (uint)height, v, (uint)count, (float*)&vp, px,
                     picking ? map : null, picking ? z : null, light,
                     (Bloom ? 512u : 0u) | (UseShadowFlags ? 1024u : 0u) | ((uint)GradeMode << 16), grade,
                     (uint)gradeBytes.Length, (float*)&normalization, (float*)&sun, lamps, (uint)points.Length,
-                    (uint)staticCount, revision, &parameters) != 0)
+                    (uint)staticCount, revision, &parameters, texWidth, texHeight, rgba, textureRevision) != 0)
                 throw new InvalidOperationException(Marshal.PtrToStringUTF8(forge_renderer_error()));
         readable = picking;
     }
