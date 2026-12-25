@@ -21,9 +21,9 @@ def main():
     (ROOT/'.work').mkdir(exist_ok=True)
     record={}
     with tempfile.TemporaryDirectory(dir=ROOT/'.work',prefix='Forge scenes ') as temp:
-        for sample in ['cleanup','depot']:
+        for sample in ['orbit','cleanup','depot']:
             project=Path(temp)/sample
-            invoke('create',project,'--sample',sample,'--3d')
+            invoke('create',project,'--sample',sample,'--2d' if sample=='orbit' else '--3d')
             def do(*args,ok=True):
                 return invoke(*args,project=project,ok=ok)
             result=record[sample]={'captures':[]}
@@ -50,7 +50,29 @@ def main():
                 assert int(streams[0]['nb_frames'])==end+1 and streams[0]['avg_frame_rate']=='20/1'
                 result['clip']=dict(file=clip.name,**streams[0])
             assert do('ui-check')['ok']
-            if sample=='cleanup':
+            if sample=='orbit':
+                do('command','center','--id','do_not_export_sentinel')
+                do('simulate','--ticks',34)
+                do('snapshot','flight')
+                frame=capture('orbit-flight')
+                assert frame['renderer']=='2d' and frame['passesMs']['shadow']==-1
+                assert all(str(tube) in frame['pixels'] for tube in (60,61,62))
+                capture('orbit-trail','--route','--locale','en',w=2560)
+                do('simulate','--ticks',46)
+                def launch(actions):
+                    for tube in actions:
+                        do('command',tube)
+                        status=do('simulate','--ticks',80)
+                    return status
+                win=launch(['left','right'])
+                assert do('replay','--point','flight')['tick']==34
+                do('fork','B','--point','origin')
+                other=launch(['left','center','right'])
+                result['scores']=[win['world']['score'],other['world']['score']]
+                assert result['scores']==[84,64] and win['world']['won'] and not other['world']['won']
+                capture('orbit-compare','--compare','--branch','A')
+                clip('A',239)
+            elif sample=='cleanup':
                 do('command','exit',ok=False)
                 do('command','call','--id','do_not_export_sentinel')
                 pickup=do('simulate','--ticks',56)
@@ -87,6 +109,16 @@ def main():
                     assert f['worldHash']==blocked['hash']
                 assert len({c['maps'] for c in result['captures']})==1
                 assert len({c['sha256'] for c in result['captures']})==3
+                for layer in ['normals','ao','depth','light']:
+                    f=capture('depot-'+layer,'--view',layer,'--route')
+                    assert f['design']['view']==layer
+                assert len({c['sha256'] for c in result['captures']})==7
+                assert len({c['maps'] for c in result['captures']})==1
+                f=capture('depot-pose','--pose','--zoom',198,'--light','dusk')
+                pt=f['pixels']['7']
+                actor=do('inspect','pixel',pt['x'],pt['y'],'--frame',f['frame'])['observation']
+                assert actor['pose']['tick']==40 and all(v['contact'] for v in actor['pose']['arms'].values())
+                result['pose']=actor['pose']
                 for zoom in [75,135]:
                     f=capture('depot-zoom-'+str(zoom),'--zoom',zoom)
                     assert f['lod']==(1 if zoom==75 else 0)
@@ -117,7 +149,7 @@ def main():
             # A separate build of the same game at another absolute path must
             # accept the recording without access to the first module cache.
             second = Path(temp)/'other checkout'/sample
-            invoke('create',second,'--sample',sample,'--3d')
+            invoke('create',second,'--sample',sample,'--2d' if sample=='orbit' else '--3d')
             def binary(folder):
                 return next((folder/'.forge/modules').glob('*/Game.dll')).read_bytes()
             with patch.dict(os.environ, {'SourceRevisionId':'d' * 40}):

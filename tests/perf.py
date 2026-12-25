@@ -21,9 +21,9 @@ def main():
     parser.add_argument('--frames',type=int,default=300)
     parser.add_argument('--repeats',type=int,default=3)
     parser.add_argument('--output',type=Path)
-    parser.add_argument('--scenario',choices=['delivery','exit','cafe'],default='delivery')
+    parser.add_argument('--scenario',choices=['delivery','exit','cafe','orbit'],default='delivery')
     args=parser.parse_args()
-    sample = 'depot' if args.scenario == 'delivery' else 'cleanup'
+    sample = {'delivery':'depot','orbit':'orbit'}.get(args.scenario,'cleanup')
     project = root/'samples'/sample
     ticks = json.loads((project/'scenarios'/(args.scenario+'.json')).read_text('utf-8'))['ticks']
     if args.frames<=ticks or args.repeats<1:
@@ -57,7 +57,7 @@ def main():
                 gpuMs=round(median(gpu),3) if gpu else None))
     args.output.parent.mkdir(exist_ok=True,parents=True)
     hashes={name:hashlib.sha256((root/'out/cli'/name).read_bytes()).hexdigest() for name in
-            ['forge.dll','Forge.SDK.dll','forge_core.dll','forge_renderer.dll']}
+            ['forge.dll','Forge.SDK.dll','forge_core.dll','forge_renderer.dll','forge_modules.dll']}
     args.output.write_text(json.dumps(dict(utc=datetime.now(timezone.utc).isoformat(),hardware=hardware(),binaries=hashes,
         scenario=args.scenario,project=sample,
         method='offscreen, one simulation tick per frame, five warmup frames per run, median of runs; no window compositing',stats=stats,runs=runs),indent=2),encoding='utf-8')

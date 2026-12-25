@@ -1,4 +1,4 @@
-"""Cross-check a local Forge 0.2.0 build, journals, visual evidence and timing reports."""
+"""Cross-check a local Forge 0.3.0 build, journals, visual evidence and timing reports."""
 import hashlib
 import json
 from pathlib import Path
@@ -7,8 +7,8 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'out'
-REVIEW = OUT / 'review'
-VERSION = '0.2.0'
+REVIEW = OUT / 'review-0.3.0'
+VERSION = '0.3.0'
 
 
 def read(path):
@@ -28,8 +28,8 @@ def main():
     sha = digest(archive)
     portable = read(REVIEW/'portable.json')
     assert sha == portable['sha256'] == archive.with_suffix('.zip.sha256').read_text('ascii').split()[0]
-    assert portable['reports']==4 and not portable['sdkOnPath']
-    needed = {(mode, w, w*9//16) for mode in ('Studio','StudioCleanup','Depot','Cleanup') for w in (1920,2560)}
+    assert portable['reports']==6 and not portable['sdkOnPath']
+    needed = {(mode, w, w*9//16) for mode in ('Studio','StudioCleanup','Depot','Cleanup','StudioOrbit','Orbit') for w in (1920,2560)}
     for run in portable['runs']:
         assert run['ok'] and run['isolated'] and not run['exitCode']
         assert run['liveVerified'] == run['mode'].startswith('Studio')
@@ -42,6 +42,7 @@ def main():
     assert source['doctor']['engine']==VERSION and source['playerRender']
     assert hashes['depot_a']==hashes['depot_b']==revision['A']['hash']
     assert hashes['hall']==revision['cleanup']['A']['hash']
+    assert hashes['pins']==revision['orbit']['A']['hash']
     summary = dict(version=VERSION, sha256=sha, archiveBytes=archive.stat().st_size,
                    sourceTest=source['revision'], windows=len(portable['runs']), games={}, performance={})
     with zipfile.ZipFile(archive) as z:
@@ -52,8 +53,8 @@ def main():
             return hashlib.sha256(binary).hexdigest()
 
         binaries={key:packed('Studio/'+key) for key in
-                  ['forge.dll','Forge.SDK.dll','forge_core.dll','forge_renderer.dll']}
-        for name, folder, module in [('depot','Depot','Studio'),('cleanup','Cleanup','Studio/cleanup')]:
+                  ['forge.dll','Forge.SDK.dll','forge_core.dll','forge_renderer.dll','forge_modules.dll']}
+        for name, folder, module in [('depot','Depot','Studio'),('cleanup','Cleanup','Studio/cleanup'),('orbit','Orbit','Studio/orbit')]:
             data = films[name]
             game = packed(folder+'/Game.dll')
             assert game==packed(module+'/Game.dll')
@@ -64,8 +65,8 @@ def main():
                 filename = f'Replays/{name}-{branch}.json'
                 packed(filename)
                 record=read(build/filename)
-                state=(revision if name=='depot' else revision['cleanup'])[branch]
-                prefix='' if name=='depot' else 'cleanup'
+                state=(revision if name=='depot' else revision[name])[branch]
+                prefix='' if name=='depot' else name
                 assert record['hash']==state['hash']==portable[prefix+branch]
                 assert record['contract']==contract and record['tick']==state['tick']
             for capture in data['captures']:
@@ -78,7 +79,7 @@ def main():
             video=REVIEW/data['clip']['file']
             summary['games'][name]=dict(contract=contract,module=game,captures=len(data['captures']),
                                         clip=video.name,clipSha256=digest(video))
-            for scenario in (['delivery'] if name=='depot' else ['exit','cafe']):
+            for scenario in (['delivery'] if name=='depot' else ['orbit'] if name=='orbit' else ['exit','cafe']):
                 result = read(REVIEW/f'benchmark-{scenario}.json')
                 assert result['project']==name and result['scenario']==scenario
                 assert result['binaries']==binaries, 'Outdated benchmark binary'
@@ -90,10 +91,33 @@ def main():
                 summary['performance'][scenario]=result['stats']
     updates=read(REVIEW/'channel.json')
     assert updates['apply']['verified'] and updates['rollback']['verified']
-    assert updates['apply']['version']==VERSION and updates['rollback']['version']=='0.1.0'
+    assert updates['apply']['version']==VERSION and updates['rollback']['version']=='0.2.0'
     assert digest(Path(updates['apply']['bundle'])/'verification.json')==digest(build/'verification.json')
     summary['updateBytes']=updates['payloadBytes']
-    target=REVIEW/'release-0.2.0.json'
+    editions=read(REVIEW/'editions.json')
+    assert editions['version']==VERSION and editions['rollbackVerified']
+    assert editions['sequence']==['Demo','Full','Full+aurora','Full','Demo']
+    assert len(editions['smoke'])==6 and editions['sessionReplay']==revision['A']['hash']
+    exports=OUT/('Editions-'+VERSION)
+    lines=(exports/'SHA256SUMS.txt').read_text('ascii').splitlines()
+    sums={line.split()[1]:line.split()[0] for line in lines}
+    assert len(lines)==4 and set(sums)=={f'Forge-{VERSION}-{kind}.zip' for kind in ('Demo','Full','Playtest','aurora')}
+    for filename,expected in sums.items():
+        assert digest(exports/filename)==expected, filename
+    support=read(REVIEW/'triage.json')
+    passed=support['outcomes']['reproduced']
+    assert support['synthetic'] and passed['unique']==support['distinct']==6
+    assert passed['reports']==support['received']==6000 and support['rejected']==5
+    assert all(support['outcomes'][key]['reports']==1 for key in ('different_world','different_build'))
+    mods=read(REVIEW/'modules.json')
+    # These trials allow 400 ticks per shot. Packaged replays use 80 per shot.
+    assert mods['lua']['hash']==mods['wasm']['hash']
+    assert mods['lua']['score']==84 and mods['simpleWin']['score']==88
+    assert mods['missing']['hash']==mods['off']['hash'] and mods['off']['score']==60
+    assert all(mods[k]['rejected'] for k in ('loop','badABI','badSolver','import'))
+    assert read(REVIEW/'reload.json')['shaderRollback']
+    summary.update(editions=sums,triage=passed,modules={k:v['score'] for k,v in mods.items() if 'score' in v})
+    target=REVIEW/'release-0.3.0.json'
     target.write_text(json.dumps(summary,indent=2),encoding='utf-8')
     print(target)
 
