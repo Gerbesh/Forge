@@ -104,6 +104,7 @@ public sealed class FrameRenderer
     string gradeSource = "";
     byte[] gradeBytes = [];
     /// <summary>Optional WGSL body for grade(rgb: vec3f, uv: vec2f) -> vec3f.
+    /// Assign grade_alpha (default 1) to store a linear 0..1 mask alongside RGB.
     /// In lit scenes textureLoad(normals,q,0).w is zero for unlit pixels,
     /// or 0.5 + 0.5 * directional light visibility on shaded surfaces.
     /// Set to an empty string to restore the default compositor.</summary>

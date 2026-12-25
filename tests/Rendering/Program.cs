@@ -109,10 +109,19 @@ try
         if (renderer.Pixels.Slice(pixel,3).ContainsAnyExcept((byte)0))
             throw new Exception("Grade parameter ignored");
         renderer.GradeParameters = Vector4.Zero;
+        renderer.Grade = "grade_alpha=select(.25,.75,uv.x>.5); return rgb;";
+        foreach (bool bloom in new[]{false,true})
+        {
+            renderer.Bloom = bloom;
+            renderer.Draw(w,h,camera,picking:false);
+            if (renderer.Pixels[3]!=64 || renderer.Pixels[^1]!=191)
+                throw new Exception("Per-pixel grade mask missing");
+        }
+        renderer.Bloom = false;
         renderer.Grade = "return textureSampleLevel(grade_texture,grade_sampler,vec2f(1.25,0.5),0.).rgb;";
         renderer.SetGradeTexture(2,1,[255,0,0,255,0,255,0,255]);
         renderer.Draw(w,h,camera);
-        if(renderer.Pixels[pixel+2]!=255 || renderer.Pixels[pixel+1]!=0)
+        if(renderer.Pixels[pixel+2]!=255 || renderer.Pixels[pixel+1]!=0 || renderer.Pixels[pixel+3]!=255)
             throw new Exception("Lookup texture failed");
         var secondary = new FrameRenderer { Grade = renderer.Grade, Bloom = true };
         secondary.ShareGradeTexture(renderer);

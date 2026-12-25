@@ -74,6 +74,8 @@ fn smooth_edges(uv: vec2f, texel: vec2f) -> vec3f {
     let result = select(b,a,luma(b)<lo || luma(b)>hi);
     return mix(c,result,0.78);
 }
+// Optional per-fragment mask in the fourth byte of the color readback.
+var<private> grade_alpha: f32 = 1.;
 fn grade(rgb: vec3f, uv: vec2f, grade_texture: texture_2d<f32>, grade_sampler: sampler) -> vec3f {
     return rgb; // FORGE_GRADE
 }
@@ -93,7 +95,8 @@ fn grade(rgb: vec3f, uv: vec2f, grade_texture: texture_2d<f32>, grade_sampler: s
     }
     if (mode == 3u) { return vec4f(vec3f(occlusion), 1.); }
     if (mode == 4u) { return vec4f(rgb, 1.); }
-    return vec4f(grade(rgb * occlusion, uv, lookup, wrap_filter), 1.);
+    let graded = grade(rgb * occlusion, uv, lookup, wrap_filter);
+    return vec4f(graded, grade_alpha);
 }
 
 // Separate entry point keeps the ordinary and diagnostic pipelines free of
@@ -108,5 +111,6 @@ fn grade(rgb: vec3f, uv: vec2f, grade_texture: texture_2d<f32>, grade_sampler: s
     let halo = textureSampleLevel(glow,smooth_sampler,bloom_uv,0.).rgb;
     let headroom = max(vec3f(1.) - base, vec3f(0.));
     let lit = base + headroom * (vec3f(1.) - exp(-0.16 * halo));
-    return vec4f(grade(lit,uv,lookup,wrap_filter),1.);
+    let graded = grade(lit,uv,lookup,wrap_filter);
+    return vec4f(graded, grade_alpha);
 }
