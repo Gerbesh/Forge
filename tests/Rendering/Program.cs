@@ -1,0 +1,32 @@
+using Forge;
+using System.Numerics;
+
+Vector3 center = new(144, 0, -72);
+Vertex V(float x, float y, float z, uint id) =>
+    new(center + new Vector3(x,y,z), Vector3.UnitY, new(.7f,.4f,.3f), id);
+Vertex[] ground = [V(-10,0,-10,5), V(-10,0,10,5), V(10,0,10,5),
+    V(10,0,10,5), V(10,0,-10,5), V(-10,0,-10,5)];
+Vertex[] actor = [V(-3,2,-3,77), V(0,2,3,77), V(3,2,-3,77)];
+var renderer = new FrameRenderer();
+renderer.SetScene(ground, center, .4f);
+var shot = new Shot(center, new(3,8,7), 36);
+try
+{
+    foreach (var (w,h) in new[] { (1920,1080), (2560,1440) })
+    {
+        renderer.Draw(w,h,shot,actor);
+        var point = center + new Vector3(0,2,0);
+        var p = renderer.Project(point);
+        int x = (int)p.X, y = (int)p.Y;
+        if (renderer.Triangles != 3 || renderer.IdAt(x,y) != 77 || renderer.IdAt(-1,0) != 0 ||
+            renderer.SurfaceAt(x,y) is not Vector3 surface || Vector3.Distance(surface,point) > .06f ||
+            renderer.GroundAt(w/2,h/2) is not Vector3 groundPoint || Vector3.Distance(groundPoint,center) > .01f ||
+            renderer.Pixels.Length != 4*w*h) throw new Exception($"Invalid frame at {p} {renderer.IdAt(x,y)} {renderer.SurfaceAt(x,y)}");
+        renderer.Draw(w,h,shot);
+        if (renderer.IdAt(x,y) != 5) throw new Exception("Stale actor");
+        renderer.Draw(w,h,shot,picking:false);
+        if (renderer.IdAt(x,y) != 0 || renderer.Depth.Length > 0) throw new Exception("Stale readback");
+        Console.WriteLine($"{w}x{h} projection, picking and resize passed on {FrameRenderer.Device}");
+    }
+}
+finally { FrameRenderer.Shutdown(); }

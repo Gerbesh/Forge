@@ -1,0 +1,137 @@
+using System.Numerics;
+using System.Runtime.InteropServices;
+
+namespace Forge;
+
+/// <summary>Offscreen wgpu surface for a native C# host. Calls and readbacks belong on one thread.
+/// Returned pixel buffers are valid until Draw is called again. Pixel coordinates start at the top left.</summary>
+public sealed class FrameRenderer
+{
+    [DllImport("forge_renderer")] static extern unsafe int forge_render_frame(uint w, uint h,
+        Vertex* v, uint count, float* camera, byte* pixels, uint* ids, float* depth,
+        float* light, uint flags, byte* grade, uint gradeLength);
+    [DllImport("forge_renderer")] static extern IntPtr forge_renderer_info();
+    [DllImport("forge_renderer")] static extern IntPtr forge_renderer_error();
+    [DllImport("forge_renderer")] static extern double forge_gpu_ms();
+    [DllImport("forge_renderer")] static extern void forge_renderer_shutdown();
+
+    public static string Device => Marshal.PtrToStringUTF8(forge_renderer_info()) ?? "";
+    public static double GpuMilliseconds => forge_gpu_ms();
+    /// <summary>Release the shared native device after the last surface has stopped drawing.</summary>
+    public static void Shutdown() => forge_renderer_shutdown();
+
+    const int MaxVertices = 6_000_000;
+    Vertex[] buffer = [];
+    int staticCount;
+    Vector3 origin;
+    float scale = 1;
+    Matrix4x4 projection, inverse;
+    byte[] bgra = [];
+    uint[] ids = [];
+    float[] depth = [];
+    bool readable;
+    public int Width { get; private set; }
+    public int Height { get; private set; }
+    public int Triangles { get; private set; }
+    public ReadOnlySpan<byte> Pixels => bgra;
+    public ReadOnlySpan<uint> Ids => readable ? ids : [];
+    public ReadOnlySpan<float> Depth => readable ? depth : [];
+    public float[] Lighting { get; } = [1,1,1,1,1,1,1,1];
+    public bool Bloom { get; set; }
+
+    /// <summary>Copy static triangles once. Choose a fixed origin and positive scale so the
+    /// shadow-casting area fits inside a radius of 14 render units. Cameras, actors and picks
+    /// use the original world coordinates even after normalization.</summary>
+    public void SetScene(ReadOnlySpan<Vertex> vertices, Vector3 worldOrigin = default, float renderScale = 1)
+    {
+        Validate(vertices.Length);
+        if (!float.IsFinite(renderScale) || renderScale <= 0) throw new ArgumentOutOfRangeException(nameof(renderScale));
+        if (!float.IsFinite(worldOrigin.LengthSquared())) throw new ArgumentException("Invalid world origin", nameof(worldOrigin));
+        origin = worldOrigin;
+        scale = renderScale;
+        staticCount = vertices.Length;
+        Ensure(staticCount);
+        Copy(vertices, 0);
+    }
+
+    static void Validate(int count)
+    {
+        if (count < 0 || count > MaxVertices || count % 3 != 0)
+            throw new ArgumentException("Expected up to two million triangles");
+    }
+
+    void Ensure(int count)
+    {
+        if (buffer.Length < count)
+            Array.Resize(ref buffer, Math.Min(MaxVertices, count + Math.Max(4096, count / 8)));
+    }
+
+    void Copy(ReadOnlySpan<Vertex> vertices, int offset)
+    {
+        var target = buffer.AsSpan(offset, vertices.Length);
+        if (origin == Vector3.Zero && scale == 1) { vertices.CopyTo(target); return; }
+        for (int i = 0; i < vertices.Length; i++)
+            target[i] = vertices[i] with { Position = (vertices[i].Position - origin) * scale };
+    }
+
+    public unsafe void Draw(int width, int height, Shot camera, ReadOnlySpan<Vertex> dynamicVertices = default,
+        bool picking = true)
+    {
+        if (width is <= 0 or > 8192 || height is <= 0 or > 8192 || width * height > 16_777_216)
+            throw new ArgumentOutOfRangeException(nameof(width), "Invalid surface dimensions");
+        if (!(camera.Span > 0) || !float.IsFinite(camera.Span) ||
+            Vector3.Cross(camera.Offset, Vector3.UnitY).LengthSquared() < 1e-12f)
+            throw new ArgumentException("Invalid orthographic shot", nameof(camera));
+        int count = checked(staticCount + dynamicVertices.Length);
+        Validate(count);
+        var focus = (camera.Focus - origin) * scale;
+        var widthUnits = camera.Span * scale;
+        var distance = Math.Max(50, camera.Offset.Length() * scale);
+        var view = Matrix4x4.CreateLookAt(focus + Vector3.Normalize(camera.Offset) * distance, focus, Vector3.UnitY);
+        var vp = view * Matrix4x4.CreateOrthographic(widthUnits, widthUnits * height / width, .1f, 2 * distance);
+        var world = Matrix4x4.CreateTranslation(-origin) * Matrix4x4.CreateScale(scale) * vp;
+        if (!Matrix4x4.Invert(world, out var inv) || !float.IsFinite(inv.GetDeterminant()))
+            throw new ArgumentException("Singular camera", nameof(camera));
+
+        Ensure(count);
+        Copy(dynamicVertices, staticCount);
+        int n = width * height;
+        readable = false;
+        if (bgra.Length != n * 4) bgra = new byte[n * 4];
+        if (picking && ids.Length != n) { ids = new uint[n]; depth = new float[n]; }
+        fixed (Vertex* v = buffer) fixed (byte* px = bgra) fixed (uint* map = ids)
+        fixed (float* z = depth) fixed (float* light = Lighting)
+            if (forge_render_frame((uint)width, (uint)height, v, (uint)count, (float*)&vp, px,
+                    picking ? map : null, picking ? z : null, light, Bloom ? 512u : 0u, null, 0) != 0)
+                throw new InvalidOperationException(Marshal.PtrToStringUTF8(forge_renderer_error()));
+        Width = width;
+        Height = height;
+        Triangles = count / 3;
+        projection = world;
+        inverse = inv;
+        readable = picking;
+    }
+
+    public uint IdAt(int x, int y) =>
+        readable && (uint)x < Width && (uint)y < Height ? ids[x + y * Width] : 0;
+
+    public Vector2 Project(Vector3 point)
+    {
+        var p = Vector3.Transform(point, projection);
+        return new((1 + p.X) * Width / 2, (1 - p.Y) * Height / 2);
+    }
+
+    Vector3 Unproject(float x, float y, float z) =>
+        Vector3.Transform(new Vector3(2 * x / Width - 1, 1 - 2 * y / Height, z), inverse);
+
+    public Vector3? SurfaceAt(int x, int y) =>
+        IdAt(x, y) == 0 ? null : Unproject(x + .5f, y + .5f, depth[x + y * Width]);
+
+    public Vector3? GroundAt(float x, float y, float elevation = 0)
+    {
+        if (Width == 0) return null;
+        var near = Unproject(x, y, 0);
+        var ray = Unproject(x, y, 1) - near;
+        return Math.Abs(ray.Y) < 1e-6f ? null : near + ray * ((elevation - near.Y) / ray.Y);
+    }
+}
