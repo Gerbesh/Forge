@@ -35,7 +35,7 @@ internal sealed class ServerState : IDisposable
 
     private static Session Open(string? path)
     {
-        string version = $"forge-server/0.3.0/depot-1/abi-{Kernel.Abi}/hz-{World.TicksPerSecond}/seed-{Protocol.Seed}";
+        string version = $"forge-server/0.4.0/depot-1/abi-{Kernel.Abi}/hz-{World.TicksPerSecond}/seed-{Protocol.Seed}";
         Session? session = null;
         try
         {

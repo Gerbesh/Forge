@@ -76,7 +76,7 @@ def main():
         broken=query(project,'--entity','test.runner')
         assert any('CS0103' in gap for gap in broken['gaps']) and broken['testSelection']=='runFullSuite'
         assert query(project,'--entity','old.name',False)['testSelection']=='runFullSuite'
-    target=ROOT/'out/review-0.3.0/impact.json'
+    target=ROOT/'out/review-0.4.0/impact.json'
     target.parent.mkdir(exist_ok=True,parents=True)
     target.write_text(json.dumps(stats,indent=2),encoding='utf-8')
     print({k:v['edges'] for k,v in stats.items()},'overload, edit, missing resource and broken call verified')

@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 
 ROOT=Path(__file__).resolve().parents[1]
-REVIEW=ROOT/'out/review-0.3.0'
+REVIEW=ROOT/'out/review-0.4.0'
 # Match Board.TextAt in design coordinates. Measure without wrapping or truncating.
 MEASURE=r"""
 $ErrorActionPreference='Stop'

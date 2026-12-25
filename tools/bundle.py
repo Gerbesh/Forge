@@ -115,7 +115,7 @@ def smoke(root, profile):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--name', default='Forge-0.3.0')
+    parser.add_argument('--name', default='Forge-0.4.0')
     args = parser.parse_args()
     require(args.name.startswith('Forge-') and all(c.isalnum() or c in '.-_' for c in args.name), 'Invalid folder name')
     dest = ROOT/'out'/args.name

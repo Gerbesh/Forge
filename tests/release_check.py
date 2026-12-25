@@ -1,4 +1,4 @@
-"""Cross-check a local Forge 0.3.0 build, journals, visual evidence and timing reports."""
+"""Cross-check a local Forge 0.4.0 build, journals, visual evidence and timing reports."""
 import hashlib
 import json
 from pathlib import Path
@@ -7,8 +7,8 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'out'
-REVIEW = OUT / 'review-0.3.0'
-VERSION = '0.3.0'
+REVIEW = OUT / 'review-0.4.0'
+VERSION = '0.4.0'
 
 
 def read(path):
@@ -91,7 +91,7 @@ def main():
                 summary['performance'][scenario]=result['stats']
     updates=read(REVIEW/'channel.json')
     assert updates['apply']['verified'] and updates['rollback']['verified']
-    assert updates['apply']['version']==VERSION and updates['rollback']['version']=='0.2.0'
+    assert updates['apply']['version']==VERSION and updates['rollback']['version']=='0.3.0'
     assert digest(Path(updates['apply']['bundle'])/'verification.json')==digest(build/'verification.json')
     summary['updateBytes']=updates['payloadBytes']
     editions=read(REVIEW/'editions.json')
@@ -132,7 +132,7 @@ def main():
     assert all(mods[k]['rejected'] for k in ('loop','badABI','badSolver','import'))
     assert read(REVIEW/'reload.json')['shaderRollback']
     summary.update(editions=sums,triage=passed,modules={k:v['score'] for k,v in mods.items() if 'score' in v})
-    target=REVIEW/'release-0.3.0.json'
+    target=REVIEW/'release-0.4.0.json'
     target.write_text(json.dumps(summary,indent=2),encoding='utf-8')
     print(target)
 

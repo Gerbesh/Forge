@@ -82,7 +82,7 @@ def verify(archive):
                 print(mode, w, result['postedKeys'], result['exitCode'], flush=True)
         if any((root/name/'.forge').exists() for name in ['Depot','Cleanup','Orbit']):
             raise RuntimeError('Player created a development session')
-    target=ROOT/'out/review-0.3.0/portable.json'
+    target=ROOT/'out/review-0.4.0/portable.json'
     target.parent.mkdir(exist_ok=True,parents=True)
     target.write_text(json.dumps(data,indent=2),encoding='utf-8')
     print(target)
@@ -90,5 +90,5 @@ def verify(archive):
 
 if __name__ == '__main__':
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('archive',type=Path,nargs='?',default=ROOT/'out/Forge-0.3.0.zip')
+    parser.add_argument('archive',type=Path,nargs='?',default=ROOT/'out/Forge-0.4.0.zip')
     verify(parser.parse_args().archive.resolve(strict=True))

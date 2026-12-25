@@ -78,7 +78,7 @@ def main():
             player=json.loads(run(exe,'build','windows','--release','--project',path/name))
             run(player['exe'],'--smoke')
         report['playerRender']=True
-    target=ROOT/'out/review-0.3.0/source-build.json'
+    target=ROOT/'out/review-0.4.0/source-build.json'
     target.parent.mkdir(exist_ok=True,parents=True)
     target.write_text(json.dumps(report,indent=2),encoding='utf-8')
     print(report)

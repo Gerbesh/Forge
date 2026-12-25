@@ -206,7 +206,7 @@ def check_persistence(directory):
     occupied = dict(op="command", id="occupied", action="move", x=1, z=0, at=80, expected=2)
     park = dict(op="command", id="park", action="move", x=-3, z=2, at=100, expected=43)
     with server(state=state, crash=True) as (first, connect):
-        check(state.is_file() and "0.3.0" in first["contract"], "Missing initial state or version.")
+        check(state.is_file() and "0.4.0" in first["contract"], "Missing initial state or version.")
         player, admin = connect(), connect()
         old_player = login(player, "player", first["playerKey"])["sessionKey"]
         old_control = login(admin, "control", first["controlKey"])["sessionKey"]

@@ -55,7 +55,7 @@ internal static class Program
             if (cfg.Op == "help") return Print(new { engine = "Forge", commands = Commands.Concat(["ui-check", "video [--ui] [--from N --to N]", "support preview | save | replay FILE [--inputs]", "design", "reload --live [--undo]", "compare A B", "capture --ui [--route] [--compare]"]), options = new[] { "--project PATH", "--session NAME", "--locale ru|en", "--light day|dusk|night", "--view color|normals|depth|ao|light", "--navigation bfs|astar" } });
             if (cfg.Op == "doctor") return Print(new
             {
-                engine = "0.3.0",
+                engine = "0.4.0",
                 kernel = Kernel.Abi,
                 managed = Environment.Version.ToString(),
                 architecture = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture.ToString(),

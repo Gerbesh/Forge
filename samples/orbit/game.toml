@@ -1,7 +1,7 @@
 [game]
 id = "orbit"
-version = "0.3.0"
-engine = "0.3.0"
+version = "0.4.0"
+engine = "0.4.0"
 schema = 1
 entry = "Orbit.DropGame"
 seed = 19

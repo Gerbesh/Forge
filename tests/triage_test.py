@@ -15,7 +15,7 @@ from triage import Inbox
 def main():
     if not __debug__:
         raise RuntimeError('Assertions required')
-    build=ROOT/'out/Forge-0.3.0'
+    build=ROOT/'out/Forge-0.4.0'
     packets=[f.read_bytes() for f in sorted((build/'Replays').glob('*.json'))]
     assert len(packets)==6
     (ROOT/'.work').mkdir(exist_ok=True)
@@ -58,7 +58,7 @@ def main():
             stats=dict(synthetic=True,received=6000,distinct=6,totalBytes=1000*sum(map(len,packets)),
                        databaseBytes=saved,intakeSeconds=round(elapsed,4),replaySeconds=round(replay,3),
                        rejected=len(invalid),outcomes=result)
-    where=ROOT/'out/review-0.3.0/triage.json'
+    where=ROOT/'out/review-0.4.0/triage.json'
     where.parent.mkdir(exist_ok=True,parents=True)
     where.write_text(json.dumps(stats,indent=2),encoding='utf-8')
     print(stats)
