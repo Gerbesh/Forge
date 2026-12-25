@@ -33,6 +33,10 @@ int32_t forge_render_lit(uint32_t width, uint32_t height,
 
 /* Low byte: 0 color, 1 normals, 2 depth, 3 AO, 4 lighting. Bit 8: flat XY pass.
    Bit 9: quarter-resolution bloom (color only).
+   Bit 10: opt-in 3D shadow flags in the high bits of ForgeVertex.id.
+   0x80000000 hides a caster from color, depth and picking. 0x40000000
+   omits it from the shadow map. All three vertices must agree. Picking
+   returns the low 30 bits in this mode, the complete ID otherwise.
    grade is an optional UTF-8 WGSL function body, up to 8192 bytes. */
 int32_t forge_render_frame(uint32_t width, uint32_t height,
                          const ForgeVertex *vertices, uint32_t vertex_count,

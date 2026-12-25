@@ -44,6 +44,13 @@ public sealed class FrameRenderer
     public ReadOnlySpan<float> Depth => readable ? depth : [];
     public float[] Lighting { get; } = [1,1,1,1,1,1,1,1];
     public bool Bloom { get; set; }
+    /// <summary>Opt in to the top two ID bits for shadow control. Set identical flags
+    /// on all vertices of a triangle. Picking returns the low 30 bits. Disabled by
+    /// default to preserve all 32 bits for existing callers.</summary>
+    public bool UseShadowFlags { get; set; }
+    public const uint ShadowOnly = 0x80000000u;
+    public const uint NoShadow = 0x40000000u;
+    public const uint ObjectMask = 0x3fffffffu;
     /// <summary>Direction from the surface towards the sun.</summary>
     public Vector3 SunDirection { get; set; } = new(-.56f, 1, .37f);
     public PointLight[] Lights { get; set; } = [];
@@ -171,7 +178,8 @@ public sealed class FrameRenderer
         fixed (float* z = depth) fixed (float* light = Lighting)
         fixed (byte* grade = gradeBytes) fixed (PointLight* lamps = points)
             if (forge_render_lights((uint)width, (uint)height, v, (uint)count, (float*)&vp, px,
-                    picking ? map : null, picking ? z : null, light, Bloom ? 512u : 0u, grade,
+                    picking ? map : null, picking ? z : null, light,
+                    (Bloom ? 512u : 0u) | (UseShadowFlags ? 1024u : 0u), grade,
                     (uint)gradeBytes.Length, (float*)&normalization, (float*)&sun, lamps, (uint)points.Length) != 0)
                 throw new InvalidOperationException(Marshal.PtrToStringUTF8(forge_renderer_error()));
         readable = picking;

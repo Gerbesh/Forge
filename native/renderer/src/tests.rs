@@ -387,7 +387,8 @@ fn bloom_grade_reloads_and_rejects_bad_flags_and_invalid_edits() {
     let before = capture(1920, 1080, flag, bright, code);
     assert_eq!(&before.pixels[..4], &[20, 37, 49, 255]);
     for (flags, body) in [
-        (1024, code),
+        (2048, code),
+        (graph::FLAT | graph::SHADOW_FLAGS, code),
         (flag | 5, code),
         (flag, "return does_not_exist;"),
     ] {

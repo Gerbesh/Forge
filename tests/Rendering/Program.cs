@@ -71,6 +71,23 @@ try
         try { renderer.Draw(w,h,camera); throw new Exception("Accepted a zero radius"); }
         catch (InvalidOperationException) { }
         renderer.Lights = [];
+        var caster = actor.Select(v => v with { Id = v.Id | FrameRenderer.ShadowOnly }).ToArray();
+        renderer.Draw(w,h,camera,caster);
+        if (renderer.IdAt((int)projected.X,(int)projected.Y) != (77u | FrameRenderer.ShadowOnly))
+            throw new Exception("Full ID bits were not preserved by default");
+        renderer.UseShadowFlags = true;
+        renderer.Draw(w,h,camera);
+        int floorPixel = 4*(w/2 + h/2*w);
+        byte lit = renderer.Pixels[floorPixel+2];
+        renderer.Draw(w,h,camera,caster);
+        if (renderer.IdAt((int)projected.X,(int)projected.Y) != 5 ||
+            renderer.Pixels[floorPixel+2] >= lit ||
+            renderer.SurfaceAt(w/2,h/2) is not Vector3 below || Math.Abs(below.Y) > .01f)
+            throw new Exception("Shadow caster changed visibility or did not shade the ground");
+        renderer.Draw(w,h,camera,actor.Select(v => v with { Id = v.Id | FrameRenderer.NoShadow }).ToArray());
+        if (renderer.IdAt((int)projected.X,(int)projected.Y) != 77)
+            throw new Exception("The shadow bit leaked into picking");
+        renderer.UseShadowFlags = false;
         renderer.SunDirection = originalSun;
         try { renderer.Grade = new string('é',4097); throw new Exception("Accepted oversized grade"); }
         catch (ArgumentOutOfRangeException) { }

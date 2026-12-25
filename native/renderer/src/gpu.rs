@@ -9,8 +9,9 @@ const COLOR: TextureFormat = TextureFormat::Rgba16Float;
 const ID: TextureFormat = TextureFormat::R32Uint;
 const NORMAL: TextureFormat = TextureFormat::Rgba8Unorm;
 const OUTPUT: TextureFormat = TextureFormat::Bgra8UnormSrgb;
-// Three matrices, five vec4s and up to 32 pairs of light vectors.
-const UNIFORM_FLOATS: usize = 3 * 16 + 5 * 4 + 32 * 8;
+// Three matrices, five vec4s, up to 32 pairs of light vectors and pass options.
+const OPTIONS: usize = 3 * 16 + 5 * 4 + 32 * 8;
+const UNIFORM_FLOATS: usize = OPTIONS + 4;
 pub struct Lights<'a> {
     pub lighting: [f32; 8],
     pub origin_scale: [f32; 4],
@@ -582,7 +583,13 @@ impl Gpu {
         let graph = FrameGraph::compile(self.flags);
         data[56..64].copy_from_slice(&lighting);
         data[64..68].copy_from_slice(&origin_scale);
-        for (dst, src) in data[68..].as_chunks_mut::<8>().0.iter_mut().zip(lamps) {
+        data[OPTIONS] = f32::from_bits(self.flags & crate::graph::SHADOW_FLAGS);
+        for (dst, src) in data[68..OPTIONS]
+            .as_chunks_mut::<8>()
+            .0
+            .iter_mut()
+            .zip(lamps)
+        {
             dst.copy_from_slice(src);
             for i in 0..3 {
                 dst[i] = (src[i] - origin_scale[i]) * origin_scale[3];

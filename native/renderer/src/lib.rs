@@ -250,7 +250,8 @@ pub unsafe extern "C" fn forge_render_lights(
         {
             return Err("Invalid 3D world transform".into());
         }
-        if flags & !(0xff | graph::FLAT | graph::BLOOM) != 0
+        if flags & !(0xff | graph::FLAT | graph::BLOOM | graph::SHADOW_FLAGS) != 0
+            || (flags & graph::FLAT != 0 && flags & graph::SHADOW_FLAGS != 0)
             || flags & 0xff > 4
             || grade_len > 8192
             || (grade_len != 0 && grade.is_null())

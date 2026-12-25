@@ -8,6 +8,7 @@ struct Scene {
     ambient_rgb_exposure: vec4f,
     origin_scale: vec4f,
     lamps: array<vec4f, 64>,
+    options: vec4u,
 };
 @group(0) @binding(0) var<uniform> scene: Scene;
 @group(0) @binding(1) var shadow_map: texture_depth_2d;
@@ -28,6 +29,9 @@ struct Interpolated {
 };
 
 @vertex fn shadow(v: Vertex) -> @builtin(position) vec4f {
+    if (scene.options.x != 0u && (v.id & 0x40000000u) != 0u) {
+        return vec4f(0.,0.,-1.,1.);
+    }
     let local = (v.point - scene.origin_scale.xyz) * scene.origin_scale.w;
     return scene.light_clip * vec4f(local, 1.);
 }
@@ -40,6 +44,10 @@ struct Interpolated {
     let c = max(v.tint, vec3f(0.));
     p.color = select(pow((c + 0.055) / 1.055, vec3f(2.4)), c / 12.92, c <= vec3f(0.04045));
     p.id = v.id;
+    if (scene.options.x != 0u) {
+        p.id &= 0x3fffffffu;
+        if ((v.id & 0x80000000u) != 0u) { p.pos = vec4f(0.,0.,-1.,1.); }
+    }
     return p;
 }
 
