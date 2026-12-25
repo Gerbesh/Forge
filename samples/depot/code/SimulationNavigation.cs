@@ -10,10 +10,14 @@ public sealed partial class World
         public static Cell At(int index) => new(index % Width - 8, index / Width - 4);
     }
 
-    private const int Width = 17, Area = Width * 9;
+    private const int Width = 17, Height = 9, Area = Width * Height;
     private static readonly Cell[] Racks = Enumerable.Range(0, Area).Select(Cell.At).Where(IsRack).ToArray();
     private readonly Queue<Cell> _route = new();
     private bool _obstructed;
+    private sealed record Search(Cell Start, Cell Goal, Cell Box, bool PositiveZ, int[] Path, bool Obstructed,
+        int Expanded, int FallbackExpanded);
+    private Search? _cachedSearch;
+    private Cell PlanningStart => _progress == 0 ? _from : _from + _heading;
 
     public IEnumerable<(int X, int Z)> Walls => Racks.Select(c => (c.X, c.Z));
     public IEnumerable<(int X, int Z)> Route => _route.Select(c => (c.X, c.Z));
@@ -36,23 +40,13 @@ public sealed partial class World
     private void Plan(bool restoring = false)
     {
         _route.Clear();
-        var start = _from;
         // A command may arrive halfway through a stride. Finish that edge before turning.
-        if (_progress != 0)
+        if (_progress != 0) _route.Enqueue(PlanningStart);
+        var search = SearchRoute();
+        _obstructed = search.Obstructed;
+        foreach (int index in search.Path)
         {
-            start += _heading;
-            _route.Enqueue(start);
-        }
-
-        var path = FindPath(start, Goal, _box);
-        _obstructed = path is null;
-        if (_obstructed)
-        {
-            // Only attribute a blockage to the crate if removing it actually opens a path.
-            path = FindPath(start, Goal, null) ?? throw new InvalidOperationException("Disconnected depot floor.");
-        }
-        foreach (var cell in path!)
-        {
+            var cell = Cell.At(index);
             if (cell == _box) break;
             _route.Enqueue(cell);
         }
@@ -76,37 +70,39 @@ public sealed partial class World
             Record("Blocked", "Crate 18 blocks the route. Move it to let the courier continue.");
     }
 
-    // Breadth-first search with explicit tie breaking. Equal detours depend on the seed
-    // and order number, never on a worker's scheduling or a collection's hash order.
-    private Cell[]? FindPath(Cell start, Cell goal, Cell? avoid)
+    // The sample owns passability, order-specific tie breaks and the reason for a
+    // blockage. The selected solver sees only an immutable four-neighbor grid query.
+    private Search SearchRoute()
     {
-        int side = ((_seed ^ Order) & 1) == 0 ? 1 : -1;
-        ReadOnlySpan<Cell> neighbors = [East, new(-1, 0), new(0, side), new(0, -side)];
-        Span<int> previous = stackalloc int[Area];
-        previous.Fill(-1);
-        Span<int> open = stackalloc int[Area];
-        int count = 1;
-        open[0] = start.Index();
-        previous[open[0]] = open[0];
-        for (int i = 0; i < count; ++i)
+        var start = PlanningStart;
+        bool positiveZ = ((_seed ^ Order) & 1) == 0;
+        if (_cachedSearch is { } cached && cached.Start == start && cached.Goal == Goal
+            && cached.Box == _box && cached.PositiveZ == positiveZ)
+            return cached;
+
+        int crate = _box.Index();
+        var query = new Forge.GridQuery(Width, Height, start.Index(), Goal.Index(),
+            index => index != crate && IsFloor(Cell.At(index)), positiveZ);
+        var primary = _navigation.Search(query);
+        Forge.GridPath fallback = default;
+        // Attribute the blockage to the crate only after proving the route exists without it.
+        if (primary.Cells is null)
+            fallback = _navigation.Search(query with { CanEnter = static index => IsFloor(Cell.At(index)) });
+        var path = primary.Cells ?? fallback.Cells ?? throw new InvalidOperationException("Disconnected depot floor.");
+        return _cachedSearch = new(start, Goal, _box, positiveZ, path, primary.Cells is null,
+            primary.Expanded, fallback.Expanded);
+    }
+
+    // Report the query from the current planning cell, even after restoring mid-stride.
+    // Search counters are observations and do not belong in a portable world snapshot.
+    private object InspectSearch()
+    {
+        var search = _leg == Leg.None ? null : SearchRoute();
+        return new
         {
-            var cell = Cell.At(open[i]);
-            if (cell == goal)
-            {
-                var path = new List<Cell>();
-                for (int j = open[i]; j != open[0]; j = previous[j])
-                    path.Add(Cell.At(j));
-                path.Reverse();
-                return path.ToArray();
-            }
-            foreach (var delta in neighbors)
-            {
-                var next = cell + delta;
-                if (!IsFloor(next) || next == avoid || previous[next.Index()] != -1) continue;
-                previous[next.Index()] = open[i];
-                open[count++] = next.Index();
-            }
-        }
-        return null;
+            algorithm = _navigation.Id, expanded = search?.Expanded ?? 0,
+            fallbackExpanded = search?.FallbackExpanded ?? 0, remainingCells = _route.Count,
+            reachable = search is null ? (bool?)null : !_obstructed
+        };
     }
 }

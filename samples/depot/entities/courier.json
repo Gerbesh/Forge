@@ -6,7 +6,7 @@
   "links": {
     "systems": [
       "code/World.cs#Command", "code/World.cs#Step", "code/World.cs#Arrive",
-      "code/SimulationNavigation.cs#Plan", "code/SimulationNavigation.cs#FindPath",
+      "code/SimulationNavigation.cs#Plan", "code/SimulationNavigation.cs#SearchRoute",
       "code/SimulationNavigation.cs#FaceNextCell", "code/SimulationDiagnostics.cs#Inspect"
     ],
     "model": ["code/SceneActors.cs#Courier", "code/SceneActors.cs#Parcel"],

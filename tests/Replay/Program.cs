@@ -24,21 +24,23 @@ internal static partial class Program
             Compare(expected, AtFrameRate(fps), $"{fps} Hz");
 
         var scratch = Directory.CreateTempSubdirectory("forge-replay-");
+        object navigation;
         try
         {
             Persistence(scratch.FullName, expected);
             Branches(scratch.FullName, expected);
+            navigation = NavigationChecks(scratch.FullName);
         }
         finally
         {
-            foreach (string file in new[] { "recording.json", "corrupt.json", "fork.json" })
+            foreach (string file in new[] { "recording.json", "corrupt.json", "fork.json", "solver.json" })
                 File.Delete(Path.Combine(scratch.FullName, file));
             scratch.Delete();
         }
         Console.WriteLine(Wire.Text(new
         {
             ok = true, ticks = End, cadences = new[] { 30, 60, 144 }, final = expected[^1],
-            firstBranchDifference = DetourTick, firstInjectedDifference = 137
+            firstBranchDifference = DetourTick, firstInjectedDifference = 137, navigation
         }));
     }
 

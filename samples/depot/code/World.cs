@@ -19,11 +19,17 @@ public sealed partial class World
     private Cell _box = Gate;
     private long? _blockedSince;
 
-    private World(int seed) => _seed = seed;
+    private readonly Forge.IGridNavigation _navigation;
 
-    public static World Create(int seed = 42)
+    private World(int seed, string navigation)
     {
-        var world = new World(seed);
+        _seed = seed;
+        _navigation = Forge.GridNavigation.Create(navigation);
+    }
+
+    public static World Create(int seed = 42, string navigation = "bfs")
+    {
+        var world = new World(seed, navigation);
         world.Record("Ready", "Dispatch the first parcel at the pickup counter.");
         return world;
     }

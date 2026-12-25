@@ -5,16 +5,19 @@ namespace Depot;
 public sealed class Warehouse : IGame
 {
     World world = World.Create();
+    string navigation = "bfs";
+    public Warehouse() {}
+    public Warehouse(string navigation) { this.navigation = navigation; }
     public GameInfo Info { get; } = new("Депо 07",7,18,2,new(new(0,.6f,0),new(8,16,24),21.1f),"Передайте посылку на выдачу 02");
     public IReadOnlyList<ActionSpec> Actions { get; } = [
         new("dispatch","Отправить курьера","D"), new("clear","Освободить проход","C"),
         new("block","Перекрыть проход","B"), new("move","Переставить ящик","",true)];
     public long Tick=>world.Tick;
-    public void Start(int seed)=>world=World.Create(seed);
+    public void Start(int seed)=>world=World.Create(seed,navigation);
     public void Step(long tick)=>world.Step(tick);
     public void Apply(Input input)=>world.Command(input.Action,input.X,input.Z);
     public byte[] Save()=>world.Save();
-    public void Restore(byte[] snapshot)=>world=World.Restore(snapshot);
+    public void Restore(byte[] snapshot)=>world=World.Restore(snapshot,navigation);
     public string Hash()=>world.Hash();
     public object Inspect(uint id)=>PickCell(id) is Cell c ? new {id,kind="floor",position=new[]{c.X,0,c.Z},free=world.CanPlace(c.X,c.Z)} :
         id>=2000 ? new {id,kind="scenery"} : world.Inspect(id);

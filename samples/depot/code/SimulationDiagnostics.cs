@@ -33,7 +33,7 @@ public sealed partial class World
 
     public string Hash() => Convert.ToHexStringLower(SHA256.HashData(Save()));
 
-    public static World Restore(byte[] snapshot)
+    public static World Restore(byte[] snapshot, string navigation = "bfs")
     {
         ArgumentNullException.ThrowIfNull(snapshot);
         Snapshot data;
@@ -48,7 +48,7 @@ public sealed partial class World
         }
         if (data.Schema != Schema)
             throw new InvalidDataException($"Unsupported depot snapshot schema {data.Schema}.");
-        var world = new World(data.Seed)
+        var world = new World(data.Seed, navigation)
         {
             Tick = data.Tick, Delivered = data.Delivered, _leg = data.Leg, _from = data.From,
             _heading = data.Heading, _progress = data.Progress, _box = data.Crate, _blockedSince = data.BlockedSince
@@ -105,6 +105,7 @@ public sealed partial class World
                 courierX = CourierX, courierZ = CourierZ, boxX = BoxX, boxZ = BoxZ, carrying = Carrying,
                 moving = Moving, facing = Facing, position = Point(CourierX, CourierZ),
                 route = _route.Select(c => Point(c.X, c.Z)).ToArray(),
+                search = InspectSearch(),
                 navigation = _blockedSince.HasValue ? "blocked" : _obstructed ? "approaching_obstacle"
                     : Moving ? "open" : "idle",
                 blockedBy = _obstructed ? (uint?)BoxId : null,
