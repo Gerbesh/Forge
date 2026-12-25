@@ -3,7 +3,8 @@ pub const FLAT: u32 = 1 << 8;
 pub const BLOOM: u32 = 1 << 9;
 pub const SHADOW_FLAGS: u32 = 1 << 10;
 pub const GRADE_MODE: u32 = 0xff << 16;
-pub const PASS_COUNT: usize = 6;
+pub const FOCUS: u32 = 1 << 11;
+pub const PASS_COUNT: usize = 7;
 pub type Profile = [f64; PASS_COUNT + 1];
 pub const NO_TIMES: Profile = [-1.; PASS_COUNT + 1];
 
@@ -16,6 +17,7 @@ pub enum Stage {
     Extract = 3,
     Horizontal = 4,
     Vertical = 5,
+    Focus = 6,
 }
 
 use Stage::*;
@@ -35,7 +37,11 @@ impl FrameGraph {
             flat: flags & FLAT != 0,
             bloom: flags & BLOOM != 0 && flags & 0xff == 0,
         };
-        graph.visit(Composite);
+        graph.visit(if flags & (0xff | FOCUS) == FOCUS {
+            Focus
+        } else {
+            Composite
+        });
         graph
     }
 
@@ -51,6 +57,7 @@ impl FrameGraph {
             Vertical => &[Horizontal],
             Composite if self.bloom => &[Geometry, Vertical],
             Composite => &[Geometry],
+            Focus => &[Composite],
         }
     }
 
@@ -110,10 +117,20 @@ mod tests {
             FrameGraph::compile(0).stages(),
             &[Shadow, Geometry, Composite]
         );
+        assert_eq!(
+            FrameGraph::compile(FOCUS | BLOOM).stages(),
+            &[
+                Shadow, Geometry, Extract, Horizontal, Vertical, Composite, Focus
+            ]
+        );
+        assert_eq!(
+            FrameGraph::compile(FOCUS | 1).stages(),
+            &[Shadow, Geometry, Composite]
+        );
         let pairs = [0u64, 1, 10, 12, 20, 23, 30, 34, 40, 45];
         assert_eq!(
             flat.profile(bytemuck::cast_slice(&pairs), 1e6),
-            [45., -1., 1., 5., 2., 3., 4.]
+            [45., -1., 1., 5., 2., 3., 4., -1.]
         );
     }
 }

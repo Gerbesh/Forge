@@ -392,8 +392,85 @@ pub unsafe extern "C" fn forge_render_transformed(
     transforms: *const u8,
     transform_count: u32,
 ) -> i32 {
+    unsafe {
+        forge_render_camera(
+            width,
+            height,
+            vertices,
+            count,
+            view_projection,
+            bgra,
+            ids,
+            depth,
+            lighting,
+            flags,
+            grade,
+            grade_len,
+            origin_scale,
+            sun,
+            points,
+            point_count,
+            fixed_count,
+            revision,
+            grade_parameters,
+            tex_width,
+            tex_height,
+            rgba,
+            texture_revision,
+            transforms,
+            transform_count,
+            std::ptr::null(),
+        )
+    }
+}
+
+/// # Safety
+/// Same requirements as forge_render_transformed. If not null, lens points
+/// to five floats describing two focus limits, transitions and disk radius.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn forge_render_camera(
+    width: u32,
+    height: u32,
+    vertices: *const Vertex,
+    count: u32,
+    view_projection: *const f32,
+    bgra: *mut u8,
+    ids: *mut u32,
+    depth: *mut f32,
+    lighting: *const f32,
+    flags: u32,
+    grade: *const u8,
+    grade_len: u32,
+    origin_scale: *const f32,
+    sun: *const f32,
+    points: *const f32,
+    point_count: u32,
+    fixed_count: u32,
+    revision: u64,
+    grade_parameters: *const f32,
+    tex_width: u32,
+    tex_height: u32,
+    rgba: *const u8,
+    texture_revision: u64,
+    transforms: *const u8,
+    transform_count: u32,
+    lens: *const f32,
+) -> i32 {
     PROFILE.set(graph::NO_TIMES);
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
+        let lens = if lens.is_null() {
+            [0.; 5]
+        } else {
+            unsafe { lens.cast::<[f32; 5]>().read_unaligned() }
+        };
+        if !lens.iter().all(|v| v.is_finite())
+            || lens[0] > lens[2]
+            || lens[1] < 0.
+            || lens[3] < 0.
+            || !(0.0..=32.0).contains(&lens[4])
+        {
+            return Err("Invalid depth of field".into());
+        }
         if transform_count > gpu::MAX_TRANSFORMS
             || (transform_count > 0 && (transforms.is_null() || flags & graph::FLAT != 0))
         {
@@ -520,6 +597,7 @@ pub unsafe extern "C" fn forge_render_transformed(
             },
             matrix,
             gpu::Lights {
+                lens,
                 parameters,
                 lighting,
                 origin_scale,

@@ -118,6 +118,25 @@ try
                 throw new Exception("Per-pixel grade mask missing");
         }
         renderer.Bloom = false;
+        renderer.Grade = "let i = u32(uv.x*f32(textureDimensions(color).x))%2u; grade_alpha=f32(i); return vec3f(f32(i));";
+        foreach (bool bloom in new[]{false,true})
+        {
+            renderer.Bloom = bloom;
+            int middle = 4*((h/2)*w+w/2);
+            foreach (var lens in new DepthOfField[]{new(-5,0,-2,1,6),new(2,1,5,0,6),new(-2,1,2,1,6),default})
+            {
+                renderer.Lens = lens;
+                renderer.Draw(w,h,camera);
+                bool blurred = lens.FarLimit < 0 || lens.NearLimit > 0;
+                int channel = renderer.Pixels[middle];
+                if ((blurred ? channel is < 75 or > 240 : channel != 0) ||
+                    renderer.Pixels[middle+3]!=0 || renderer.Pixels[middle+7]!=255 ||
+                    renderer.IdAt(w/2,h/2)!=5 || renderer.SurfaceAt(w/2,h/2) is not Vector3 focusHit ||
+                    Vector3.Distance(focusHit,center)>.05f)
+                    throw new Exception($"Lens mismatch {lens}, {channel}");
+            }
+        }
+        renderer.Bloom = false;
         renderer.Grade = "return textureSampleLevel(grade_texture,grade_sampler,vec2f(1.25,0.5),0.).rgb;";
         renderer.SetGradeTexture(2,1,[255,0,0,255,0,255,0,255]);
         renderer.Draw(w,h,camera);

@@ -108,12 +108,27 @@ int32_t forge_render_transformed(uint32_t width, uint32_t height,
                          uint32_t fixed_count, uint64_t revision, const float *grade_parameters,
                          uint32_t tex_width, uint32_t tex_height, const uint8_t *rgba, uint64_t texture_revision,
                          const ForgeRigidTransform *transforms, uint32_t transform_count);
+/* Optional lens[5]: near limit, near transition, far limit, far transition
+   in world units, then radius in pixels [0,32]. Limits are signed distances
+   along the view from the render origin. Zero transition disables that side.
+   Null or zero radius disables the depth-of-field pass. */
+int32_t forge_render_camera(uint32_t width, uint32_t height,
+                         const ForgeVertex *vertices, uint32_t vertex_count,
+                         const float *view_projection, uint8_t *bgra,
+                         uint32_t *ids, float *depth, const float *lighting,
+                         uint32_t flags, const uint8_t *grade, uint32_t grade_len,
+                         const float *origin_scale, const float *sun,
+                         const float *points, uint32_t point_count,
+                         uint32_t fixed_count, uint64_t revision, const float *grade_parameters,
+                         uint32_t tex_width, uint32_t tex_height, const uint8_t *rgba, uint64_t texture_revision,
+                         const ForgeRigidTransform *transforms, uint32_t transform_count, const float *lens);
 /* Copy these thread-local strings before the next render or shutdown. */
 const char *forge_renderer_info(void);
 const char *forge_renderer_error(void);
 /* Last GPU frame and individual pass times in ms. -1 if unavailable.
    Pass 0: shadow map. Pass 1: lit geometry. Pass 2: final composition.
-   Passes 3, 4 and 5: bloom extraction, horizontal and vertical filter. */
+   Passes 3, 4 and 5: bloom extraction, horizontal and vertical filter.
+   Pass 6: depth of field. */
 double forge_gpu_ms(void);
 double forge_gpu_pass_ms(uint32_t pass);
 void forge_renderer_shutdown(void);

@@ -12,15 +12,21 @@ public readonly record struct PointLight(Vector3 Position, float Range, Vector3 
 [StructLayout(LayoutKind.Sequential)]
 public readonly record struct RigidTransform(Matrix4x4 Model, Vector3 Tint, uint Id);
 
+/// <summary>Signed focus limits along the view from the render origin, in world units.
+/// Zero transition disables that side. The maximum disk radius is 32 physical pixels.</summary>
+[StructLayout(LayoutKind.Sequential)]
+public readonly record struct DepthOfField(float NearLimit, float NearTransition,
+    float FarLimit, float FarTransition, float Radius);
+
 /// <summary>Offscreen wgpu surface for a native C# host. Calls and readbacks belong on one thread.
 /// Returned pixel buffers are valid until Draw is called again. Pixel coordinates start at the top left.</summary>
 public sealed class FrameRenderer
 {
-    [DllImport("forge_renderer")] static extern unsafe int forge_render_transformed(uint w, uint h,
+    [DllImport("forge_renderer")] static extern unsafe int forge_render_camera(uint w, uint h,
         Vertex* v, uint count, float* camera, byte* pixels, uint* ids, float* depth,
         float* light, uint flags, byte* grade, uint gradeLength, float* originScale,
         float* sun, PointLight* lamps, uint lampCount,uint fixedCount,ulong revision,Vector4* parameters,
-        uint texWidth, uint texHeight, byte* rgba, ulong textureRevision, RigidTransform* transforms, uint transformCount);
+        uint texWidth, uint texHeight, byte* rgba, ulong textureRevision, RigidTransform* transforms, uint transformCount, DepthOfField* lens);
     [DllImport("forge_renderer")] static extern IntPtr forge_renderer_info();
     [DllImport("forge_renderer")] static extern IntPtr forge_renderer_error();
     [DllImport("forge_renderer")] static extern double forge_gpu_ms();
@@ -70,6 +76,8 @@ public sealed class FrameRenderer
     /// <summary>Per-frame scene.options.y value in the WGSL grade. Switching
     /// modes reuses the pipeline and all render targets.</summary>
     public byte GradeMode { get; set; }
+    /// <summary>Optional post-grade lens. Leaves depth, object IDs and alpha untouched.</summary>
+    public DepthOfField Lens { get; set; }
     /// <summary>Four finite values available in WGSL as scene.grade_parameters.</summary>
     public Vector4 GradeParameters { get; set; }
     byte[] texture = [];
@@ -248,6 +256,7 @@ public sealed class FrameRenderer
         Vector4 normalization = new(origin, scale);
         var sun = SunDirection;
         var parameters = GradeParameters;
+        var lens = Lens;
         var transforms = Transforms.Span;
         if (transforms.Length>MaxTransforms) throw new ArgumentOutOfRangeException(nameof(Transforms));
         var points = Lights;
@@ -260,12 +269,12 @@ public sealed class FrameRenderer
         fixed (byte* grade = gradeBytes) fixed (PointLight* lamps = points)
         fixed (byte* rgba=texture)
         fixed (RigidTransform* transform=transforms)
-            if (forge_render_transformed((uint)width, (uint)height, v, (uint)count, (float*)&vp, px,
+            if (forge_render_camera((uint)width, (uint)height, v, (uint)count, (float*)&vp, px,
                     picking ? map : null, picking ? z : null, light,
                     (Bloom ? 512u : 0u) | (UseShadowFlags ? 1024u : 0u) | ((uint)GradeMode << 16), grade,
                     (uint)gradeBytes.Length, (float*)&normalization, (float*)&sun, lamps, (uint)points.Length,
                     (uint)staticCount, revision, &parameters, texWidth, texHeight, rgba, textureRevision,
-                    transform, (uint)transforms.Length) != 0)
+                    transform, (uint)transforms.Length, &lens) != 0)
                 throw new InvalidOperationException(Marshal.PtrToStringUTF8(forge_renderer_error()));
         readable = picking;
     }

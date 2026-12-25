@@ -11,7 +11,7 @@ const NORMAL: TextureFormat = TextureFormat::Rgba8Unorm;
 const OUTPUT: TextureFormat = TextureFormat::Bgra8UnormSrgb;
 // Three matrices, five vec4s, up to 32 pairs of light vectors and pass options.
 const OPTIONS: usize = 3 * 16 + 5 * 4 + 32 * 8;
-const UNIFORM_FLOATS: usize = OPTIONS + 8;
+const UNIFORM_FLOATS: usize = OPTIONS + 16;
 pub const MAX_TRANSFORMS: u32 = 65536;
 pub struct Geometry<'a> {
     pub transforms: &'a [u8],
@@ -21,6 +21,7 @@ pub struct Geometry<'a> {
 }
 pub struct Lights<'a> {
     pub parameters: [f32; 4],
+    pub lens: [f32; 5],
     pub lighting: [f32; 8],
     pub origin_scale: [f32; 4],
     pub sun: Vec3,
@@ -246,6 +247,7 @@ struct Surface {
     group: BindGroup,
     filter: Sampler,
     bloom: Option<BloomTargets>,
+    focus: Option<(Image, BindGroup)>,
     readback: Buffer,
     pitch: u32,
     plane: u64,
@@ -314,6 +316,7 @@ impl Surface {
             group,
             filter,
             bloom: None,
+            focus: None,
             readback,
             pitch,
             plane,
@@ -357,6 +360,7 @@ pub struct Gpu {
     flags: u32,
     grade: String,
     composite: [RenderPipeline; 2],
+    focus: RenderPipeline,
     bloom: [ComputePipeline; 3],
     surface: Option<Surface>,
     small_surface: Option<Surface>,
@@ -455,6 +459,8 @@ impl Gpu {
             true,
         );
         let composite = composites(&device, &post);
+        let lens = device.create_shader_module(include_wgsl!("focus.wgsl"));
+        let focus = pipeline(&device, &lens, "vertex", Some("focus"), &[OUTPUT], false);
         let blur = device.create_shader_module(include_wgsl!("bloom.wgsl"));
         let bloom = ["extract", "horizontal", "vertical"].map(|entry| {
             device.create_compute_pipeline(&ComputePipelineDescriptor {
@@ -532,6 +538,7 @@ impl Gpu {
             flags: 0,
             grade: String::new(),
             composite,
+            focus,
             bloom,
             surface: None,
             small_surface: None,
@@ -660,6 +667,7 @@ impl Gpu {
         }: Geometry<'_>,
         vp: Mat4,
         Lights {
+            lens,
             parameters,
             lighting,
             origin_scale,
@@ -700,7 +708,8 @@ impl Gpu {
         data[51] = lamps.len() as f32;
         data[52..55].copy_from_slice(&eye.to_array());
         data[55] = (self.flags & 255) as f32;
-        let graph = FrameGraph::compile(self.flags);
+        let focused = lens[4] > 0. && (lens[1] > 0. || lens[3] > 0.) && self.flags & 0xff == 0;
+        let graph = FrameGraph::compile(self.flags | if focused { crate::graph::FOCUS } else { 0 });
         data[56..64].copy_from_slice(&lighting);
         data[64..68].copy_from_slice(&origin_scale);
         data[OPTIONS] = f32::from_bits(self.flags & crate::graph::SHADOW_FLAGS);
@@ -710,7 +719,8 @@ impl Gpu {
         if !transforms.is_empty() {
             self.queue.write_buffer(&self.transforms, 0, transforms);
         }
-        data[OPTIONS + 4..].copy_from_slice(&parameters);
+        data[OPTIONS + 4..OPTIONS + 8].copy_from_slice(&parameters);
+        data[OPTIONS + 8..OPTIONS + 13].copy_from_slice(&lens);
         for (dst, src) in data[68..OPTIONS]
             .as_chunks_mut::<8>()
             .0
@@ -784,7 +794,33 @@ impl Gpu {
             let bloom = BloomTargets::new(self, self.surface.as_ref().unwrap());
             self.surface.as_mut().unwrap().bloom = Some(bloom);
         }
+        let s = self.surface.as_mut().unwrap();
+        if focused {
+            s.focus.get_or_insert_with(|| {
+                let image = Image::new(
+                    &self.device,
+                    "graded color",
+                    w,
+                    h,
+                    OUTPUT,
+                    TextureUsages::TEXTURE_BINDING,
+                );
+                let group = bind(
+                    &self.device,
+                    &self.focus,
+                    &[
+                        self.uniform.as_entire_binding(),
+                        BindingResource::TextureView(&image.view),
+                        BindingResource::TextureView(&s.depth.view),
+                        BindingResource::Sampler(&s.filter),
+                    ],
+                );
+                (image, group)
+            });
+        }
         let s = self.surface.as_ref().unwrap();
+        let focal = s.focus.as_ref().filter(|_| focused);
+        let target = focal.as_ref().map_or(&s.output, |f| &f.0);
         let mut encoder = self.device.create_command_encoder(&Default::default());
         for (index, &stage) in graph.stages().iter().enumerate() {
             let index = index as u32;
@@ -861,7 +897,7 @@ impl Gpu {
                 Stage::Composite => {
                     let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                         label: Some("Contact shading and edge resolve"),
-                        color_attachments: &[s.output.attachment(Color::BLACK)],
+                        color_attachments: &[target.attachment(Color::BLACK)],
                         depth_stencil_attachment: None,
                         timestamp_writes: self.timestamp(index),
                         occlusion_query_set: None,
@@ -873,6 +909,18 @@ impl Gpu {
                     };
                     pass.set_pipeline(&self.composite[usize::from(graph.bloom)]);
                     pass.set_bind_group(0, group, &[]);
+                    pass.draw(0..3, 0..1);
+                }
+                Stage::Focus => {
+                    let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                        label: Some("Depth of field"),
+                        color_attachments: &[s.output.attachment(Color::BLACK)],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: self.timestamp(index),
+                        occlusion_query_set: None,
+                    });
+                    pass.set_pipeline(&self.focus);
+                    pass.set_bind_group(0, &focal.as_ref().unwrap().1, &[]);
                     pass.draw(0..3, 0..1);
                 }
             }
