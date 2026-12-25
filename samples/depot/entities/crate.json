@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "key": "depot.crate",
+  "id": 18,
+  "related": ["depot.courier"],
+  "links": {
+    "systems": [
+      "code/World.cs#MoveBox", "code/SimulationNavigation.cs#CanPlace",
+      "code/SimulationNavigation.cs#Plan", "code/SimulationNavigation.cs#FaceNextCell",
+      "code/SimulationDiagnostics.cs#Inspect"
+    ],
+    "model": ["code/SceneActors.cs#Freight"],
+    "ui": ["code/Warehouse.cs#Place", "code/Warehouse.cs#Label", "code/Warehouse.cs#Hint", "code/SceneActors.cs#Guidance"],
+    "saves": ["code/SimulationDiagnostics.cs#Snapshot", "code/SimulationDiagnostics.cs#ValidateSnapshot"],
+    "tests": ["code/SimulationChecks.cs#Run"]
+  }
+}

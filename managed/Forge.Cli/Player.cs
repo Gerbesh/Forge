@@ -1,0 +1,236 @@
+using System.Diagnostics;
+using System.Drawing.Drawing2D;
+using System.Drawing.Text;
+using System.Text.Json;
+namespace Forge;
+
+internal sealed partial class Player : Form
+{
+    readonly Session session;
+    readonly Host? host;
+    readonly View view = new();
+    readonly System.Windows.Forms.Timer clock = new() { Interval = 12 };
+    readonly Stopwatch watch = Stopwatch.StartNew();
+    readonly List<(RectangleF Rect, Action Press)> hits = [];
+    float angle, zoom = 1, scale = 1;
+    int speed = 1;
+    long? seek;
+    IGame? historical;
+    IGame World => historical ?? session.Game;
+    uint selected;
+    bool paused = true, refresh = true, dragging;
+    Point lastMouse;
+    Rectangle viewport;
+    RectangleF scrub;
+    float ox, oy;
+    double elapsed;
+    string note = "";
+    long clearNote;
+    int serial;
+#if !PLAYER
+    IDisposable? channel;
+#endif
+    internal Player(Session s, Host? dev)
+    {
+        session = s; host = dev; selected = World.Info.Actor;
+        Text = World.Info.Name + "  /  Forge"; StartPosition = FormStartPosition.CenterScreen;
+        KeyPreview = true; DoubleBuffered = true; AutoScaleMode = AutoScaleMode.None;
+        BackColor = Rgb(0x142531); ClientSize = new(1600, 900);
+        MinimumSize = new(960, 580);
+        var qa = Environment.GetEnvironmentVariable("FORGE_QA_RESOLUTION");
+        if (qa is "1920x1080" or "2560x1440")
+        {
+            FormBorderStyle = FormBorderStyle.None; StartPosition = FormStartPosition.Manual;
+            Location = Point.Empty; ClientSize = qa == "1920x1080" ? new(1920, 1080) : new(2560, 1440);
+        }
+        else WindowState = FormWindowState.Maximized;
+        clock.Tick += (_, _) => Guard(TickFrame);
+    }
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+#if !PLAYER
+        if (host != null) channel = new Bridge(host.Root, session.Name, this, a =>
+        {
+            if (a.Op == "capture" && a.Get("branch") is null && !a.Has("camera") && !a.Has("width") && !a.Has("height"))
+            {
+                if (a.Has("ui")) return CaptureBoard(host, ClientSize.Width, ClientSize.Height);
+                var current = new View();
+                current.Render(World, 1920, 1080, selected, angle, zoom);
+                return Frames.Store(session, host.State, World, current, angle, zoom, selected, null, new(0, 0, 1920, 1080), []);
+            }
+            var r = host.Execute(a); if (a.Op is "command" or "simulate" or "fork" or "switch") { ToLive(); paused = true; Changed(); }
+            return r;
+        });
+#endif
+        watch.Restart(); clock.Start(); Focus();
+    }
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            clock.Dispose();
+#if !PLAYER
+            channel?.Dispose();
+#endif
+        }
+        base.Dispose(disposing);
+    }
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        clock.Stop(); host?.Save(); base.OnFormClosing(e);
+    }
+    protected override void OnResize(EventArgs e) { base.OnResize(e); Changed(); }
+    void Changed() { refresh = true; Invalidate(); }
+    void Notice(string msg)
+    {
+        note = msg; clearNote = Environment.TickCount64 + 3500; Invalidate();
+    }
+    void Guard(Action fn)
+    {
+        try { fn(); }
+        catch (Exception ex) { paused = true; Notice(ex.Message); }
+    }
+    void TickFrame()
+    {
+        double seconds = watch.Elapsed.TotalSeconds; watch.Restart();
+        if (note != "" && Environment.TickCount64 > clearNote) { note = ""; Invalidate(); }
+        if (paused) return;
+        elapsed += Math.Min(.25, seconds) * speed * session.Hz;
+        int n = (int)elapsed;
+        if (n == 0) return;
+        elapsed -= n;
+        if (seek is long tick)
+        {
+            if (tick + n >= session.Game.Tick) { ToLive(); paused = true; }
+            else Seek(tick + n, false);
+        }
+        else
+        {
+            session.Advance(n);
+            if (!World.Active && session.Head().GetProperty("pending").GetInt32() == 0) { paused = true; host?.Save(); }
+        }
+        Changed();
+    }
+    void ToLive() { seek = null; historical = null; elapsed = 0; }
+    void Seek(long tick, bool stop = true)
+    {
+        if (stop) paused = true;
+        tick = Math.Clamp(tick, 0, session.Game.Tick);
+        if (tick == session.Game.Tick) ToLive();
+        else { historical = session.Read(session.Branch, tick); seek = tick; }
+        Changed();
+    }
+    string Unique(bool branch)
+    {
+        string id;
+        var list = session.List().EnumerateArray().ToArray();
+        do
+        {
+            serial++;
+            id = branch && serial < 26 ? ((char)('A' + serial)).ToString() : (branch ? "v" : "p") + serial;
+        } while (list.Any(b => b.GetProperty("branch").GetString() == id ||
+             b.GetProperty("points").EnumerateArray().Any(p => p.GetProperty("name").GetString() == id)));
+        return id;
+    }
+    void Fork()
+    {
+        session.Fork(Unique(true), seek); ToLive(); paused = true; host?.Save();
+        Notice("Новая ветка " + session.Branch); Changed();
+    }
+    void Switch(string name) { session.Switch(name); ToLive(); paused = true; host?.Save(); Changed(); }
+    void Snapshot()
+    {
+        if (seek.HasValue) Fork();
+        var name = Unique(false); session.Snapshot(name); host?.Save(); Notice("Снимок " + name + " сохранён"); Invalidate();
+    }
+    void Act(Input command)
+    {
+        if (seek.HasValue) Fork();
+        session.Submit(command); selected = World.Info.Actor; paused = !World.Active;
+        watch.Restart(); elapsed = 0; host?.Save(); note = ""; Changed();
+    }
+    void Toggle() { paused = !paused; watch.Restart(); Invalidate(); }
+    void Camera() { angle = 0; zoom = 1; Changed(); }
+    void Restart()
+    {
+        session.Fork(Unique(true), point: "origin"); ToLive(); paused = true; selected = World.Info.Actor; host?.Save(); Changed();
+    }
+    void Wheel(int dir) { zoom = Math.Clamp(zoom + dir * .1f, .65f, 2.4f); Changed(); }
+    PointF Local(Point pos) => new((pos.X - ox) / scale, (pos.Y - oy) / scale);
+    void ClickAt(Point point)
+    {
+        var p = Local(point);
+        foreach (var hit in hits) if (hit.Rect.Contains(p)) { hit.Press(); return; }
+        if (host != null && scrub.Contains(p))
+        {
+            Seek((long)Math.Round((p.X - scrub.Left) / scrub.Width * session.Game.Tick)); return;
+        }
+        if (!viewport.Contains(point)) return;
+        uint id = view.Pick(point.X - viewport.Left, point.Y - viewport.Top);
+        if (id == 0) { selected = World.Info.Actor; Changed(); return; }
+        if (selected == World.Info.Cargo && World.PickCell(id) is Cell cell)
+        {
+            if (World.Place(cell) is Input command) Act(command);
+            else Notice("Эта клетка занята. Выберите другую.");
+            return;
+        }
+        selected = id; Changed();
+    }
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        if (e.Button == MouseButtons.Right) { dragging = true; lastMouse = e.Location; Capture = true; }
+        if (e.Button == MouseButtons.Left) Guard(() => ClickAt(e.Location));
+        base.OnMouseDown(e);
+    }
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        if (dragging) { angle += (e.X - lastMouse.X) * .007f; lastMouse = e.Location; Changed(); }
+        Cursor = dragging ? Cursors.SizeWE : hits.Any(h => h.Rect.Contains(Local(e.Location))) || scrub.Contains(Local(e.Location)) ? Cursors.Hand : Cursors.Default;
+        base.OnMouseMove(e);
+    }
+    protected override void OnMouseUp(MouseEventArgs e) { if (e.Button == MouseButtons.Right) { dragging = false; Capture = false; } base.OnMouseUp(e); }
+    protected override void OnMouseWheel(MouseEventArgs e) { Wheel(Math.Sign(e.Delta)); base.OnMouseWheel(e); }
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        Guard(() =>
+        {
+            switch (e.KeyCode)
+            {
+                case Keys.Space: Toggle(); return;
+                case Keys.Home: Camera(); return;
+                case Keys.R: Restart(); return;
+                case Keys.Escape: selected = World.Info.Actor; ToLive(); Changed(); return;
+                case Keys.Q: angle -= .14f; Changed(); return;
+                case Keys.E: angle += .14f; Changed(); return;
+                case Keys.Oemplus: case Keys.Add: Wheel(1); return;
+                case Keys.OemMinus: case Keys.Subtract: Wheel(-1); return;
+                case Keys.Left when host != null: Seek(World.Tick - session.Hz); return;
+                case Keys.Right when host != null: Seek(World.Tick + session.Hz); return;
+                case Keys.F when host != null: Fork(); return;
+                case Keys.S when host != null: Snapshot(); return;
+                case Keys.Enter: Act(new(World.Actions[0].Id)); return;
+            }
+            foreach (var a in World.Actions) if (e.KeyCode.ToString() == a.Key) { Act(new(a.Id)); break; }
+        });
+        base.OnKeyDown(e);
+    }
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        if (ClientSize.Width < 32 || ClientSize.Height < 32) return;
+        PaintBoard(e.Graphics, ClientSize.Width, ClientSize.Height);
+    }
+    internal static object Preview(Session s, Host h, int w, int height)
+    {
+        if (w is < 960 or > 4096 || height is < 540 or > 2160) throw new ArgumentException("Unsupported preview size");
+        using var player = new Player(s, h);
+        return player.CaptureBoard(h, w, height);
+    }
+    object CaptureBoard(Host h, int w, int height)
+    {
+        using var bmp = new Bitmap(w, height);
+        using var g = Graphics.FromImage(bmp);
+        PaintBoard(g, w, height, true);
+        return Frames.Store(session, h.State, World, view, angle, zoom, selected, bmp, viewport, elements.ToArray());
+    }
+}

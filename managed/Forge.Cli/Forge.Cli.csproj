@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>forge</AssemblyName>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <Deterministic>true</Deterministic>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <SatelliteResourceLanguages>ru;en</SatelliteResourceLanguages>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(PlayerOnly)'=='true'">
+    <AssemblyName>ForgePlayer</AssemblyName>
+    <OutputType>WinExe</OutputType>
+    <DefineConstants>$(DefineConstants);PLAYER</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Forge.SDK/Forge.SDK.csproj" />
+    <None Include="../../native/core/target/release/forge_core.dll;../../native/renderer/target/release/forge_renderer.dll" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

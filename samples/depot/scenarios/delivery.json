@@ -1,0 +1,7 @@
+{
+  "ticks": 120,
+  "commands": [
+    { "at": 0, "input": { "action": "dispatch" } },
+    { "at": 48, "input": { "action": "clear" } }
+  ]
+}

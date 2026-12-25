@@ -1,0 +1,136 @@
+using System.Diagnostics;
+using System.Reflection;
+using System.Text;
+using System.Text.Json;
+
+namespace Forge;
+
+internal static class Check
+{
+    internal static string Id(string s, int max = 96)
+    {
+        if (s.Length < 1 || s.Length > max || s.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '-' && c != '_')) throw new ArgumentException("Expected letters, numbers, - or _");
+        return s;
+    }
+}
+internal sealed class Project
+{
+    internal static readonly string Home = AppContext.BaseDirectory;
+    public string Root { get; }
+    public string Id { get; }
+    public string Contract { get; }
+    public int Hz { get; }
+    public int Seed { get; }
+    public Func<IGame> Create { get; }
+    public string Module { get; }
+    public static string Default => File.Exists("game.toml") ? Directory.GetCurrentDirectory() :
+        File.Exists(Path.Combine(Home, "game.toml")) ? Home :
+        Directory.Exists(Path.Combine(Home, "..", "..", "samples", "depot")) ? Path.GetFullPath(Path.Combine(Home, "..", "..", "samples", "depot")) :
+        Path.Combine(Home, "templates", "depot");
+    internal static void Copy(string from, string to, Func<string, bool>? include = null)
+    {
+        Directory.CreateDirectory(to);
+        foreach (var f in Directory.EnumerateFiles(from))
+        {
+            if (include is null || include(f)) File.Copy(f, Path.Combine(to, Path.GetFileName(f)), true);
+        }
+        foreach (var d in Directory.EnumerateDirectories(from))
+        {
+            if (Path.GetFileName(d) is ".git" or "obj" or "bin" or "dist" or ".forge" || File.GetAttributes(d).HasFlag(FileAttributes.ReparsePoint)) continue;
+            Copy(d, Path.Combine(to, Path.GetFileName(d)), include);
+        }
+    }
+    public static object Scaffold(string target)
+    {
+        var path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(target));
+        var source = Path.Combine(Home, "templates", "depot");
+        if (!Directory.Exists(source)) throw new DirectoryNotFoundException("Use the Forge SDK distribution to create a project.");
+        if (path.StartsWith(source + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            throw new IOException("Choose a destination outside the template.");
+        var name = Check.Id(Path.GetFileName(Path.TrimEndingDirectorySeparator(path)));
+        if (Directory.Exists(path) || File.Exists(path)) throw new IOException("Destination exists. Refusing to overwrite.");
+        var temp = path + "-" + Guid.NewGuid().ToString("N");
+        Copy(source, temp);
+        var manifest = Path.Combine(temp, "game.toml");
+        File.WriteAllText(manifest, File.ReadAllText(manifest).Replace("id = \"depot\"", $"id = \"{name}\""));
+        Directory.Move(temp, path); return new { project = path, id = name };
+    }
+    public Project(string root)
+    {
+        Root = Path.GetFullPath(root);
+        string text = File.ReadAllText(Path.Combine(Root, "game.toml"));
+        using var kernel = new Kernel();
+        var config = kernel.Call(new { op = "manifest", source = text });
+        Id = config.GetProperty("id").GetString()!;
+        Hz = config.GetProperty("ticks_per_second").GetInt32();
+        Seed = config.GetProperty("seed").GetInt32();
+        Module = Path.Combine(Root, "Game.dll");
+#if !PLAYER
+        if (File.Exists(Path.Combine(Root, "Game.csproj"))) Module = CompileModule();
+#endif
+        byte[] binary = File.ReadAllBytes(Module);
+        var identity = new StringBuilder(text).Append(Wire.Digest(binary));
+        foreach (var library in new[] { "Forge.SDK.dll", "forge_core.dll", "forge_renderer.dll" })
+            identity.Append(Wire.Digest(File.ReadAllBytes(Path.Combine(Home, library))));
+        foreach (string area in new[] { "entities", "worlds", "materials", "assets", "shaders", "localization" })
+        {
+            string d = Path.Combine(Root, area);
+            if (!Directory.Exists(d)) continue;
+            foreach (string f in Directory.EnumerateFiles(d, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal))
+                identity.Append(Path.GetRelativePath(Root, f)).Append(Wire.Digest(File.ReadAllBytes(f)));
+        }
+        Contract = Wire.Digest(Encoding.UTF8.GetBytes(identity.ToString()));
+        Type entry = Assembly.Load(binary).GetType(config.GetProperty("entry").GetString()!, true)!;
+        if (!typeof(IGame).IsAssignableFrom(entry)) throw new InvalidDataException("Entry does not implement Forge.IGame");
+        Create = () => (IGame)Activator.CreateInstance(entry)!;
+    }
+#if !PLAYER
+    string CompileModule()
+    {
+        string api = Path.Combine(Home, "Forge.SDK.dll");
+        string code = Path.Combine(Root, "code");
+        var files = Directory.EnumerateFiles(code, "*.cs", SearchOption.AllDirectories).Order(StringComparer.Ordinal)
+            .Append(Path.Combine(Root, "Game.csproj")).Append(api);
+        string stamp = Wire.Digest(Encoding.UTF8.GetBytes(string.Join(",", files.Select(f => Path.GetRelativePath(Root, f) + Wire.Digest(File.ReadAllBytes(f))))));
+        string dir = Path.Combine(Root, ".forge", "modules", stamp[..16]);
+        string output = Path.Combine(dir, "Game.dll");
+        if (File.Exists(output)) return output;
+        Directory.CreateDirectory(dir);
+        using var gate = new FileStream(Path.Combine(dir, "compile.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        if (!File.Exists(output))
+        {
+            var psi = new ProcessStartInfo("dotnet") { WorkingDirectory = Root, CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
+            foreach (var a in new[] { "build", "Game.csproj", "--nologo", "-c", "Release", "-v:q", "-p:NuGetAudit=false", "-p:ForgeSdk=" + api, "-o", Path.Combine(dir, "build") }) psi.ArgumentList.Add(a);
+            using var proc = Process.Start(psi)!;
+            var log = proc.StandardOutput.ReadToEndAsync(); var err = proc.StandardError.ReadToEndAsync();
+            proc.WaitForExit();
+            if (proc.ExitCode != 0) throw new InvalidDataException(log.Result + err.Result);
+            Wire.Atomic(output, File.ReadAllBytes(Path.Combine(dir, "build", "Game.dll")));
+        }
+        return output;
+    }
+    public object Package(bool development)
+    {
+        string from = development ? Home : Path.GetFullPath(Path.Combine(Home, "..", "player"));
+        string exe = development ? "forge.exe" : "ForgePlayer.exe";
+        if (!File.Exists(Path.Combine(from, exe))) throw new FileNotFoundException("Build the player using python tools/build.py --player");
+        string parent = Path.Combine(Root, "dist", development ? "dev" : "windows-x64");
+        string dest = Path.Combine(parent, Contract[..12] + "-" + Guid.NewGuid().ToString("N")[..6]);
+        Directory.CreateDirectory(dest);
+        foreach (string f in Directory.EnumerateFiles(from))
+            if (!f.EndsWith(".pdb") && !Path.GetFileName(f).StartsWith('.') && Path.GetFileName(f) is not ("Game.dll" or "game.toml" or "build.json" or "Play.cmd")) File.Copy(f, Path.Combine(dest, Path.GetFileName(f)));
+        foreach (string d in Directory.EnumerateDirectories(from))
+            if (Path.GetFileName(d) is "ru" or "en" or "runtimes") Copy(d, Path.Combine(dest, Path.GetFileName(d)));
+        File.Copy(Module, Path.Combine(dest, "Game.dll"));
+        File.Copy(Path.Combine(Root, "game.toml"), Path.Combine(dest, "game.toml"));
+        foreach (string d in new[] { "entities", "worlds", "materials", "assets", "shaders", "localization", "scenarios" })
+            if (Directory.Exists(Path.Combine(Root, d))) Copy(Path.Combine(Root, d), Path.Combine(dest, d));
+        if (Directory.Exists(Path.Combine(from, "notices"))) Copy(Path.Combine(from, "notices"), Path.Combine(dest, "notices"));
+        if (development) File.WriteAllText(Path.Combine(dest, "Play.cmd"), "@echo off\r\n\"%~dp0forge.exe\" run --project \"%~dp0.\"\r\n");
+        var files = Directory.EnumerateFiles(dest, "*", SearchOption.AllDirectories).Count() + 1;
+        var report = new { project = Id, development, contract = Contract, exe, files };
+        Wire.Atomic(Path.Combine(dest, "build.json"), JsonSerializer.SerializeToUtf8Bytes(report, Wire.Json));
+        return new { project = Id, development, contract = Contract, exe = Path.Combine(dest, exe), files };
+    }
+#endif
+}

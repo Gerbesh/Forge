@@ -1,0 +1,171 @@
+using System.Drawing.Imaging;
+using System.IO.Compression;
+using System.Numerics;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+namespace Forge;
+
+internal sealed class View
+{
+    [DllImport("forge_renderer")] static extern unsafe int forge_render(uint w, uint h, Vertex* v, uint count, float* camera, byte* pixels, uint* ids, float* depth);
+    [DllImport("forge_renderer")] static extern IntPtr forge_renderer_info();
+    [DllImport("forge_renderer")] static extern IntPtr forge_renderer_error();
+    [DllImport("forge_renderer")] static extern double forge_gpu_ms();
+    [DllImport("forge_renderer")] static extern double forge_gpu_pass_ms(uint pass);
+    [DllImport("forge_renderer")] internal static extern void forge_renderer_shutdown();
+    public static string Device => Marshal.PtrToStringUTF8(forge_renderer_info()) ?? "";
+    public static double GPU => forge_gpu_ms();
+    public static object Passes => new { shadow = forge_gpu_pass_ms(0), scene = forge_gpu_pass_ms(1), composite = forge_gpu_pass_ms(2) };
+    public byte[] Bgra = []; public uint[] Ids = []; public float[] Depth = [];
+    public int Width, Height, Triangles;
+    public Matrix4x4 Matrix;
+    public unsafe void Render(IGame game, int width, int height, uint selected = 0, float angle = 0, float zoom = 1, bool ids = true, bool depth = true, float elevation = 0)
+    {
+        if (width is < 16 or > 4096 || height is < 16 or > 4096 || width * height > 12_000_000) throw new ArgumentOutOfRangeException(nameof(width));
+        var n = width * height;
+        if (Bgra.Length != n * 4) Bgra = new byte[n * 4];
+        if (ids && Ids.Length != n) Ids = new uint[n];
+        if (depth && Depth.Length != n) Depth = new float[n];
+        Width = width; Height = height;
+        var shot = game.Info.Camera;
+        var offset = Vector3.Transform(shot.Offset, Matrix4x4.CreateRotationY(angle));
+        offset.Y += elevation;
+        float w = shot.Span * Math.Max(1f, (float)width / height / 1.82f) / zoom;
+        Matrix = Matrix4x4.CreateLookAt(shot.Focus + offset, shot.Focus, Vector3.UnitY) * Matrix4x4.CreateOrthographic(w, w * height / width, 0.1f, 150f);
+        var mat = Matrix;
+        Vertex[] vertices = game.Triangles(selected);
+        Triangles = vertices.Length / 3;
+        fixed (Vertex* v = vertices) fixed (byte* px = Bgra) fixed (uint* map = Ids) fixed (float* z = Depth)
+        {
+            if (forge_render((uint)width, (uint)height, v, (uint)vertices.Length, (float*)&mat, px, ids ? map : null, depth ? z : null) != 0)
+                throw new InvalidOperationException(Marshal.PtrToStringUTF8(forge_renderer_error()));
+        }
+    }
+    public unsafe void Draw(Graphics g, Rectangle dest)
+    {
+        fixed (byte* data = Bgra)
+        {
+            using var image = new Bitmap(Width, Height, Width * 4, PixelFormat.Format32bppArgb, (IntPtr)data);
+            if (dest.Width == Width && dest.Height == Height) g.DrawImageUnscaled(image, dest.X, dest.Y);
+            else g.DrawImage(image, dest);
+        }
+    }
+    public unsafe void Png(string file)
+    {
+        fixed (byte* data = Bgra)
+        {
+            using var image = new Bitmap(Width, Height, Width * 4, PixelFormat.Format32bppArgb, (IntPtr)data);
+            image.Save(file, ImageFormat.Png);
+        }
+    }
+    public uint Pick(int x, int y) => x >= 0 && y >= 0 && x < Width && y < Height ? Ids[y * Width + x] : 0;
+}
+
+// A capture is immutable. It can still be inspected when the game and camera have moved.
+internal record Layout(string Name, int X, int Y, int Width, int Height);
+internal static class Frames
+{
+    public static object Capture(Session s, string root, int w, int h, float angle = 0, float zoom = 1, uint selected = 0)
+    {
+        View view = new();
+        view.Render(s.Game, w, h, selected, angle, zoom);
+        return Store(s, root, s.Game, view, angle, zoom, selected, null, new(0, 0, w, h), []);
+    }
+    internal static object Store(Session s, string root, IGame game, View view, float angle, float zoom, uint selected,
+        Bitmap? canvas, Rectangle viewport, Layout[] ui)
+    {
+        int w = view.Width, h = view.Height;
+        var id = $"{s.Branch}-{game.Tick}-{Guid.NewGuid():N}";
+        var path = Path.Combine(root, "frames", id);
+        Directory.CreateDirectory(path);
+        string png = Path.Combine(path, "color.png");
+        if (canvas == null) view.Png(png);
+        else canvas.Save(png, ImageFormat.Png);
+        var objects = new Dictionary<uint, object>(); var counts = new Dictionary<uint, (int n, long x, long y)>();
+        for (int i = 0; i < view.Ids.Length; i++)
+        {
+            uint key = view.Ids[i];
+            if (key == 0) continue;
+            var a = counts.GetValueOrDefault(key);
+            counts[key] = (a.n + 1, a.x + i % w, a.y + i / w);
+        }
+        var pixels = new Dictionary<uint, object>();
+        foreach (var (key, a) in counts)
+        {
+            int x = (int)(a.x / a.n), y = (int)(a.y / a.n);
+            if (view.Pick(x, y) != key) { int i = Array.IndexOf(view.Ids, key); x = i % w; y = i / w; }
+            try { objects[key] = game.Inspect(key); } catch (ArgumentException) { objects[key] = new { id = key, kind = "unknown" }; }
+            pixels[key] = new { x = x + viewport.Left, y = y + viewport.Top, count = a.n };
+        }
+        var mapPath = Path.Combine(path, "maps.br");
+        using (var stream = new BrotliStream(File.Create(mapPath), CompressionLevel.Fastest))
+        {
+            stream.Write(MemoryMarshal.AsBytes(view.Ids.AsSpan()));
+            stream.Write(MemoryMarshal.AsBytes(view.Depth.AsSpan()));
+        }
+        var common = new
+        {
+            frame = id,
+            session = s.Name,
+            branch = s.Branch,
+            tick = game.Tick,
+            revision = ReferenceEquals(game, s.Game) ? s.Revision : (long?)null,
+            width = canvas?.Width ?? w,
+            height = canvas?.Height ?? h,
+            angle,
+            zoom,
+            viewport = new Layout("scene", viewport.Left, viewport.Top, w, h),
+            ui,
+            selected,
+            worldHash = game.Hash(),
+            png,
+            device = View.Device,
+            gpuMs = View.GPU,
+            passesMs = View.Passes,
+            triangles = view.Triangles,
+            pixels
+        };
+        Wire.Atomic(Path.Combine(path, "frame.json"), JsonSerializer.SerializeToUtf8Bytes(new { metadata = common, view.Matrix, objects }, Wire.Json));
+        return common;
+    }
+    public static object Pixel(string root, string frame, int x, int y)
+    {
+        Check.Id(frame, 160);
+        string path = Path.Combine(root, "frames", frame);
+        if (!File.Exists(Path.Combine(path, "frame.json"))) throw new FileNotFoundException("Frame unavailable in this session");
+        var doc = JsonSerializer.Deserialize<JsonElement>(File.ReadAllBytes(Path.Combine(path, "frame.json")));
+        var meta = doc.GetProperty("metadata");
+        int w = meta.GetProperty("width").GetInt32(), h = meta.GetProperty("height").GetInt32();
+        if (x < 0 || y < 0 || x >= w || y >= h || w > 4096 || h > 4096) throw new ArgumentOutOfRangeException("pixel");
+        var viewport = meta.TryGetProperty("viewport", out var vp) ? vp.Deserialize<Layout>(Wire.Json)! : new Layout("scene", 0, 0, w, h);
+        if (meta.TryGetProperty("ui", out var ui))
+        {
+            foreach (var item in ui.EnumerateArray())
+            {
+                var b = item.Deserialize<Layout>(Wire.Json)!;
+                if (new Rectangle(b.X, b.Y, b.Width, b.Height).Contains(x, y))
+                    return new { frame, branch = meta.GetProperty("branch"), tick = meta.GetProperty("tick"), x, y, id = 0, observation = new { kind = "ui", bounds = b } };
+            }
+        }
+        int u = x - viewport.X, v = y - viewport.Y;
+        if (u < 0 || u >= viewport.Width || v < 0 || v >= viewport.Height)
+            return new { frame, branch = meta.GetProperty("branch"), tick = meta.GetProperty("tick"), x, y, id = 0, observation = new { kind = "background" } };
+        using var stream = new BrotliStream(File.OpenRead(Path.Combine(path, "maps.br")), CompressionMode.Decompress);
+        int at = v * viewport.Width + u; var bytes = new byte[checked(viewport.Width * viewport.Height * 4)];
+        stream.ReadExactly(bytes);
+        uint key = BitConverter.ToUInt32(bytes, at * 4);
+        stream.ReadExactly(bytes);
+        float depth = BitConverter.ToSingle(bytes, at * 4);
+        return new
+        {
+            frame,
+            branch = meta.GetProperty("branch"),
+            tick = meta.GetProperty("tick"),
+            x,
+            y,
+            id = key,
+            depth,
+            observation = key == 0 ? (object)new { kind = "background" } : doc.GetProperty("objects").GetProperty(key.ToString())
+        };
+    }
+}

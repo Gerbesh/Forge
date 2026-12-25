@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "key": "depot.desk",
+  "id": 2,
+  "related": ["depot.courier", "depot.pickup"],
+  "links": {
+    "systems": ["code/World.cs#Arrive", "code/SimulationNavigation.cs#Plan", "code/SimulationDiagnostics.cs#Inspect"],
+    "model": ["code/SceneWarehouse.cs#Station", "code/SceneActors.cs#Parcel"],
+    "animation": ["code/SceneActors.cs#Courier", "code/SceneActors.cs#Guidance"],
+    "ui": ["code/Warehouse.cs#Label", "code/Warehouse.cs#Status"],
+    "saves": ["code/SimulationDiagnostics.cs#Snapshot", "code/SimulationDiagnostics.cs#ValidateSnapshot"],
+    "tests": ["code/SimulationChecks.cs#Run"]
+  }
+}

@@ -1,0 +1,171 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+namespace Forge;
+
+internal sealed class Args
+{
+    readonly Dictionary<string, string> flags = new();
+    readonly List<string> args = new();
+    public string this[int n] => args.Count > n ? args[n] : throw new ArgumentException("Missing argument " + n);
+    public string Op => args.Count == 0 ? "help" : args[0];
+    public Args(params string[] input)
+    {
+        for (int i = 0; i < input.Length; i++)
+        {
+            string key = input[i];
+            if (!key.StartsWith("--", StringComparison.Ordinal)) { args.Add(key); continue; }
+            if (key is "--3d" or "--dev" or "--release" or "--live" or "--ui" or "--render" or "--inspect" or "--record" or "--help") flags.Add(key, "1");
+            else if (++i < input.Length && !input[i].StartsWith("--")) flags.Add(key, input[i]);
+            else throw new ArgumentException("Expected value for " + key);
+        }
+    }
+    public string? Get(string s) => flags.GetValueOrDefault("--" + s);
+    public bool Has(string s) => flags.ContainsKey("--" + s);
+    public int Int(string s, int fallback) => Get(s) is string v ? int.Parse(v, CultureInfo.InvariantCulture) : fallback;
+    public long? Number(string s) => Get(s) is string v ? long.Parse(v, CultureInfo.InvariantCulture) : null;
+}
+internal static class Program
+{
+    internal static readonly string[] Commands = ["doctor", "create NAME --3d", "validate", "run", "actions", "inspect world", "inspect entity ID", "command ACTION [--x X --z Z] [--expected REV] [--id KEY] [--at TICK]", "simulate --ticks N | --days N", "capture [--ui]", "inspect pixel X Y --frame ID", "snapshot NAME", "fork NAME [--point POINT | --tick N]", "switch NAME", "branches", "replay", "context ID", "profile --duration N", "benchmark --render --frames N", "mcp", "build windows --release | --dev"];
+    [STAThread]
+    static int Main(string[] args)
+    {
+        CultureInfo.DefaultThreadCurrentCulture = CultureInfo.InvariantCulture;
+        try
+        {
+#if PLAYER
+            // No CLI, IPC or arbitrary project loading in the standalone executable.
+            var p=new Project(Project.Home);
+            using var s=new Session(p.Create,p.Contract,"play",p.Hz,p.Seed);
+            if(args.Length==1 && args[0]=="--smoke")
+            {
+                var v=new View();v.Render(s.Game,1920,1080);s.Advance(1);
+                return v.Triangles>0?0:1;
+            }
+            ApplicationConfiguration.Initialize();
+            using var player=new Player(s,null);
+            Application.Run(player);
+            return 0;
+#else
+            Console.OutputEncoding = new UTF8Encoding(false);
+            Console.InputEncoding = new UTF8Encoding(false);
+            var cfg = new Args(args);
+            if (cfg.Op == "help") return Print(new { engine = "Forge", commands = Commands });
+            if (cfg.Op == "doctor") return Print(new
+            {
+                engine = "0.1.0",
+                kernel = Kernel.Abi,
+                managed = Environment.Version.ToString(),
+                architecture = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture.ToString(),
+                sdk = Environment.GetEnvironmentVariable("PATH")!.Split(Path.PathSeparator).Any(d => File.Exists(Path.Combine(d, "dotnet.exe"))),
+                renderer = File.Exists(Path.Combine(Project.Home, "forge_renderer.dll")),
+                platform = "windows-x64"
+            });
+            if (cfg.Op == "create") return Print(Project.Scaffold(cfg[1]));
+            string name = Check.Id(cfg.Get("session") ?? "main");
+            string root = Path.GetFullPath(cfg.Get("project") ?? Project.Default);
+            if (cfg.Has("live")) return Bridge.Client(root, name, args, cfg.Op == "mcp");
+            var p = new Project(root);
+            if (cfg.Op == "build")
+            {
+                if (cfg[1] != "windows") throw new NotSupportedException("Only windows-x64 available");
+                return Print(p.Package(cfg.Has("dev")));
+            }
+            string state = Path.Combine(p.Root, ".forge", "sessions", name);
+            Directory.CreateDirectory(state);
+            using var writer = new FileStream(Path.Combine(state, "writer.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            string file = Path.Combine(state, "session.json");
+            using var s = new Session(p.Create, p.Contract, name, p.Hz, p.Seed, file);
+            var host = new Host(p, s, state, file);
+            if (cfg.Get("branch") is string start && cfg.Op is "run" or "mcp") s.Switch(start);
+            if (cfg.Op == "mcp") return new Mcp(s.Game.Actions).Run(a => host.Execute(new Args(a)));
+            if (cfg.Op == "run")
+            {
+                ApplicationConfiguration.Initialize();
+                using var player = new Player(s, host);
+                Application.Run(player); host.Save(); return 0;
+            }
+            return Print(host.Execute(cfg));
+#endif
+        }
+        catch (Exception e)
+        {
+#if !PLAYER
+            Console.WriteLine(Wire.Text(new { ok = false, error = e.Message, type = e.GetType().Name }));
+            if (Environment.GetEnvironmentVariable("FORGE_TRACE") == "1") Console.Error.WriteLine(e);
+#else
+            File.WriteAllText(Path.Combine(Path.GetTempPath(),"forge-player-error.log"),e.ToString());
+#endif
+            return 1;
+        }
+    }
+    internal static int Print(object obj) { Console.WriteLine(Wire.Text(obj)); return 0; }
+}
+
+internal sealed class Host(Project p, Session s, string state, string file)
+{
+    internal string Root => p.Root;
+    internal void Save() => s.Save(file);
+    internal string State => state;
+    public object Execute(Args a)
+    {
+        string start = s.Branch;
+        bool temporary = a.Get("branch") is string requested && requested != start;
+        try
+        {
+            if (temporary) s.Switch(a.Get("branch")!);
+            var r = Invoke(a);
+            return r;
+        }
+        finally
+        {
+            if (temporary && a.Op is not ("fork" or "switch")) s.Switch(start);
+            Save();
+        }
+    }
+    object Invoke(Args a)
+    {
+        int w = a.Int("width", 1920), h = a.Int("height", 1080);
+        switch (a.Op)
+        {
+            case "inspect":
+                return a[1] switch
+                {
+                    "world" => s.Report(),
+                    "entity" => s.Game.Inspect(uint.Parse(a[2])),
+                    "pixel" => Frames.Pixel(state, a.Get("frame") ?? throw new ArgumentException("Missing --frame"), int.Parse(a[2]), int.Parse(a[3])),
+                    _ => throw new ArgumentException("Expected world, entity or pixel")
+                };
+            case "actions": return s.Game.Actions;
+            case "command":
+                var spec = s.Game.Actions.FirstOrDefault(c => c.Id == a[1]) ?? throw new ArgumentException("Unknown game action");
+                if (a.Has("x") != spec.TakesCell || a.Has("z") != spec.TakesCell)
+                    throw new ArgumentException(spec.TakesCell ? "Action needs --x and --z" : "Action takes no coordinates");
+                var receipt = s.Submit(new Input(a[1], a.Int("x", 0), a.Int("z", 0)), a.Get("id"), a.Number("expected"), a.Number("at"));
+                return new { receipt, result = s.Report() };
+            case "simulate":
+                long n = a.Number("ticks") ?? checked((a.Number("days") ?? 0) * 86400 * s.Hz);
+                if (n < 0 || (!a.Has("ticks") && !a.Has("days")) || a.Has("ticks") && a.Has("days")) throw new ArgumentException("Specify --ticks N or --days N");
+                s.Advance(n); return s.Report();
+            case "snapshot": return s.Snapshot(a[1]);
+            case "fork":
+                if (a.Has("tick") && a.Has("point")) throw new ArgumentException("Pick one fork location");
+                s.Fork(a[1], a.Number("tick"), a.Get("point")); return s.Report();
+            case "switch": s.Switch(a[1]); return s.Report();
+            case "branches": return s.List();
+            case "replay":
+                var game = s.Read(s.Branch, a.Number("tick"), a.Get("point"), cold: true);
+                return new { branch = s.Branch, tick = game.Tick, hash = game.Hash(), matchesHead = game.Tick == s.Game.Tick && game.Hash() == s.Game.Hash(), world = game.Inspect(0) };
+            case "capture":
+                if (a.Get("camera") is not (null or "overview")) throw new ArgumentException("Unknown camera");
+                if (a.Has("ui")) return Player.Preview(s, this, w, h);
+                return Frames.Capture(s, state, w, h, a.Int("angle", 0) * MathF.PI / 180, Math.Clamp(a.Int("zoom", 100), 30, 400) / 100f);
+            case "context": return ProjectGraph.Context(p.Root, s.Game, s.Branch, a[1]);
+            case "validate": return ProjectGraph.Validate(p.Root);
+            case "profile": case "benchmark": return Profile.Run(p, s, a);
+            default: throw new ArgumentException("Unknown command " + a.Op);
+        }
+    }
+}

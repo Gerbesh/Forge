@@ -1,0 +1,203 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
+
+namespace Forge;
+
+/// <summary>Declared edges plus source locations. No assembly loading or execution during validation.</summary>
+internal static class ProjectGraph
+{
+    sealed record Entity(int Schema, uint Id, string Key, string[] Related, Dictionary<string, string[]> Links);
+    sealed record Link(string Kind, string Path, string? Symbol, int? Line, string Status);
+    sealed record Node(string Source, Entity Definition, List<Link> Links);
+    static readonly JsonSerializerOptions Formats = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+        AllowDuplicateProperties = false
+    };
+    static readonly Regex Key = new(@"^[a-zA-Z_][a-zA-Z0-9_-]*(?:\.[a-zA-Z_][a-zA-Z0-9_-]*)*\z", RegexOptions.NonBacktracking);
+    // This is a declaration locator, not a C# call graph. Overloads remain ambiguous.
+    static readonly Regex Declaration = new(
+        @"^\s*(?:(?:public|private|internal|protected|static|sealed|partial|async|virtual|override|readonly)\s+)+" +
+        @"[\w.<>,\[\]?]+\s+(?<symbol>\w+)\s*(?:\(|=>|\{)", RegexOptions.NonBacktracking);
+
+    sealed class Index(string root)
+    {
+        public readonly Dictionary<string, Node> Nodes = new(StringComparer.Ordinal);
+        public readonly List<string> Errors = [];
+        public readonly List<string> Warnings = [];
+        public readonly bool Packaged = File.Exists(Path.Combine(root, "Game.dll")) &&
+            !File.Exists(Path.Combine(root, "Game.csproj")) && !Directory.Exists(Path.Combine(root, "code"));
+        readonly Dictionary<string, Dictionary<string, List<int>>> symbols = new(StringComparer.Ordinal);
+        readonly SortedDictionary<string, string> files = new(StringComparer.Ordinal);
+        public string Version => Wire.Digest(JsonSerializer.SerializeToUtf8Bytes(files));
+        public string Status => Errors.Count != 0 ? "invalid" : Warnings.Count != 0 ? "partial" : "declared";
+
+        // Rebuild on every small-project query, reading and hashing each referenced file once.
+        // This also catches edits made within one filesystem timestamp interval.
+        Dictionary<string, List<int>> ReadFile(string path)
+        {
+            if (symbols.TryGetValue(path, out var cached)) return cached;
+            Dictionary<string, List<int>> table = new(StringComparer.Ordinal);
+            if (path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+            {
+                var bytes = File.ReadAllBytes(Path.Combine(root, path));
+                files[path] = Wire.Digest(bytes);
+                using var source = new StringReader(Encoding.UTF8.GetString(bytes).TrimStart('\uFEFF'));
+                int number = 0;
+                while (source.ReadLine() is { } line)
+                {
+                    number++;
+                    var match = Declaration.Match(line);
+                    if (!match.Success) continue;
+                    string symbol = match.Groups["symbol"].Value;
+                    if (!table.TryGetValue(symbol, out var positions)) table[symbol] = positions = [];
+                    positions.Add(number);
+                }
+            }
+            else
+            {
+                using var stream = File.OpenRead(Path.Combine(root, path));
+                files[path] = Convert.ToHexString(SHA256.HashData(stream));
+            }
+            return symbols[path] = table;
+        }
+
+        string Resolve(string source, string reference, string path, string? symbol, out int? line)
+        {
+            line = null;
+            string diagnostic = $"{source}: {reference}";
+            var segments = path.Split('/');
+            if (segments.Length < 2 || segments.Any(s => s is "" or "." or ".." ||
+                    s.EndsWith('.') || s.EndsWith(' ') || s.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) ||
+                (symbol != null && (!Key.IsMatch(symbol) || !path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))))
+                throw new InvalidDataException($"{diagnostic}: invalid project-local path or symbol");
+            string full = root;
+            foreach (string part in segments)
+            {
+                full = Path.Combine(full, part);
+                if (Path.Exists(full) && File.GetAttributes(full).HasFlag(FileAttributes.ReparsePoint))
+                    throw new InvalidDataException($"{diagnostic}: link leaves the regular project tree");
+            }
+            if (!File.Exists(full))
+            {
+                if (Packaged && path.StartsWith("code/", StringComparison.Ordinal)) return "notPackaged";
+                Errors.Add($"{diagnostic}: file not found");
+                return "missingFile";
+            }
+            var table = ReadFile(path);
+            if (symbol == null) return "located";
+            if (!table.TryGetValue(symbol, out var positions))
+            {
+                Errors.Add($"{diagnostic}: declaration not found");
+                return "missingSymbol";
+            }
+            if (positions.Count > 1)
+            {
+                Warnings.Add($"{diagnostic}: ambiguous declaration on lines {string.Join(", ", positions)}");
+                return "ambiguous";
+            }
+            line = positions[0];
+            return "located";
+        }
+
+        public void Build()
+        {
+            var dir = Path.Combine(root, "entities");
+            if (!Directory.Exists(dir)) throw new InvalidDataException("entities/: entity catalog not found");
+            if (File.GetAttributes(dir).HasFlag(FileAttributes.ReparsePoint))
+                throw new InvalidDataException("entities/: expected a regular directory");
+            Dictionary<uint, string> ids = [];
+            foreach (var path in Directory.EnumerateFiles(dir, "*.json").Order(StringComparer.Ordinal))
+            {
+                string source = "entities/" + Path.GetFileName(path);
+                if (File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))
+                    throw new InvalidDataException($"{source}: expected a regular file");
+                var bytes = File.ReadAllBytes(path);
+                files[source] = Wire.Digest(bytes);
+                Entity? e;
+                try { e = JsonSerializer.Deserialize<Entity>(bytes, Formats); }
+                catch (JsonException ex) { throw new InvalidDataException($"{source}: {ex.Message}", ex); }
+                if (e is null || e.Schema != 1 || e.Id == 0 || e.Key == null || !Key.IsMatch(e.Key) || e.Links == null || e.Related == null)
+                    throw new InvalidDataException($"{source}: require schema 1, nonzero id, key, links and related");
+                if (!ids.TryAdd(e.Id, source))
+                    throw new InvalidDataException($"{source}: duplicate id {e.Id} also in {ids[e.Id]}");
+                var node = new Node(source, e, []);
+                if (!Nodes.TryAdd(e.Key, node))
+                    throw new InvalidDataException($"{source}: duplicate key {e.Key} also in {Nodes[e.Key].Source}");
+                foreach (var (kind, refs) in e.Links)
+                {
+                    if (!Key.IsMatch(kind) || refs == null || refs.Length == 0)
+                        throw new InvalidDataException($"{source}: invalid or empty link group '{kind}'");
+                    foreach (string reference in refs)
+                    {
+                        if (string.IsNullOrWhiteSpace(reference)) throw new InvalidDataException($"{source}: empty {kind} link");
+                        string[] parts = reference.Split('#', 2);
+                        string? symbol = parts.ElementAtOrDefault(1);
+                        string status = Resolve(source, reference, parts[0], symbol, out int? line);
+                        node.Links.Add(new(kind, parts[0], symbol, line, status));
+                    }
+                }
+                if (!e.Links.ContainsKey("systems") || !e.Links.ContainsKey("tests"))
+                    Warnings.Add($"{source}: incomplete coverage, no systems or tests declared");
+            }
+            if (Nodes.Count == 0) throw new InvalidDataException("entities/: no entity definitions");
+            foreach (var n in Nodes.Values)
+                foreach (var target in n.Definition.Related)
+                    if (target == null || !Nodes.ContainsKey(target))
+                        Errors.Add($"{n.Source}: related entity '{target}' not found");
+            if (Packaged) Warnings.Add("Game.dll build without code/. Source declarations cannot be verified.");
+        }
+    }
+
+    public static object Validate(string root)
+    {
+        var index = new Index(root);
+        index.Build();
+        if (index.Errors.Count != 0) throw new InvalidDataException(string.Join(Environment.NewLine, index.Errors));
+        return new
+        {
+            status = index.Status,
+            index.Version,
+            entities = index.Nodes.Count,
+            links = index.Nodes.Values.Sum(n => n.Links.Count),
+            index.Warnings
+        };
+    }
+
+    public static object Context(string root, IGame game, string branch, string key)
+    {
+        var index = new Index(root);
+        index.Build();
+        var n = uint.TryParse(key, out uint id) ? index.Nodes.Values.FirstOrDefault(e => e.Definition.Id == id)
+            : index.Nodes.GetValueOrDefault(key);
+        if (n == null) throw new ArgumentException($"Entity '{key}' not found in entities/");
+        var e = n.Definition;
+        var tests = n.Links.Where(link => link.Kind == "tests" && link.Status == "located").ToArray();
+        return new
+        {
+            n.Source,
+            entity = new { e.Id, e.Key, e.Schema },
+            instance = game.Inspect(e.Id),
+            branch,
+            tick = game.Tick,
+            n.Links,
+            related = e.Related.Select(k => new { key = k, id = k == null ? null : index.Nodes.GetValueOrDefault(k)?.Definition.Id }),
+            referencedBy = index.Nodes.Values.Where(other => other.Definition.Related.Contains(e.Key)).Select(other => other.Definition.Key),
+            tests,
+            testSelection = index.Status == "declared" && tests.Length != 0 ? "declaredCandidates" : "runFullSuite",
+            coverage = new
+            {
+                status = index.Status,
+                index.Version,
+                index.Packaged,
+                index.Errors,
+                index.Warnings,
+                scope = "Explicit catalog edges and lexical declaration locations. Dynamic references are not inferred."
+            }
+        };
+    }
+}

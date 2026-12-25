@@ -1,0 +1,188 @@
+"""Exercise the actual depot over stdio. Keep the isolated session for inspection."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import struct
+import subprocess
+import uuid
+
+
+ROOT = Path(__file__).resolve().parents[1]
+CLI = ROOT / "out" / "cli" / "forge.exe"
+DEPOT = ROOT / "samples" / "depot"
+SIZE = (1920, 1080)
+
+
+def call(tool, **arguments):
+    return "tools/call", {"name": "forge_" + tool, "arguments": arguments}
+
+
+def exchange(session, requests, *, modern=False):
+    """Run one finite conversation. A second call reopens state in a new process."""
+    meta = {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {},
+        "io.modelcontextprotocol/clientInfo": {"name": "forge-test", "version": "1"},
+    }
+    if modern:
+        handshake = {"hello": ("server/discover", {})}
+    else:
+        handshake = {
+            "hello": ("initialize", {"protocolVersion": "2025-11-25",
+                                      "capabilities": {}, "clientInfo": {"name": "forge-test", "version": "1"}}),
+            None: ("notifications/initialized", {}),
+        }
+    lines = []
+    for key, (method, params) in (handshake | requests).items():
+        if modern:
+            params = {**params, "_meta": meta}
+        message = {"jsonrpc": "2.0", "method": method, "params": params}
+        if key is not None:
+            message["id"] = key
+        lines.append(json.dumps(message))
+    result = subprocess.run(
+        [CLI, "mcp", "--project", DEPOT, "--session", session],
+        cwd=ROOT, input="\n".join(lines) + "\n", text=True, encoding="utf-8",
+        env={**os.environ, "HEALIT_QA_RESOLUTION": "1920x1080"},
+        capture_output=True, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert result.returncode == 0, (result.stderr[-2000:], result.stdout[-800:])
+    replies = {}
+    for line in result.stdout.splitlines():
+        reply = json.loads(line)
+        assert reply["jsonrpc"] == "2.0" and reply["id"] not in replies, reply
+        replies[reply["id"]] = reply
+    assert replies.keys() == {"hello", *requests}, replies.keys()
+    hello = replies.pop("hello")["result"]
+    assert "tools" in hello["capabilities"]
+    if modern:
+        assert "2026-07-28" in hello["supportedVersions"]
+    else:
+        assert hello["protocolVersion"] == "2025-11-25"
+    return replies
+
+
+def value(replies, key):
+    reply = replies[key]
+    assert "result" in reply and not reply["result"]["isError"], (key, reply)
+    result = reply["result"]
+    data = json.loads(result["content"][0]["text"])
+    assert result["structuredContent"] == (data if isinstance(data, dict) else {"value": data}), key
+    return data
+
+
+def main():
+    if not __debug__:
+        raise RuntimeError("Run these checks without python -O")
+    session = "mcp-" + uuid.uuid4().hex
+    state = DEPOT / ".forge" / "sessions" / session
+    assert not state.exists()
+    invalid = {
+        "build": call("build"),
+        "publish": call("publish"),
+        "bad action": call("command", action="play"),
+        "bad type": call("simulate", ticks="40"),
+        "bad coordinates": call("command", action="move", x=-3),
+        "outside session": call("inspect_world", session="other"),
+        "outside project": call("command", action="clear", project="other"),
+        "file option": call("capture", path="test.png"),
+        "path": call("snapshot", name="../other"),
+        "flag": call("switch", name="--session"),
+        "size": call("capture", width=4096, height=4096),
+        "ambiguous": call("fork", name="test", point="p", tick=1),
+    }
+    send = call("command", action="dispatch", expected=0, id="first")
+    first = exchange(session, {
+        "catalog": ("tools/list", {}),
+        "start": call("inspect_world"),
+        **invalid,
+        "send": send, "retry": send,
+        "wait": call("simulate", ticks=40),
+        "courier": call("inspect_entity", id=7),
+        "context": call("context", entity="depot.courier"),
+        "save": call("snapshot", name="blocked"),
+        "frame": call("capture", width=SIZE[0], height=SIZE[1]),
+    })
+    catalog = {tool["name"] for tool in first["catalog"]["result"]["tools"]}
+    assert catalog == {"forge_" + name for name in (
+        "inspect_world", "inspect_entity", "inspect_pixel", "capture", "simulate", "command",
+        "snapshot", "fork", "branches", "switch", "replay", "context",
+    )}, catalog
+    assert value(first, "start")["session"] == session
+    for key in invalid:
+        assert first[key]["error"]["code"] == -32602, key
+    assert not value(first, "send")["receipt"]["duplicate"]
+    assert value(first, "retry")["receipt"]["duplicate"]
+    blocked = value(first, "wait")
+    assert blocked["branch"] == "A" and blocked["tick"] == 40
+    courier = value(first, "courier")
+    context = value(first, "context")
+    assert context["entity"]["id"] == 7 and context["instance"] == courier and context["tests"]
+    assert courier["state"] == "Blocked" and courier["blockedBy"] == 18 and courier["carrying"]
+    assert value(first, "save") == {"name": "blocked", "tick": 40}
+    frame = value(first, "frame")
+    assert frame["worldHash"] == blocked["hash"] and frame["branch"] == "A"
+    assert (frame["width"], frame["height"]) == SIZE and frame["triangles"] > 0
+    png = Path(frame["png"])
+    assert png.resolve().is_relative_to(state.resolve())
+    with png.open("rb") as stream:
+        header = stream.read(24)
+    assert header[:8] == b"\x89PNG\r\n\x1a\n" and struct.unpack(">II", header[16:]) == SIZE
+
+    def pixel(entity):
+        point = frame["pixels"][str(entity)]
+        assert point["count"] > 0
+        return call("inspect_pixel", frame=frame["frame"], x=point["x"], y=point["y"])
+
+    second = exchange(session, {
+        "fork": call("fork", name="B", point="blocked"),
+        "stale": call("command", action="clear", expected=0, id="stale"),
+        "before": call("inspect_world"),
+        "clear": call("command", action="clear", id="unblock"),
+        "finish": call("simulate", ticks=56),
+        "old courier": pixel(7), "old crate": pixel(18),
+        "outside frame": call("inspect_pixel", frame=frame["frame"], x=SIZE[0], y=0),
+        "unknown": call("inspect_pixel", frame="expired", x=1, y=1),
+        "original": call("inspect_world", branch="A"),
+        "replay": call("replay"),
+        "switch": call("switch", name="A"),
+        "replay A": call("replay"),
+        "restore": call("switch", name="B"),
+        "list": call("branches"),
+    }, modern=True)
+    for key in ("stale", "outside frame", "unknown"):
+        assert second[key]["result"]["isError"] is True, key
+    assert value(second, "fork")["branch"] == "B"
+    assert value(second, "before")["hash"] == blocked["hash"]
+    assert not value(second, "clear")["receipt"]["duplicate"]
+    finished = value(second, "finish")
+    assert finished["branch"] == "B" and finished["tick"] == 96
+    assert finished["world"]["state"] == "Delivered" and finished["world"]["delivered"] == 1
+    for name, entity in (("old courier", 7), ("old crate", 18)):
+        hit = value(second, name)
+        assert hit["branch"] == "A" and hit["tick"] == 40 and hit["id"] == entity
+        assert 0 < hit["depth"] < 1 and hit["frame"] == frame["frame"]
+    assert value(second, "old courier")["observation"] == courier
+    assert value(second, "old crate")["observation"]["blocking"] == 7
+    assert value(second, "original")["hash"] == blocked["hash"]
+    replay = value(second, "replay")
+    assert replay["matchesHead"] and replay["hash"] == finished["hash"]
+    assert value(second, "switch")["branch"] == "A"
+    original = value(second, "replay A")
+    assert original["matchesHead"] and original["hash"] == blocked["hash"]
+    assert value(second, "restore")["hash"] == finished["hash"]
+    branches = {b["branch"]: b for b in value(second, "list")}
+    assert set(branches) == {"A", "B"}
+    assert branches["A"]["tick"] == 40 and branches["B"]["tick"] == 96
+    assert {"name": "blocked", "tick": 40} in branches["A"]["points"]
+    assert branches["A"]["inputs"] == 1 and branches["B"]["inputs"] == 2
+    assert (state / "session.json").exists()
+    print(json.dumps({"ok": True, "session": session, "tools": len(catalog), "rejected": len(invalid),
+                      "frame": frame["frame"], "device": frame["device"],
+                      "A": blocked["world"]["state"], "B": finished["world"]["state"]}))
+
+
+if __name__ == "__main__":
+    main()
