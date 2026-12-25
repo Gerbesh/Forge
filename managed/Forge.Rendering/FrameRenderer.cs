@@ -84,16 +84,33 @@ public sealed class FrameRenderer
         if (!(camera.Span > 0) || !float.IsFinite(camera.Span) ||
             Vector3.Cross(camera.Offset, Vector3.UnitY).LengthSquared() < 1e-12f)
             throw new ArgumentException("Invalid orthographic shot", nameof(camera));
-        int count = checked(staticCount + dynamicVertices.Length);
-        Validate(count);
         var focus = (camera.Focus - origin) * scale;
         var widthUnits = camera.Span * scale;
         var distance = Math.Max(50, camera.Offset.Length() * scale);
         var view = Matrix4x4.CreateLookAt(focus + Vector3.Normalize(camera.Offset) * distance, focus, Vector3.UnitY);
         var vp = view * Matrix4x4.CreateOrthographic(widthUnits, widthUnits * height / width, .1f, 2 * distance);
         var world = Matrix4x4.CreateTranslation(-origin) * Matrix4x4.CreateScale(scale) * vp;
+        DrawFrame(width, height, world, vp, dynamicVertices, picking);
+    }
+
+    /// <summary>Render a custom world-space camera. Use System.Numerics row-vector
+    /// convention, right-handed view, and zero-to-one depth for wgpu.</summary>
+    public void Draw(int width, int height, Matrix4x4 viewProjection,
+        ReadOnlySpan<Vertex> dynamicVertices = default, bool picking = true)
+    {
+        if (width is <= 0 or > 8192 || height is <= 0 or > 8192 || width * height > 16_777_216)
+            throw new ArgumentOutOfRangeException(nameof(width), "Invalid surface dimensions");
+        var vp = Matrix4x4.CreateScale(1 / scale) * Matrix4x4.CreateTranslation(origin) * viewProjection;
+        DrawFrame(width, height, viewProjection, vp, dynamicVertices, picking);
+    }
+
+    void DrawFrame(int width, int height, Matrix4x4 world, Matrix4x4 vp,
+        ReadOnlySpan<Vertex> dynamicVertices, bool picking)
+    {
+        int count = checked(staticCount + dynamicVertices.Length);
+        Validate(count);
         if (!Matrix4x4.Invert(world, out var inv) || !float.IsFinite(inv.GetDeterminant()))
-            throw new ArgumentException("Singular camera", nameof(camera));
+            throw new ArgumentException("Singular camera", nameof(world));
 
         canReplay = false;
         Ensure(count);
@@ -135,12 +152,18 @@ public sealed class FrameRenderer
 
     public Vector2 Project(Vector3 point)
     {
-        var p = Vector3.Transform(point, projection);
+        var p = TransformPoint(point, projection);
         return new((1 + p.X) * Width / 2, (1 - p.Y) * Height / 2);
     }
 
+    static Vector3 TransformPoint(Vector3 point, Matrix4x4 matrix)
+    {
+        var h = Vector4.Transform(new Vector4(point, 1), matrix);
+        return new Vector3(h.X, h.Y, h.Z) / h.W;
+    }
+
     Vector3 Unproject(float x, float y, float z) =>
-        Vector3.Transform(new Vector3(2 * x / Width - 1, 1 - 2 * y / Height, z), inverse);
+        TransformPoint(new Vector3(2 * x / Width - 1, 1 - 2 * y / Height, z), inverse);
 
     public Vector3? SurfaceAt(int x, int y) =>
         IdAt(x, y) == 0 ? null : Unproject(x + .5f, y + .5f, depth[x + y * Width]);

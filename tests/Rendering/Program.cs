@@ -34,6 +34,18 @@ try
         renderer.SetScene(ground, center, .4f);
         try { renderer.ReadPicking(); throw new Exception("Stale scene replay"); }
         catch (InvalidOperationException) { }
+        var camera = Matrix4x4.CreateLookAt(center + new Vector3(3,10,8), center, Vector3.UnitY)
+            * Matrix4x4.CreatePerspectiveFieldOfView(1.05f, (float)w/h, .5f, 60);
+        renderer.Draw(w,h,camera,actor,picking:false);
+        var projected = renderer.Project(point);
+        renderer.ReadPicking();
+        if (renderer.IdAt((int)projected.X,(int)projected.Y) != 77 ||
+            renderer.SurfaceAt((int)projected.X,(int)projected.Y) is not Vector3 hit ||
+            Vector3.Distance(hit,point) > .06f ||
+            renderer.GroundAt(w/2,h/2) is not Vector3 floor || Vector3.Distance(floor,center) > .01f)
+            throw new Exception($"Perspective projection failed at {projected}");
+        try { renderer.Draw(w,h,default(Matrix4x4)); throw new Exception("Accepted a singular matrix"); }
+        catch (ArgumentException) { }
         Console.WriteLine($"{w}x{h} projection, picking and resize passed on {FrameRenderer.Device}");
     }
 }
