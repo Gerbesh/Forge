@@ -84,6 +84,18 @@ try
         renderer.Draw(w,h,camera,actor);
         if (Math.Abs(renderer.Pixels[pixel+2]-singleLight[pixel+2])>1)
             throw new Exception("Overlapping lights lost at tile boundary");
+        renderer.InverseSquareLights=true;
+        renderer.Lights=[new(point+Vector3.UnitY*.5f,6,Vector3.UnitX,.5f)];
+        renderer.Draw(w,h,camera,actor);
+        var closeLight=renderer.Pixels[pixel+2];
+        renderer.SetRenderSpace(center,.8f);
+        renderer.Draw(w,h,camera,actor);
+        if(Math.Abs(renderer.Pixels[pixel+2]-closeLight)>2)throw new Exception("Light falloff changed with render scale");
+        renderer.Lights=[new(point+Vector3.UnitY*2,6,Vector3.UnitX,.5f)];
+        renderer.Draw(w,h,camera,actor);
+        if(renderer.Pixels[pixel+2]+10>=closeLight)throw new Exception("Inverse square falloff too weak");
+        renderer.InverseSquareLights=false;
+        renderer.SetRenderSpace(center,.4f);
         renderer.Lights = new PointLight[129];
         try { renderer.Draw(w,h,camera); throw new Exception("Unbounded light list"); }
         catch (ArgumentOutOfRangeException) { }

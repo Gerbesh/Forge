@@ -141,7 +141,15 @@ struct Targets {
                 let radiance = scene.lamps[2u*i + 1u];
                 let cosine = max(0., dot(n,delta) * inverseSqrt(max(1.e-10,d2)));
                 let fade = 1. - d2/r2;
-                diffuse += radiance.rgb * (cosine * radiance.w * fade * fade);
+                var weight = fade * fade;
+                if (scene.lens[1].y > 0.) {
+                    // Softened inverse-square in world units. The fourth-power
+                    // range window reaches zero with a continuous first derivative.
+                    let edge_light = 1. - (d2/r2)*(d2/r2);
+                    let scale2 = scene.origin_scale.w * scene.origin_scale.w;
+                    weight = edge_light * edge_light * scale2 / max(1.e-16, d2 + .09 * scale2);
+                }
+                diffuse += radiance.rgb * (cosine * radiance.w * weight);
             }
         }
     }

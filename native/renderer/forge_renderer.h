@@ -137,7 +137,8 @@ int32_t forge_render_ranges(uint32_t width, uint32_t height,
                          uint32_t tex_width, uint32_t tex_height, const uint8_t *rgba, uint64_t texture_revision,
                          const ForgeRigidTransform *transforms, uint32_t transform_count, const float *lens,
                          const uint32_t (*ranges)[2], uint32_t range_count);
-/* Set flag 4096 and pass null bgra, ids and depth to defer display to present.
+/* Flag 8192 enables softened inverse-square attenuation in world units.
+   Set flag 4096 and pass null bgra, ids and depth to defer display to present.
    Centre, full across and down vectors are clip-space XY with grade alpha Z.
    Centre.w selects the shader mode. A through D are shader parameters. */
 typedef struct { float centre[4], across[4], down[4], a[4], b[4], c[4], d[4]; } ForgeOverlayQuad;

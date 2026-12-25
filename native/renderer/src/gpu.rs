@@ -793,6 +793,11 @@ impl Gpu {
         }
         data[OPTIONS + 4..OPTIONS + 8].copy_from_slice(&parameters);
         data[OPTIONS + 8..OPTIONS + 13].copy_from_slice(&lens);
+        data[OPTIONS + 13] = if self.flags & crate::graph::INVERSE_SQUARE != 0 {
+            1.
+        } else {
+            0.
+        };
         for (dst, src) in data[68..OPTIONS]
             .as_chunks_mut::<8>()
             .0

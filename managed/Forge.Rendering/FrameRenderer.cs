@@ -63,6 +63,8 @@ public sealed partial class FrameRenderer
     /// on all vertices of a triangle. Picking returns the low 30 bits. Disabled by
     /// default to preserve all 32 bits for existing callers.</summary>
     public bool UseShadowFlags { get; set; }
+    /// <summary>Use softened inverse-square attenuation in original world units.</summary>
+    public bool InverseSquareLights { get; set; }
     public const uint ShadowOnly = 0x80000000u;
     public const uint NoShadow = 0x40000000u;
     public const uint ObjectMask = 0x3fffffffu;
@@ -279,7 +281,8 @@ public sealed partial class FrameRenderer
         fixed (RigidTransform* transform=transforms)
             if (forge_render_ranges((uint)width, (uint)height, v, (uint)count, (float*)&vp, direct ? null : px,
                     picking ? map : null, picking ? z : null, light,
-                    (direct ? 4096u : 0u) | (Bloom ? 512u : 0u) | (UseShadowFlags ? 1024u : 0u) | ((uint)GradeMode << 16), grade,
+                    (InverseSquareLights ? 8192u : 0u) | (direct ? 4096u : 0u) | (Bloom ? 512u : 0u) |
+                    (UseShadowFlags ? 1024u : 0u) | ((uint)GradeMode << 16), grade,
                     (uint)gradeBytes.Length, (float*)&normalization, (float*)&sun, lamps, (uint)points.Length,
                     (uint)staticCount, revision, &parameters, texWidth, texHeight, rgba, textureRevision,
                     transform, (uint)transforms.Length, &lens,runs,(uint)ranges.Count) != 0)

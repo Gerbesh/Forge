@@ -618,6 +618,7 @@ pub unsafe extern "C" fn forge_render_ranges(
         }
         let allowed = 0xff
             | gpu::DIRECT
+            | graph::INVERSE_SQUARE
             | graph::FLAT
             | graph::BLOOM
             | graph::SHADOW_FLAGS
