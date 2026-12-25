@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <NuGetAudit>false</NuGetAudit>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../managed/Forge.SDK/Forge.SDK.csproj" />
+    <Reference Include="HealIt.Content" HintPath="$(HealBin)/HealIt.Content.dll" Private="false" />
+    <Reference Include="HealIt.Domain" HintPath="$(HealBin)/HealIt.Domain.dll" Private="false" />
+    <Reference Include="HealIt.Simulation" HintPath="$(HealBin)/HealIt.Simulation.dll" Private="false" />
+    <None Include="$(ForgeCore)" Link="forge_core.dll" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>
