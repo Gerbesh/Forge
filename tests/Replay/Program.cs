@@ -5,7 +5,7 @@ using Forge;
 internal static partial class Program
 {
     const string Contract = "depot-replay-check-v1", Name = "depot";
-    const int Seed = 42, End = 360, ForkTick = 43, DetourTick = 250;
+    const int Seed = 42, End = 1043, ForkTick = 43, DetourTick = 250;
     static Session Start(string? path = null) =>
         new(() => new Warehouse(), Contract, Name, World.TicksPerSecond, Seed, path);
 
@@ -119,7 +119,8 @@ internal static partial class Program
         Queue(session);
         var trace = new Sample[End + 1];
         trace[0] = Observe(session.Game);
-        for (int frame = 1; frame <= End * fps / World.TicksPerSecond; frame++)
+        int frames = (End * fps + World.TicksPerSecond - 1) / World.TicksPerSecond;
+        for (int frame = 1; frame <= frames; frame++)
         {
             // Integer accumulation avoids introducing a rounding error in the harness.
             int tick = frame * World.TicksPerSecond / fps;

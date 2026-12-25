@@ -96,7 +96,9 @@ internal static partial class Program
         Parallel.Invoke(() => a = Run("A"), () => b = Run("B"));
         Compare(expected, a, "parallel A");
         Compare(Run("B"), b, "parallel B");
-        Check(Difference(a, b) == DetourTick && a[^1].Score == 2 && b[^1].Score == 1,
+        Compare(Run("A"), a, "sequential A after B");
+        Check(Difference(a, b) == DetourTick && a[360].Score == 2 && b[360].Score == 1
+            && a[^1].Score == 2 && b[^1].Score == 2,
             "Branches diverged before the reroute or failed to take different routes.");
         Check(original.Game.Tick == ForkTick && Observe(original.Game) == expected[ForkTick],
             "A worker mutated its source snapshot.");
