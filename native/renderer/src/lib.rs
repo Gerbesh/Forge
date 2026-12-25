@@ -175,8 +175,70 @@ pub unsafe extern "C" fn forge_render_world(
     grade_len: u32,
     origin_scale: *const f32,
 ) -> i32 {
+    unsafe {
+        forge_render_lights(
+            width,
+            height,
+            vertices,
+            count,
+            view_projection,
+            bgra,
+            ids,
+            depth,
+            lighting,
+            flags,
+            grade,
+            grade_len,
+            origin_scale,
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        )
+    }
+}
+
+/// # Safety
+/// Same requirements as forge_render_world. Sun points towards the source and
+/// has three floats, or is null for the default. Each point light consists of
+/// eight floats: world position xyz, range, linear RGB and energy.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn forge_render_lights(
+    width: u32,
+    height: u32,
+    vertices: *const Vertex,
+    count: u32,
+    view_projection: *const f32,
+    bgra: *mut u8,
+    ids: *mut u32,
+    depth: *mut f32,
+    lighting: *const f32,
+    flags: u32,
+    grade: *const u8,
+    grade_len: u32,
+    origin_scale: *const f32,
+    sun: *const f32,
+    points: *const f32,
+    point_count: u32,
+) -> i32 {
     PROFILE.set(graph::NO_TIMES);
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
+        if point_count > 32 || (point_count > 0 && points.is_null()) {
+            return Err("Expected up to 32 point lights".into());
+        }
+        let direction = if sun.is_null() {
+            glam::Vec3::new(-0.56, 1., 0.37)
+        } else {
+            glam::Vec3::from_array(unsafe { sun.cast::<[f32; 3]>().read_unaligned() })
+        };
+        let sun = direction.try_normalize().ok_or("Invalid sun direction")?;
+        let mut lamps = [[0.; 8]; 32];
+        let lamps = &mut lamps[..point_count as usize];
+        for (i, p) in lamps.iter_mut().enumerate() {
+            *p = unsafe { points.cast::<[f32; 8]>().add(i).read_unaligned() };
+            if !p.iter().all(|v| v.is_finite()) || p[3] <= 0. || p[4..].iter().any(|v| *v < 0.) {
+                return Err(format!("Invalid point light {i}"));
+            }
+        }
         let origin_scale = if origin_scale.is_null() {
             [0., 0., 0., 1.]
         } else {
@@ -244,7 +306,12 @@ pub unsafe extern "C" fn forge_render_world(
             height,
             bytes,
             matrix,
-            (lighting, origin_scale),
+            gpu::Lights {
+                lighting,
+                origin_scale,
+                sun,
+                lamps,
+            },
             [bgra, ids.cast(), depth.cast()],
         )?;
         INFO.set(message(&gpu.info));

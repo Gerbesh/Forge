@@ -9,8 +9,14 @@ const COLOR: TextureFormat = TextureFormat::Rgba16Float;
 const ID: TextureFormat = TextureFormat::R32Uint;
 const NORMAL: TextureFormat = TextureFormat::Rgba8Unorm;
 const OUTPUT: TextureFormat = TextureFormat::Bgra8UnormSrgb;
-// Three matrices and four vec4s; matches Scene in both WGSL modules.
-const UNIFORM_FLOATS: usize = 3 * 16 + 5 * 4;
+// Three matrices, five vec4s and up to 32 pairs of light vectors.
+const UNIFORM_FLOATS: usize = 3 * 16 + 5 * 4 + 32 * 8;
+pub struct Lights<'a> {
+    pub lighting: [f32; 8],
+    pub origin_scale: [f32; 4],
+    pub sun: Vec3,
+    pub lamps: &'a [[f32; 8]],
+}
 const ATTRS: [VertexAttribute; 4] = vertex_attr_array![
     0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Uint32];
 
@@ -535,7 +541,12 @@ impl Gpu {
         h: u32,
         triangles: &[u8],
         vp: Mat4,
-        (lighting, origin_scale): ([f32; 8], [f32; 4]),
+        Lights {
+            lighting,
+            origin_scale,
+            sun,
+            lamps,
+        }: Lights<'_>,
         outputs: [*mut u8; 3],
     ) -> Result<Profile, String> {
         let len = triangles.len() as u64;
@@ -553,19 +564,31 @@ impl Gpu {
         if !eye.is_finite() || !inv.is_finite() {
             return Err("Invalid camera matrix".into());
         }
-        let sun = Vec3::new(-0.56, 1., 0.37).normalize();
+        let up = if sun.y.abs() > 0.999 {
+            Vec3::Z
+        } else {
+            Vec3::Y
+        };
         let light = Mat4::orthographic_rh(-14., 14., -14., 14., 0.1, 50.)
-            * Mat4::look_at_rh(sun * 25., Vec3::ZERO, Vec3::Y);
+            * Mat4::look_at_rh(sun * 25., Vec3::ZERO, up);
         let mut data = [0f32; UNIFORM_FLOATS];
         data[..16].copy_from_slice(&vp.to_cols_array());
         data[16..32].copy_from_slice(&light.to_cols_array());
         data[32..48].copy_from_slice(&inv.to_cols_array());
         data[48..51].copy_from_slice(&sun.to_array());
+        data[51] = lamps.len() as f32;
         data[52..55].copy_from_slice(&eye.to_array());
         data[55] = (self.flags & 255) as f32;
         let graph = FrameGraph::compile(self.flags);
         data[56..64].copy_from_slice(&lighting);
-        data[64..].copy_from_slice(&origin_scale);
+        data[64..68].copy_from_slice(&origin_scale);
+        for (dst, src) in data[68..].as_chunks_mut::<8>().0.iter_mut().zip(lamps) {
+            dst.copy_from_slice(src);
+            for i in 0..3 {
+                dst[i] = (src[i] - origin_scale[i]) * origin_scale[3];
+            }
+            dst[3] = src[3] * origin_scale[3];
+        }
         self.queue
             .write_buffer(&self.uniform, 0, bytemuck::cast_slice(&data));
         if len > 0 {

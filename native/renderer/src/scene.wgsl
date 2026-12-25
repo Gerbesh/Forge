@@ -7,6 +7,7 @@ struct Scene {
     sun_rgb_intensity: vec4f,
     ambient_rgb_exposure: vec4f,
     origin_scale: vec4f,
+    lamps: array<vec4f, 64>,
 };
 @group(0) @binding(0) var<uniform> scene: Scene;
 @group(0) @binding(1) var shadow_map: texture_depth_2d;
@@ -89,7 +90,19 @@ struct Targets {
     // Multipliers affect radiance only. A light switched off keeps its direction.
     let direct = scene.sun_rgb_intensity.rgb * scene.sun_rgb_intensity.w;
     let ambient = scene.ambient_rgb_exposure.rgb;
-    let diffuse = sky * ambient + vec3f(0.82,0.745,0.61) * ndl * vis * direct;
+    var diffuse = sky * ambient + vec3f(0.82,0.745,0.61) * ndl * vis * direct;
+    for (var i = 0u; i < u32(scene.sun.w); i++) {
+        let light = scene.lamps[2u*i];
+        let delta = light.xyz - p.world;
+        let d2 = dot(delta, delta);
+        let r2 = light.w * light.w;
+        if (d2 < r2) {
+            let radiance = scene.lamps[2u*i + 1u];
+            let cosine = max(0., dot(n,delta) * inverseSqrt(max(1.e-10,d2)));
+            let fade = 1. - d2/r2;
+            diffuse += radiance.rgb * (cosine * radiance.w * fade * fade);
+        }
+    }
     if (scene.eye.w == 4.) {
         out.color = vec4f(diffuse * scene.ambient_rgb_exposure.w, 1.);
         return out;

@@ -59,6 +59,19 @@ try
         renderer.Draw(w,h,camera,actor);
         if (renderer.IdAt((int)projected.X,(int)projected.Y) != 77)
             throw new Exception("Stale auxiliary surface after alternating sizes");
+        var originalSun = renderer.SunDirection;
+        renderer.SunDirection = Vector3.UnitY;
+        renderer.Draw(w,h,camera,actor);
+        var before = renderer.Pixels[pixel+2];
+        renderer.Lights = [new(point + Vector3.UnitY, 2, Vector3.UnitX, 2)];
+        renderer.Draw(w,h,camera,actor);
+        if (renderer.Pixels[pixel+2] <= before || renderer.IdAt((int)projected.X,(int)projected.Y) != 77)
+            throw new Exception("World-space light failed");
+        renderer.Lights = [new(point, 0, Vector3.One, 1)];
+        try { renderer.Draw(w,h,camera); throw new Exception("Accepted a zero radius"); }
+        catch (InvalidOperationException) { }
+        renderer.Lights = [];
+        renderer.SunDirection = originalSun;
         try { renderer.Grade = new string('é',4097); throw new Exception("Accepted oversized grade"); }
         catch (ArgumentOutOfRangeException) { }
         Console.WriteLine($"{w}x{h} projection, picking and resize passed on {FrameRenderer.Device}");

@@ -3,13 +3,18 @@ using System.Runtime.InteropServices;
 
 namespace Forge;
 
+/// <summary>World-space position and radius, linear RGB and nonnegative brightness.</summary>
+[StructLayout(LayoutKind.Sequential)]
+public readonly record struct PointLight(Vector3 Position, float Range, Vector3 Color, float Energy);
+
 /// <summary>Offscreen wgpu surface for a native C# host. Calls and readbacks belong on one thread.
 /// Returned pixel buffers are valid until Draw is called again. Pixel coordinates start at the top left.</summary>
 public sealed class FrameRenderer
 {
-    [DllImport("forge_renderer")] static extern unsafe int forge_render_world(uint w, uint h,
+    [DllImport("forge_renderer")] static extern unsafe int forge_render_lights(uint w, uint h,
         Vertex* v, uint count, float* camera, byte* pixels, uint* ids, float* depth,
-        float* light, uint flags, byte* grade, uint gradeLength, float* originScale);
+        float* light, uint flags, byte* grade, uint gradeLength, float* originScale,
+        float* sun, PointLight* lamps, uint lampCount);
     [DllImport("forge_renderer")] static extern IntPtr forge_renderer_info();
     [DllImport("forge_renderer")] static extern IntPtr forge_renderer_error();
     [DllImport("forge_renderer")] static extern double forge_gpu_ms();
@@ -39,6 +44,9 @@ public sealed class FrameRenderer
     public ReadOnlySpan<float> Depth => readable ? depth : [];
     public float[] Lighting { get; } = [1,1,1,1,1,1,1,1];
     public bool Bloom { get; set; }
+    /// <summary>Direction from the surface towards the sun.</summary>
+    public Vector3 SunDirection { get; set; } = new(-.56f, 1, .37f);
+    public PointLight[] Lights { get; set; } = [];
     string gradeSource = "";
     byte[] gradeBytes = [];
     /// <summary>Optional WGSL body for grade(rgb: vec3f, uv: vec2f) -> vec3f.
@@ -153,15 +161,18 @@ public sealed class FrameRenderer
     {
         int n = width * height;
         Vector4 normalization = new(origin, scale);
+        var sun = SunDirection;
+        var points = Lights;
+        if (points.Length > 32) throw new ArgumentOutOfRangeException(nameof(Lights));
         readable = false;
         if (bgra.Length != n * 4) bgra = new byte[n * 4];
         if (picking && ids.Length != n) { ids = new uint[n]; depth = new float[n]; }
         fixed (Vertex* v = buffer) fixed (byte* px = bgra) fixed (uint* map = ids)
         fixed (float* z = depth) fixed (float* light = Lighting)
-        fixed (byte* grade = gradeBytes)
-            if (forge_render_world((uint)width, (uint)height, v, (uint)count, (float*)&vp, px,
+        fixed (byte* grade = gradeBytes) fixed (PointLight* lamps = points)
+            if (forge_render_lights((uint)width, (uint)height, v, (uint)count, (float*)&vp, px,
                     picking ? map : null, picking ? z : null, light, Bloom ? 512u : 0u, grade,
-                    (uint)gradeBytes.Length, (float*)&normalization) != 0)
+                    (uint)gradeBytes.Length, (float*)&normalization, (float*)&sun, lamps, (uint)points.Length) != 0)
                 throw new InvalidOperationException(Marshal.PtrToStringUTF8(forge_renderer_error()));
         readable = picking;
     }
