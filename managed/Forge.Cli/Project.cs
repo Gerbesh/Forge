@@ -58,7 +58,19 @@ internal sealed class Project : IDisposable
         Copy(source, temp);
         var manifest = Path.Combine(temp, "game.toml");
         File.WriteAllText(manifest, File.ReadAllText(manifest).Replace($"id = \"{template}\"", $"id = \"{name}\""));
-        Directory.Move(temp, path); return new { project = path, id = name };
+        // A Windows reader may still hold the staged directory without delete sharing.
+        // Retry only the atomic rename. Never copy into a destination created by a competing process.
+        for (int attempt=0;;attempt++)
+        {
+            try { Directory.Move(temp,path); break; }
+            catch (Exception e) when (OperatingSystem.IsWindows() && attempt<8
+                && e is IOException or UnauthorizedAccessException && (e.HResult & 0xffff) is 5 or 32 or 33
+                && Directory.Exists(temp) && !Directory.Exists(path) && !File.Exists(path))
+            {
+                Thread.Sleep(Math.Min(20 << attempt,320));
+            }
+        }
+        return new { project = path, id = name };
     }
     public Project(string root, Preferences? options = null)
     {
