@@ -13,18 +13,24 @@ on:
       - 'samples/**'
       - 'tools/build.py'
       - 'tools/build_runner.py'
+      - 'tools/triage.py'
       - 'tests/runner_test.py'
+      - 'tests/SupportLoad/**'
+      - 'tests/support_load.py'
       - 'tests/support_case.py'
       - 'tests/cases/**'
 permissions:
   contents: read
+concurrency:
+  group: runner-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   runner:
     strategy:
       fail-fast: false
       matrix:
-        host: [ubuntu-24.04, macos-15, windows-2022]
+        host: [ubuntu-24.04, macos-latest, windows-2022]
     runs-on: ${{ matrix.host }}
     timeout-minutes: 30
     steps:
@@ -50,9 +56,13 @@ jobs:
         run: python -B tests/runner_test.py --report out/runner-check.json ${{ runner.os == 'Linux' && '--render' || '' }}
       - name: Replay the synthetic Windows upgrade and locate a dropped command
         run: python -B tests/support_case.py
+      - name: Replay 4096 independent input journals
+        run: python -B tests/support_load.py --report out/inbox-check.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: runner-${{ matrix.host }}
-          path: out/runner-check.json
+          path: |
+            out/runner-check.json
+            out/inbox-check.json
           if-no-files-found: error
           retention-days: 14

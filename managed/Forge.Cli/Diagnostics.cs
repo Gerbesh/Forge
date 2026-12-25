@@ -47,6 +47,13 @@ internal static partial class Diagnostics
         using var stream = File.OpenRead(file);
         if (stream.Length > 8 * 1024 * 1024) throw new InvalidDataException("Diagnostic packet exceeds 8 MiB");
         var packet = JsonSerializer.Deserialize<Packet>(stream, Strict) ?? throw new InvalidDataException("Empty packet");
+        var hash=Reproduce(project,packet);
+        if (hash != packet.Hash) throw new InvalidDataException($"Playback mismatch at recorded tick {packet.Tick}");
+        return new { matches = true, hash, tick = packet.Tick, inputs = packet.Inputs!.Length, sent = false };
+    }
+
+    static string Reproduce(Project project, Packet packet)
+    {
         if (packet.Schema != 1 || project.Id != packet.Project || project.Contract != packet.Contract || packet.Hz != project.Hz)
             throw new InvalidDataException("Expected matching project, runtime and content revision");
         if (packet.Inputs == null) throw new InvalidDataException("Input journal was not included");
@@ -61,9 +68,7 @@ internal static partial class Diagnostics
             test.Submit(new Input(cmd.Action, cmd.X, cmd.Z), at: cmd.At);
         }
         test.Advance(packet.Tick - test.Game.Tick);
-        var hash = test.Game.Hash();
-        if (hash != packet.Hash) throw new InvalidDataException($"Playback mismatch at recorded tick {packet.Tick}");
-        return new { matches = true, hash, tick = test.Game.Tick, inputs = packet.Inputs.Length, sent = false };
+        return test.Game.Hash();
     }
 }
 #endif

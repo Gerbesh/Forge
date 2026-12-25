@@ -47,6 +47,7 @@ internal static class Runner
         }
         using var project = Open(a);
         if (a.Op=="support" && a[1]=="verify") return Diagnostics.Verify(project,a[2]);
+        if (a.Op=="support" && a[1]=="batch") return Diagnostics.Batch(project,Console.OpenStandardInput());
         if (a.Op=="validate") return ProjectGraph.Validate(project.Root);
         return WithSession(project,a,(session,host) => a.Op=="scenario"
             ? Scenario(project, session, host, a)

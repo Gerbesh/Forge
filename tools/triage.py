@@ -9,6 +9,7 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
+import tomllib
 
 ROOT=Path(__file__).resolve().parents[1]
 GAMES={'depot':{'dispatch','clear','block','move'},'cleanup':{'call','cafe','exit'},'line':{'depart','board','pass'},
@@ -68,6 +69,53 @@ class Inbox:
         rows=self.db.execute('SELECT result,count(*),sum(copies),sum(length(packet)) FROM reports GROUP BY result')
         return {key:dict(unique=n,reports=count,storedBytes=size) for key,n,count,size in rows}
 
+    def replay_runner(self,project):
+        project=project.resolve(strict=True)
+        game=tomllib.loads((project/'game.toml').read_text('utf-8-sig'))['game']['id']
+        check(game in GAMES,'select a trusted sample project')
+        exe=ROOT/'out/runner/Forge.Runner.dll'
+        check(exe.is_file(),'build Forge.Runner first')
+        buffers={'astar':[],'bfs':[]}
+        sizes=dict.fromkeys(buffers,2)
+        batches=0
+
+        def flush(mode):
+            nonlocal batches
+            items=buffers[mode]
+            if not items:
+                return
+            cmd=['dotnet',exe,'support','batch','--project',project,'--navigation',mode]
+            payload=b'['+b','.join(raw for key,raw in items)+b']'
+            try:
+                child=subprocess.run(cmd,cwd=ROOT,capture_output=True,input=payload,timeout=90,check=True)
+                response=json.loads(child.stdout)
+                outcomes=response['results']
+                check(response['sent'] is False and len(outcomes)==len(items) and
+                      all(s in ('reproduced','different_world','different_build','rejected') for s in outcomes),
+                      'unexpected batch reply')
+            except (subprocess.TimeoutExpired,subprocess.CalledProcessError,json.JSONDecodeError):
+                outcomes=['unavailable']*len(items)
+            self.db.executemany('UPDATE reports SET result=? WHERE fingerprint=?',
+                                [(s,row[0]) for s,row in zip(outcomes,items,strict=True)])
+            items.clear()
+            sizes[mode]=2
+            batches+=1
+
+        for key,raw in self.db.execute('SELECT fingerprint,packet FROM reports ORDER BY fingerprint'):
+            check(validate(raw)==raw and hashlib.sha256(raw).hexdigest()==key,'damaged packet')
+            data=json.loads(raw)
+            if data['project']!=game:
+                continue
+            mode=data['navigation']
+            if len(buffers[mode])>=256 or sizes[mode]+len(raw)+1>LIMIT:
+                flush(mode)
+            check(len(raw)+2<=LIMIT,'single report exceeds batch capacity')
+            buffers[mode].append((key,raw))
+            sizes[mode]+=len(raw)+1
+        for mode in buffers:
+            flush(mode)
+        return batches
+
     def replay(self,bundle):
         # The executable and target projects come only from the operator-selected local build.
         # A report supplies no file names, commands, module paths or executable code.
@@ -118,7 +166,9 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('database',type=Path)
     parser.add_argument('files',type=Path,nargs='*')
-    parser.add_argument('--replay',type=Path)
+    replay=parser.add_mutually_exclusive_group()
+    replay.add_argument('--replay',type=Path)
+    replay.add_argument('--runner-project',type=Path,help='Batch replay for one trusted local Runner project')
     args=parser.parse_args()
     args.database.parent.mkdir(exist_ok=True,parents=True)
     with closing(sqlite3.connect(args.database)) as db,db:
@@ -132,6 +182,8 @@ def main():
                 errors.append(i+1)
         if args.replay:
             inbox.replay(args.replay)
+        if args.runner_project:
+            inbox.replay_runner(args.runner_project)
         print(json.dumps(dict(queue=inbox.summary(),rejectedIndexes=errors),indent=2))
     if errors:
         raise SystemExit(2)
