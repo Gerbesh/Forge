@@ -1,0 +1,13 @@
+<Project>
+  <!-- Host SDK and native library must target the same machine. No cross-compilation here. -->
+  <PropertyGroup>
+    <ForgeCoreName Condition="$([MSBuild]::IsOSPlatform('Windows'))">forge_core.dll</ForgeCoreName>
+    <ForgeCoreName Condition="$([MSBuild]::IsOSPlatform('Linux'))">libforge_core.so</ForgeCoreName>
+    <ForgeCoreName Condition="$([MSBuild]::IsOSPlatform('OSX'))">libforge_core.dylib</ForgeCoreName>
+    <ForgeCoreRoot>$(MSBuildThisFileDirectory)</ForgeCoreRoot>
+    <ForgeCore Condition="'$(ForgeCore)'==''">$(ForgeCoreRoot)target/release/$(ForgeCoreName)</ForgeCore>
+  </PropertyGroup>
+  <Target Name="CheckForgeHost" BeforeTargets="PrepareForBuild">
+    <Error Condition="'$(ForgeCoreName)'==''" Text="Unsupported Forge host. Build on Windows, Linux or macOS." />
+  </Target>
+</Project>

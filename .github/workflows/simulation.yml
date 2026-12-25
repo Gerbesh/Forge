@@ -1,0 +1,47 @@
+name: Forge simulation
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/simulation.yml'
+      - 'global.json'
+      - 'native/core/**'
+      - 'managed/Forge.SDK/**'
+      - 'managed/Forge.Server/**'
+      - 'samples/depot/**'
+      - 'samples/line/**'
+      - 'tests/check_platform.py'
+      - 'tests/server_test.py'
+      - 'tests/Replay/**'
+      - 'tests/Pose/**'
+      - 'tests/Streaming/**'
+permissions:
+  contents: read
+
+jobs:
+  simulation:
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [ubuntu-24.04, macos-15, windows-2022]
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Replay, streaming, poses and server recovery
+        run: python -B tests/check_platform.py --report out/platform.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: simulation-${{ matrix.host }}
+          path: out/platform.json
+          if-no-files-found: error
+          retention-days: 14
