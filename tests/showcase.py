@@ -112,11 +112,20 @@ def main():
             assert 'do_not_export_sentinel' not in data.read_text('utf-8')
             parsed=json.loads(data.read_bytes())
             assert do('support','replay',data)['matches']
+            # A separate build of the same game at another absolute path must
+            # accept the recording without access to the first module cache.
+            second = Path(temp)/'other checkout'/sample
+            invoke('create',second,'--sample',sample,'--3d')
+            def binary(folder):
+                return next((folder/'.forge/modules').glob('*/Game.dll')).read_bytes()
+            remote=invoke('support','replay',data,project=second)
+            assert remote['matches'] and remote['hash']==parsed['hash']
+            assert binary(project)==binary(second) and bytes(str(project),'utf-8') not in binary(project)
             # Deliberately corrupt the expected state in a local test fixture.
             parsed['hash']='bad'
             data.write_text(json.dumps(parsed),encoding='utf-8')
             assert 'mismatch' in do('support','replay',data,ok=False)['error']
-            result['diagnostics']=dict(recreated=True,containedRequestIds=False,bytes=report['bytes'])
+            result['diagnostics']=dict(recreated=True,separateBuild=True,containedRequestIds=False,bytes=report['bytes'])
             print(sample, len(result['captures']),result['diagnostics'],result.get('scores'),flush=True)
     (REVIEW/'showcase.json').write_text(json.dumps(record,ensure_ascii=False,indent=2),encoding='utf-8')
 
