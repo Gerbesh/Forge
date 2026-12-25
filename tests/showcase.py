@@ -2,6 +2,8 @@
 import argparse
 import hashlib
 import json
+import os
+from unittest.mock import patch
 from pathlib import Path
 import shutil
 import subprocess
@@ -118,14 +120,17 @@ def main():
             invoke('create',second,'--sample',sample,'--3d')
             def binary(folder):
                 return next((folder/'.forge/modules').glob('*/Game.dll')).read_bytes()
-            remote=invoke('support','replay',data,project=second)
+            with patch.dict(os.environ, {'SourceRevisionId':'d' * 40}):
+                remote=invoke('support','replay',data,project=second)
             assert remote['matches'] and remote['hash']==parsed['hash']
             assert binary(project)==binary(second) and bytes(str(project),'utf-8') not in binary(project)
+            assert b'd'*40 not in binary(second)
+            assert invoke('support','replay',data,'--session','check'+data.stem,project=ROOT/'samples'/sample)['matches']
             # Deliberately corrupt the expected state in a local test fixture.
             parsed['hash']='bad'
             data.write_text(json.dumps(parsed),encoding='utf-8')
             assert 'mismatch' in do('support','replay',data,ok=False)['error']
-            result['diagnostics']=dict(recreated=True,separateBuild=True,containedRequestIds=False,bytes=report['bytes'])
+            result['diagnostics']=dict(recreated=True,separateBuild=True,sourceMatches=True,containedRequestIds=False,bytes=report['bytes'])
             print(sample, len(result['captures']),result['diagnostics'],result.get('scores'),flush=True)
     (REVIEW/'showcase.json').write_text(json.dumps(record,ensure_ascii=False,indent=2),encoding='utf-8')
 
