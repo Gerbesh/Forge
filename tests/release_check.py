@@ -2,13 +2,17 @@
 import hashlib
 import json
 from pathlib import Path
+import statistics
 import struct
+import sys
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'out'
 REVIEW = OUT / 'review-0.4.0'
 VERSION = '0.4.0'
+sys.path.insert(0, str(ROOT/'tools'))
+import asset_review
 
 
 def read(path):
@@ -20,6 +24,31 @@ def digest(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
+def measure(data, contract, binaries, baseline):
+    assert data['binaries']==binaries, 'Outdated benchmark binary'
+    groups={(w,m):[] for w in (1920,2560) for m in ('color','record','inspect')}
+    for row in data['runs']:
+        assert row['contract']==contract and row['steps']==330 and row['loops']>0
+        assert row['scenario']==data['scenario'] and row['project']==data['project']
+        assert row['height']==row['width']*9//16 and row['mode']=='render'
+        assert row['record']==(row['setting']!='color') and row['inspect']==(row['setting']=='inspect')
+        assert all(row[k]==baseline[k] for k in ('device','cycleHash','finalHash'))
+        groups[row['width'],row['setting']].append(row)
+    stats=[]
+    for (width,setting), rows in groups.items():
+        assert sorted(row['repeat'] for row in rows)==[1,2,3]
+        fps=[row['fps'] for row in rows]
+        gpu=[row['gpuMs']['median'] for row in rows if row['gpuMs'] is not None]
+        stats.append(dict(width=width,setting=setting,fps=round(statistics.median(fps),2),
+                          frameMs=round(statistics.median(r['wallMs']['median'] for r in rows),3),
+                          p95FrameMs=round(statistics.median(r['wallMs']['p95'] for r in rows),3),
+                          gpuMs=round(statistics.median(gpu),3) if gpu else None))
+    assert stats==data['stats'], 'Summary differs from raw timings'
+    for item, rows in zip(stats,groups.values()):
+        item.update(minFps=round(min(r['fps'] for r in rows),2),maxFps=round(max(r['fps'] for r in rows),2))
+    return stats
+
+
 def main():
     if not __debug__:
         raise RuntimeError('Assertions required')
@@ -28,8 +57,8 @@ def main():
     sha = digest(archive)
     portable = read(REVIEW/'portable.json')
     assert sha == portable['sha256'] == archive.with_suffix('.zip.sha256').read_text('ascii').split()[0]
-    assert portable['reports']==6 and not portable['sdkOnPath']
-    needed = {(mode, w, w*9//16) for mode in ('Studio','StudioCleanup','Depot','Cleanup','StudioOrbit','Orbit') for w in (1920,2560)}
+    assert portable['reports']==8 and not portable['sdkOnPath']
+    needed = {(mode, w, w*9//16) for mode in ('Studio','StudioCleanup','Depot','Cleanup','StudioOrbit','Orbit','StudioLine','Line') for w in (1920,2560)}
     for run in portable['runs']:
         assert run['ok'] and run['isolated'] and not run['exitCode']
         assert run['liveVerified'] == run['mode'].startswith('Studio')
@@ -43,6 +72,7 @@ def main():
     assert hashes['depot_a']==hashes['depot_b']==revision['A']['hash']
     assert hashes['hall']==revision['cleanup']['A']['hash']
     assert hashes['pins']==revision['orbit']['A']['hash']
+    assert hashes['tram']==revision['line']['A']['hash']
     summary = dict(version=VERSION, sha256=sha, archiveBytes=archive.stat().st_size,
                    sourceTest=source['revision'], windows=len(portable['runs']), games={}, performance={})
     with zipfile.ZipFile(archive) as z:
@@ -54,7 +84,12 @@ def main():
 
         binaries={key:packed('Studio/'+key) for key in
                   ['forge.dll','Forge.SDK.dll','forge_core.dll','forge_renderer.dll','forge_modules.dll']}
-        for name, folder, module in [('depot','Depot','Studio'),('cleanup','Cleanup','Studio/cleanup'),('orbit','Orbit','Studio/orbit')]:
+        packed('Depot/assets/rack/manifest.json')
+        packed('Depot/assets/rack/geometry.bin')
+        audit = asset_review.report(asset_review.evidence(ROOT/'samples/depot', build/'Depot', REVIEW))
+        assert audit == read(REVIEW/'rack-review.json')
+        summary['rackFingerprint'] = audit['fingerprint']
+        for name, folder, module in [('depot','Depot','Studio'),('cleanup','Cleanup','Studio/cleanup'),('orbit','Orbit','Studio/orbit'),('line','Line','Studio/line')]:
             data = films[name]
             game = packed(folder+'/Game.dll')
             assert game==packed(module+'/Game.dll')
@@ -79,16 +114,42 @@ def main():
             video=REVIEW/data['clip']['file']
             summary['games'][name]=dict(contract=contract,module=game,captures=len(data['captures']),
                                         clip=video.name,clipSha256=digest(video))
-            for scenario in (['delivery'] if name=='depot' else ['orbit'] if name=='orbit' else ['exit','cafe']):
+            for scenario in (['delivery'] if name=='depot' else ['orbit'] if name=='orbit' else ['ferry'] if name=='line' else ['exit','cafe']):
                 result = read(REVIEW/f'benchmark-{scenario}.json')
                 assert result['project']==name and result['scenario']==scenario
-                assert result['binaries']==binaries, 'Outdated benchmark binary'
-                combinations={(w,mode,i) for w in (1920,2560) for mode in ['color','record','inspect'] for i in [1,2,3]}
-                for row in result['runs']:
-                    assert row['contract']==contract and row['steps']==330 and row['loops']>0
-                    combinations.remove((row['width'],row['setting'],row['repeat']))
-                assert not combinations
-                summary['performance'][scenario]=result['stats']
+                baseline=result['runs'][0]
+                summary['performance'][scenario]=measure(result,contract,binaries,baseline)
+                if scenario=='orbit':
+                    repeat=read(REVIEW/'repeat-orbit.json')
+                    assert repeat['project']==name and repeat['scenario']==scenario
+                    summary['orbitRepeat']=measure(repeat,contract,binaries,baseline)
+    stream=read(REVIEW/'Streaming.txt')
+    assert stream['sectors']==64 and stream['highWater']==7 and stream['coldSeek']
+    assert stream['fetch'] and stream['evict'] and stream['peakPeople']>0
+    tram=films['line']
+    assert tram['scores']==[26,19] and tram['traveler']['kind']=='traveler'
+    assert tram['traveler']['tick']==60 and tram['traveler']['deck']==2
+    a,b=tram['captures'][:2]
+    assert a['maps']==b['maps'] and a['worldHash']==b['worldHash'] and a['sha256']!=b['sha256']
+    for key in ('bloomExtract','bloomHorizontal','bloomVertical'):
+        assert tram['effects']['off'][key]==-1 and tram['effects']['on'][key]>=0
+    migration=read(REVIEW/'migration_test.txt')
+    assert migration['sourceEngine']=='0.3.0' and migration['targetEngine']==VERSION
+    assert not migration['fixtureOnly'] and migration['delayedDelivery']==116
+    assert all(migration[k] for k in ('ok','crashRecovery','rollback','incompatibleRejected','divergenceRejected'))
+    divergence=read(REVIEW/'divergence.json')
+    assert divergence['same']['checked']==97 and divergence['same']['differentTicks']==0
+    assert divergence['line']['firstDifference']['tick']==100 and divergence['partial']['firstDifference']['tick']==23
+    impact=read(REVIEW/'impact.json')
+    mcp=read(REVIEW/'impact-mcp.json')
+    assert set(impact)==set(summary['games']) and mcp['source']==impact['line']['version']
+    assert mcp['staleRejected'] and mcp['refresh'] and mcp['noGameExecution']
+    mixed=read(REVIEW/'mixed.json')
+    assert mixed['status']=='ok' and mixed['binaries']==binaries
+    assert sorted(b['mode'] for b in mixed['batches'])==['mixed','mixed','solo','solo']
+    assert all(b['status']=='ok' and len(b['tasks'])==(4 if b['mode']=='mixed' else 2) for b in mixed['batches'])
+    summary.update(streaming=stream, migration=migration, impact=mcp, mixed=mixed['comparison'],
+                   divergence={k:v['firstDifference']['tick'] for k,v in divergence.items() if v['firstDifference']})
     updates=read(REVIEW/'channel.json')
     assert updates['apply']['verified'] and updates['rollback']['verified']
     assert updates['apply']['version']==VERSION and updates['rollback']['version']=='0.3.0'
@@ -97,7 +158,7 @@ def main():
     editions=read(REVIEW/'editions.json')
     assert editions['version']==VERSION and editions['rollbackVerified']
     assert editions['sequence']==['Demo','Full','Full+aurora','Full','Demo']
-    assert len(editions['smoke'])==6 and editions['sessionReplay']==revision['A']['hash']
+    assert len(editions['smoke'])==7 and editions['sessionReplay']==revision['A']['hash']
     exports=OUT/('Editions-'+VERSION)
     lines=(exports/'SHA256SUMS.txt').read_text('ascii').splitlines()
     sums={line.split()[1]:line.split()[0] for line in lines}
@@ -109,6 +170,8 @@ def main():
             data=z.read(kind+'/manifest.json')
             assert hashlib.sha256(data).hexdigest()==editions['manifests'][kind], filename
             manifest=json.loads(data)
+            if kind=='Full':
+                assert {n.lower() for n in manifest['players']}==set(summary['games'])
             for name,player in manifest['players'].items():
                 if kind=='aurora':
                     assert manifest['dlcVersion']==read(ROOT/'samples/editions/aurora.json')['version']
@@ -121,8 +184,8 @@ def main():
                         assert hashlib.file_digest(stream,'sha256').hexdigest()==entry['sha256'], (filename,path)
     support=read(REVIEW/'triage.json')
     passed=support['outcomes']['reproduced']
-    assert support['synthetic'] and passed['unique']==support['distinct']==6
-    assert passed['reports']==support['received']==6000 and support['rejected']==5
+    assert support['synthetic'] and passed['unique']==support['distinct']==8
+    assert passed['reports']==support['received']==8000 and support['rejected']==5
     assert all(support['outcomes'][key]['reports']==1 for key in ('different_world','different_build'))
     mods=read(REVIEW/'modules.json')
     # These trials allow 400 ticks per shot. Packaged replays use 80 per shot.

@@ -21,9 +21,9 @@ def main():
     parser.add_argument('--frames',type=int,default=300)
     parser.add_argument('--repeats',type=int,default=3)
     parser.add_argument('--output',type=Path)
-    parser.add_argument('--scenario',choices=['delivery','exit','cafe','orbit'],default='delivery')
+    parser.add_argument('--scenario',choices=['delivery','exit','cafe','orbit','ferry'],default='delivery')
     args=parser.parse_args()
-    sample = {'delivery':'depot','orbit':'orbit'}.get(args.scenario,'cleanup')
+    sample = {'delivery':'depot','orbit':'orbit','ferry':'line'}.get(args.scenario,'cleanup')
     project = root/'samples'/sample
     ticks = json.loads((project/'scenarios'/(args.scenario+'.json')).read_text('utf-8'))['ticks']
     if args.frames<=ticks or args.repeats<1:
