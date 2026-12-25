@@ -6,7 +6,7 @@ namespace Forge.Server;
 
 // The authority thread owns both credentials and simulation state. A successful resume
 // replaces the old connection immediately, even if its TCP socket is still open.
-internal sealed class Authority(bool manual) : IDisposable
+internal sealed class Authority
 {
     private sealed class Seat
     {
@@ -29,21 +29,58 @@ internal sealed class Authority(bool manual) : IDisposable
         }
     }
 
+    private sealed record Receipt(string Id, Input Input, long Issued, long At, long Revision);
     private readonly Seat _player = new(), _control = new();
-    private readonly Session _game = new(() => new Warehouse(), "depot-server-v1", "depot",
-        World.TicksPerSecond, Protocol.Seed);
-    private readonly Dictionary<string, (Input Input, long Revision)> _accepted = new(StringComparer.Ordinal);
+    private readonly Session _game;
+    private readonly bool _manual, _durable;
+    private readonly Dictionary<string, Receipt> _accepted = new(StringComparer.Ordinal);
+    private readonly List<Receipt> _history = new();
+
+    public Authority(bool manual, ServerState state)
+    {
+        _manual = manual;
+        _durable = state.Durable;
+        _game = state.Game;
+        // The core journal is the source of truth for both pending and completed requests.
+        // Its cursor is one-based when computing the original acceptance revision.
+        foreach (var row in _game.Dump().GetProperty("tracks").GetProperty("A").GetProperty("log").EnumerateArray())
+        {
+            string id = row.GetProperty("key").GetString()!;
+            var input = row.GetProperty("input").Deserialize<Input>(Wire.Json);
+            if (!ValidId(id) || input is null || input.Data != null || input.Action switch
+                {
+                    "move" => input.X is < -8 or > 8 || input.Z is < -4 or > 4,
+                    "clear" or "block" or "dispatch" => input.X != 0 || input.Z != 0,
+                    _ => true
+                }) throw new StateError("invalid_state");
+            Remember(id, input, row.GetProperty("issued").GetInt64(), row.GetProperty("at").GetInt64());
+        }
+    }
+
+    private static bool ValidId(string id) => id.Length is >= 1 and <= 64
+        && id.All(ch => char.IsAsciiLetterOrDigit(ch) || ch is '_' or '-');
+
+    private void Remember(string id, Input input, long issued, long at)
+    {
+        var entry = new Receipt(id, input, issued, at, issued + _history.Count + 1);
+        _accepted.Add(id, entry);
+        _history.Add(entry);
+    }
+
     public bool Stopping { get; private set; }
     public object Bootstrap(int port) => new
     {
         protocol = 1, address = "127.0.0.1", port, playerKey = _player.Ticket, controlKey = _control.Ticket,
-        manual, hz = _game.Hz, seed = Protocol.Seed, maxBytes = Protocol.Limit
+        manual = _manual, durable = _durable, contract = _game.Contract,
+        hz = _game.Hz, seed = Protocol.Seed, maxBytes = Protocol.Limit
     };
 
     public void Elapse(long steps)
     {
-        if (!manual && !Stopping && _game.Game.Active && steps > 0) _game.Advance(steps);
+        if (!_manual && !Stopping && steps > 0 && (_game.Game.Active || Pending > 0)) _game.Advance(steps);
     }
+
+    private int Pending => _game.Head().GetProperty("pending").GetInt32();
 
     private object State()
     {
@@ -52,6 +89,7 @@ internal sealed class Authority(bool manual) : IDisposable
         return new
         {
             _game.Revision, _game.Game.Tick, hash = _game.Game.Hash(), delivered = _game.Game.Score,
+            pending = Pending, _game.Rejection,
             state = view.GetProperty("state"), carrying = view.GetProperty("carrying"),
             courierX = view.GetProperty("courierX"), courierZ = view.GetProperty("courierZ"),
             boxX = view.GetProperty("boxX"), boxZ = view.GetProperty("boxZ"), blockedBy = view.GetProperty("blockedBy")
@@ -90,7 +128,7 @@ internal sealed class Authority(bool manual) : IDisposable
             switch (op)
             {
                 case "tick":
-                    if (!manual) throw new RequestError("automatic_clock");
+                    if (!_manual) throw new RequestError("automatic_clock");
                     request.Fields("op", "expected", "steps");
                     if (request.Number("expected") != _game.Revision) throw new RequestError("stale_revision");
                     _game.Advance(request.Number("steps", 1, 1200));
@@ -99,6 +137,16 @@ internal sealed class Authority(bool manual) : IDisposable
                     request.Fields("op");
                     var cold = _game.Read(_game.Branch, cold: true);
                     return new { ok = true, hash = cold.Hash(), cold.Tick, matched = cold.Hash() == _game.Game.Hash() };
+                case "history":
+                    request.Fields("op", "cursor");
+                    int cursor = request.TryGetProperty("cursor", out _)
+                        ? (int)request.Number("cursor", 0, _history.Count) : 0;
+                    var entries = _history.Skip(cursor).Take(8).Select(entry => new
+                    {
+                        entry.Id, entry.Input.Action, entry.Input.X, entry.Input.Z, entry.Issued, entry.At,
+                        acceptedRevision = entry.Revision, pending = entry.At > _game.Game.Tick
+                    }).ToArray();
+                    return new { ok = true, entries, next = cursor + entries.Length, total = _history.Count };
                 case "shutdown":
                     request.Fields("op");
                     Stopping = true;
@@ -114,24 +162,25 @@ internal sealed class Authority(bool manual) : IDisposable
 
     private object Command(JsonElement request)
     {
-        request.Fields("op", "action", "x", "z", "id", "expected");
+        request.Fields("op", "action", "x", "z", "id", "expected", "at");
         string id = request.Text("id");
-        if (id.Length is < 1 or > 64 || id.Any(ch => !char.IsAsciiLetterOrDigit(ch) && ch is not ('_' or '-')))
-            throw new RequestError("bad_request");
-        long expected = request.Number("expected");
+        if (!ValidId(id)) throw new RequestError("bad_request");
+        long expected = request.Number("expected", 0, 10_000_000_000L + ServerState.MaxCommands);
+        long? at = request.TryGetProperty("at", out _) ? request.Number("at") : null;
         var input = request.Action();
         if (_accepted.TryGetValue(id, out var previous))
         {
-            if (previous.Input != input) throw new RequestError("id_conflict");
+            if (previous.Input != input || (at ?? previous.Issued) != previous.At) throw new RequestError("id_conflict");
         }
         else
         {
             if (expected != _game.Revision) throw new RequestError("stale_revision");
-            if (_accepted.Count >= 4096) throw new RequestError("session_full");
+            if (_accepted.Count >= ServerState.MaxCommands) throw new RequestError("session_full");
+            if (at < _game.Game.Tick) throw new RequestError("past_tick");
         }
-        var result = _game.Submit(input, id, expected);
+        var result = _game.Submit(input, id, expected, at);
         bool duplicate = result.GetProperty("duplicate").GetBoolean();
-        if (!duplicate) _accepted.Add(id, (input, _game.Revision));
+        if (!duplicate) Remember(id, input, _game.Game.Tick, result.GetProperty("at").GetInt64());
         return new
         {
             ok = true, id, duplicate, at = result.GetProperty("at"),
@@ -139,5 +188,4 @@ internal sealed class Authority(bool manual) : IDisposable
         };
     }
 
-    public void Dispose() => _game.Dispose();
 }

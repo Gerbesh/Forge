@@ -24,30 +24,40 @@ internal static class Program
             }
             int port = 0;
             bool manual = false;
+            string? state = null;
             for (int i = 0; i < args.Length; i++)
             {
                 if (args[i] == "--manual") manual = true;
+                else if (args[i] == "--state" && state is null && i + 1 < args.Length
+                    && !args[i + 1].StartsWith("--", StringComparison.Ordinal)) state = args[++i];
                 else if (args[i] == "--port" && ++i < args.Length
                     && int.TryParse(args[i], out port) && port is >= 0 and <= 65535) continue;
-                else throw new ArgumentException("Expected [--manual] [--port N] or --replay.");
+                else throw new ArgumentException("Expected [--manual] [--port N] [--state PATH] or --replay.");
             }
-            Run(port, manual);
+            Run(port, manual, state);
             return 0;
         }
+        catch (StateError e)
+        {
+            Console.Error.WriteLine(Wire.Text(new { ok = false, error = e.Message }));
+            return 1;
+        }
         catch (Exception e) when (e is ArgumentException or IOException or InvalidOperationException
-            or RequestError or JsonException or SocketException or InvalidDataException)
+            or RequestError or JsonException or SocketException or InvalidDataException or UnauthorizedAccessException)
         {
             Console.Error.WriteLine($"Forge.Server: {e.GetType().Name}. See managed/Forge.Server/README.md.");
             return 1;
         }
     }
 
-    static void Run(int port, bool manual)
+    static void Run(int port, bool manual, string? path)
     {
-        using var authority = new Authority(manual);
+        using var state = new ServerState(path);
+        var authority = new Authority(manual, state);
         using var stop = new CancellationTokenSource();
         using var requests = new BlockingCollection<Request>(MaxClients);
         using var listener = new TcpListener(IPAddress.Loopback, port) { ExclusiveAddressUse = true };
+        state.Commit();
         listener.Start(MaxClients);
         Console.WriteLine(Wire.Text(authority.Bootstrap(((IPEndPoint)listener.LocalEndpoint).Port)));
         var clients = Serve(listener, requests, stop);
@@ -62,8 +72,10 @@ internal static class Program
                 long now = clock.ElapsedMilliseconds * World.TicksPerSecond / 1000;
                 authority.Elapse(now - previous);
                 previous = now;
+                state.Commit();
                 if (request is null) continue;
                 var response = authority.Process(request.Client, request.Data);
+                state.Commit();
                 request.Reply.TrySetResult((response, authority.Stopping));
                 if (authority.Stopping)
                 {
