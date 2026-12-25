@@ -53,6 +53,10 @@ Forge 0.2.0   /   Депо 07   +   Чистый зал   /   Windows x64
     Команда forge.exe run --project my_hall откроет ваш проект.
     Меняйте C# в созданной копии и нажимайте F5 в её окне.
     Экспорт видео из истории требует FFmpeg в PATH.
+    В Replays лежат четыре примера повторов с журналом ввода. Проверка
+    из папки Studio выполняется без изменений в текущей игре.
+    forge.exe support replay ..\Replays\cleanup-A.json --project cleanup --session check
+    forge.exe support replay ..\Replays\depot-B.json --project . --session check
     Компиляция изменённых C#-проектов требует .NET SDK 10.
     Полная сборка движка и упаковка игры выполняются из исходников Forge.
 

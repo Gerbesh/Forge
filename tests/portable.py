@@ -55,6 +55,13 @@ def verify(archive):
             if not result['matchesHead'] or result['world']['satisfaction'] != score or result['world']['cleaned'] != 2:
                 raise RuntimeError(f'Could not replay cleanup {branch}')
             data['cleanup'+branch]=result['hash']
+        for game, folder, prefix in [('depot',sdk,''),('cleanup',sdk/'cleanup','cleanup')]:
+            for branch in ('A','B'):
+                packet=root/'Replays'/f'{game}-{branch}.json'
+                result=run(cli,'support','replay',packet,'--project',folder,'--session','packet')
+                if not result['matches'] or result['hash'] != data[prefix+branch] or result['sent']:
+                    raise RuntimeError(f'Portable report failed for {game}-{branch}')
+        data['reports']=4
         for w,h in ((1920,1080),(2560,1440)):
             for mode in ('Studio','Depot','StudioCleanup','Cleanup'):
                 command=[sys.executable, ROOT/'tests/isolated_player.py','--width',str(w),'--height',str(h),'--exe']

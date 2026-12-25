@@ -79,6 +79,14 @@ def smoke(root, profile):
         require(recording['world']['satisfaction'] == score and recording['world']['cleaned'] == 2, 'Wrong cleanup result')
         require(clean('switch', branch)['hash'] == recording['hash'], 'Modified cleanup history')
         require(clean('replay')['matchesHead'], 'Cleanup replay mismatch')
+    examples = root/'Replays'
+    examples.mkdir()
+    for game, call, states in [('depot',command,[a,b]),('cleanup',clean,[exit_first,cafe_first])]:
+        for branch, recording in zip(('A','B'),states):
+            preview=call('support','preview','--inputs','--branch',branch)
+            path=examples/f'{game}-{branch}.json'
+            path.write_text(json.dumps(preview['packet'],indent=2),encoding='utf-8')
+            require(call('support','replay',path)['hash']==recording['hash'], 'Report differs from original')
     for folder in (depot, root/'Cleanup'):
         run([folder/'ForgePlayer.exe', '--smoke'], profile, env)
         require(not (folder/'.forge').exists(), 'Unexpected ordinary player session')
