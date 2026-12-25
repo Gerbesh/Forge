@@ -1,7 +1,7 @@
 """Local Forge workspaces. All destinations are new directories. See workspace.md."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import hashlib
 import json
 import math
@@ -15,6 +15,11 @@ import tempfile
 import threading
 import time
 import uuid
+
+if __package__:
+    from . import workspace_jobs as isolation_api
+else:
+    import workspace_jobs as isolation_api
 
 SKIP = {".forge", ".git", ".vs", "bin", "obj", "dist", "__pycache__", "links"}
 KEY = re.compile(r"[a-zA-Z_][a-zA-Z0-9_-]*(?:\.[a-zA-Z_][a-zA-Z0-9_-]*)*")
@@ -311,10 +316,33 @@ def merge(workspace, left, right, out, cli=None):
                 declaredTests=tests, validation="forge" if cli else "structural")
 
 
-def probe(workspace, cli, jobs=2):
+def plan_limits(jobs, isolation, **options):
+    specified = {key:value for key,value in options.items() if value is not None}
+    mode = isolation or ("required" if specified else "none")
+    report = dict(requested=mode, backend="none", requestedJobs=jobs, gpuLimit=False)
+    if mode == "none":
+        require(not specified, "limits require --isolation required or auto")
+        return jobs,None,report
+    require(mode in ("auto","required"), "unknown isolation mode")
+    limits = isolation_api.Limits(**specified)
+    report["requestedLimitsPerAgent"] = limits.report()
+    try:
+        isolation_api.preflight(limits)
+    except isolation_api.Unavailable as exc:
+        if mode == "required":
+            raise
+        report["fallbackReason"] = str(exc)
+        return 1,None,report
+    report["backend"] = "windows-job"
+    return jobs,limits,report
+
+
+def probe(workspace, cli, jobs=2, isolation=None, cpu_percent=None, cpu_seconds=None, memory_mib=None):
     """Run two fresh CLI sessions. TEMP and all persistent game files are project-local."""
     config, _ = load(workspace)
     cli = cli.resolve(strict=True)
+    jobs,limits,policy = plan_limits(jobs,isolation,cpu_percent=cpu_percent,
+                                     cpu_seconds=cpu_seconds,memory_mib=memory_mib)
     pair = config["agents"][:2]
     gate = threading.Barrier(jobs, timeout=120)
     assets = {k:v for k,v in config["files"].items() if k.startswith("assets/")}
@@ -329,11 +357,23 @@ def probe(workspace, cli, jobs=2):
             require(regular(cached) and sha(cached.read_bytes()) == digest == sha(files[name].read_bytes()),
                     f"cache or agent asset mismatch: {name}")
         session = "probe"+uuid.uuid4().hex[:12]
-        with tempfile.TemporaryDirectory(dir=root.parent, prefix="tmp-"+agent+"-") as tmp:
+        with (tempfile.TemporaryDirectory(dir=root.parent, prefix="tmp-"+agent+"-") as tmp,
+              (isolation_api.WindowsJob(limits) if limits else nullcontext()) as job):
             tmp = str(Path(tmp).absolute())
-            env = dict(os.environ, TEMP=tmp, TMP=tmp, TMPDIR=tmp, DOTNET_CLI_TELEMETRY_OPTOUT="1")
+            env = dict(os.environ, TEMP=tmp, TMP=tmp, TMPDIR=tmp, DOTNET_CLI_TELEMETRY_OPTOUT="1",
+                       DOTNET_CLI_USE_MSBUILD_SERVER="0", MSBUILDDISABLENODEREUSE="1",
+                       UseSharedCompilation="false")
             def invoke(*args):
-                with subprocess.Popen([cli,*args,"--project",root,"--session",session], cwd=root,
+                if gate.broken:
+                    raise threading.BrokenBarrierError("cancelled after failure")
+                command = [cli,*args,"--project",root,"--session",session]
+                if job:
+                    barrier = gate if args[0]=="simulate" and jobs==2 else None
+                    code,stdout,stderr,pid,start,end = job.run(command,root,env,gate=barrier)
+                    require(not code, f"{agent} {args} exit 0x{code:08x}: "
+                                      f"{(stdout+stderr)[:1200].decode('utf-8','replace')}")
+                    return parse(stdout),pid,start,end
+                with subprocess.Popen(command, cwd=root,
                                       env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                       creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0)) as p:
                     started = time.monotonic_ns()
@@ -359,14 +399,18 @@ def probe(workspace, cli, jobs=2):
                     and simulation["world"]["state"] == "Blocked" and simulation["world"]["blockedBy"] == 18
                     and replay["matchesHead"] and replay["hash"] == simulation["hash"]
                     and (root/".forge"/"sessions"/session/"session.json").is_file(), f"{agent} replay failed")
-            return dict(agent=agent, session=session, pid=pid, replay=True, hash=replay["hash"], cachedAssets=len(assets),
-                        tick=simulation["tick"], state=simulation["world"]["state"]), start, end
+        return dict(agent=agent, session=session, pid=pid, replay=True, hash=replay["hash"], cachedAssets=len(assets),
+                    tick=simulation["tick"], state=simulation["world"]["state"],
+                    usage=job.usage if job else None), start, end
 
     def guarded(agent):
+        if gate.broken:
+            raise threading.BrokenBarrierError("cancelled after failure")
         try:
             return run(agent)
-        except Exception:
+        except Exception as exc:
             gate.abort()
+            exc.agent = agent
             raise
 
     with ThreadPoolExecutor(max_workers=jobs) as pool:
@@ -379,7 +423,7 @@ def probe(workspace, cli, jobs=2):
     require((overlap > 0) == (jobs == 2), "unexpected simulation overlap")
     require(a[0]["hash"] == b[0]["hash"], "session hashes differ")
     return dict(status="ok", sessions=[a[0],b[0]], overlapMs=overlap/1e6, equal=True,
-                parallelism=jobs, queued=2-jobs, hardLimits=False)
+                parallelism=jobs, queued=2-jobs, hardLimits=limits is not None, isolation=policy)
 
 
 def main():
@@ -401,14 +445,22 @@ def main():
     run.set_defaults(action=probe)
     run.add_argument("--workspace",type=Path,required=True)
     run.add_argument("--jobs",choices=(1,2),type=int,default=2)
+    run.add_argument("--isolation",choices=("none","required","auto"))
+    run.add_argument("--cpu-percent",type=int)
+    run.add_argument("--cpu-seconds",type=float)
+    run.add_argument("--memory-mib",type=int)
     run.add_argument("--cli",type=Path,default=Path(__file__).resolve().parents[1]/"out/cli/forge.exe")
     args = vars(parser.parse_args())
     action = args.pop("action")
     try:
         result = action(**args)
-    except (OSError,ValueError,TypeError,KeyError,AttributeError,RecursionError,
+    except (OSError,ValueError,TypeError,KeyError,AttributeError,RuntimeError,
             subprocess.SubprocessError,threading.BrokenBarrierError) as exc:
         result = dict(status="error",error=str(exc))
+        if hasattr(exc,"agent"):
+            result["agent"] = exc.agent
+        if hasattr(exc,"job_usage"):
+            result["usage"] = exc.job_usage
     sys.stdout.buffer.write(encode(result))
     return {"ok":0,"error":1,"conflict":2}[result["status"]]
 
