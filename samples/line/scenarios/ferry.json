@@ -1,0 +1,23 @@
+{
+  "ticks": 310,
+  "commands": [
+    {
+      "at": 0,
+      "input": {
+        "action": "depart"
+      }
+    },
+    {
+      "at": 100,
+      "input": {
+        "action": "pass"
+      }
+    },
+    {
+      "at": 180,
+      "input": {
+        "action": "board"
+      }
+    }
+  ]
+}

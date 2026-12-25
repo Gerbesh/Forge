@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>Game</AssemblyName>
+    <PathMap>$(MSBuildProjectDirectory)=/_/game</PathMap>
+    <!-- A journal is tied to the game and pinned runtime, not the surrounding repository. -->
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
+    <EnableSourceLink>false</EnableSourceLink>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- A published game under dist/ contains an older SDK. Do not let MSBuild
+         discover it as a candidate assembly before resolving the explicit SDK. -->
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <DefaultItemExcludes>$(DefaultItemExcludes);dist/**;.forge/**</DefaultItemExcludes>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="code/**/*.cs" />
+    <Reference Include="Forge.SDK" HintPath="$(ForgeSdk)" Private="false" />
+  </ItemGroup>
+</Project>

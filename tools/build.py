@@ -44,7 +44,7 @@ def main():
                     if src.name.lower().startswith(('license','third-party-notices')):
                         shutil.copy2(src,notice_dir/(package+'-'+src.name))
             stamp.touch()
-    for name in ('depot','cleanup','orbit'):
+    for name in ('depot','cleanup','orbit','line'):
         copy_template(name)
 def copy_template(name):
     template=root/'out/cli/templates'/name

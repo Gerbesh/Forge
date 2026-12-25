@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "key": "line.pier",
+  "id": 73,
+  "related": [
+    "line.tram",
+    "line.station"
+  ],
+  "links": {
+    "systems": [
+      "code/Service.cs#Step",
+      "code/Service.cs#Save"
+    ],
+    "model": [
+      "code/Coast.cs#BuildFrame",
+      "worlds/coast.fpg"
+    ],
+    "ui": [
+      "ui/order.json"
+    ],
+    "localization": [
+      "localization/en.json",
+      "localization/ru.json"
+    ],
+    "materials": [
+      "materials/lighting.json"
+    ],
+    "shaders": [
+      "shaders/grade.wgsl"
+    ],
+    "tests": [
+      "scenarios/ferry.json"
+    ]
+  }
+}

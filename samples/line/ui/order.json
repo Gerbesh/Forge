@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "locale": "ru",
+  "navigation": "astar",
+  "light": "day",
+  "accent": "#5EE6C2",
+  "actionHeight": 47,
+  "actionGap": 9,
+  "actionSize": 16,
+  "primary": "depart",
+  "waiting": "board",
+  "actions": [
+    "depart",
+    "board",
+    "pass"
+  ],
+  "focus": [
+    "depart",
+    "board",
+    "pass"
+  ],
+  "bloom": true
+}
