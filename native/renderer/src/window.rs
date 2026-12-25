@@ -1,0 +1,604 @@
+use super::*;
+use std::ffi::c_void;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+const BGRA: TextureFormat = TextureFormat::Bgra8Unorm;
+const MAX_QUADS: usize = 65536;
+const RECORD: usize = 112;
+
+struct Swap {
+    handle: usize,
+    sync: bool,
+    blit: Option<BindGroup>,
+    surface: wgpu::Surface<'static>,
+}
+pub(super) struct Screen {
+    world: RenderPipeline,
+    decals: RenderPipeline,
+    hud: Pass,
+    view: TextureView,
+    hud_image: Image,
+    hud_bytes: Vec<u8>,
+    atlas: Image,
+    last_atlas: u64,
+    quads: Buffer,
+    capacity: usize,
+    swap: Option<Swap>,
+    shader: String,
+    result: Image,
+}
+
+#[repr(C)]
+pub struct Frame {
+    handle: *mut c_void,
+    width: u32,
+    height: u32,
+    sync: u32,
+    count: u32,
+    quads: *const u8,
+    shader: *const u8,
+    shader_len: u32,
+    atlas_width: u32,
+    atlas_height: u32,
+    atlas: *const u8,
+    atlas_revision: u64,
+    hud: *const u8,
+}
+
+fn layer(device: &Device, module: &ShaderModule, quad: bool) -> RenderPipeline {
+    let entry = if quad { "decal" } else { "overlay" };
+    device.create_render_pipeline(&RenderPipelineDescriptor {
+        label: Some(entry),
+        layout: None,
+        vertex: VertexState {
+            module,
+            entry_point: Some(if quad { "corners" } else { "vertex" }),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        fragment: Some(FragmentState {
+            module,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            targets: &[Some(ColorTargetState {
+                format: BGRA,
+                blend: Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                write_mask: ColorWrites::ALL,
+            })],
+        }),
+        primitive: PrimitiveState {
+            topology: PrimitiveTopology::TriangleStrip,
+            ..Default::default()
+        },
+        depth_stencil: None,
+        multisample: Default::default(),
+        multiview: None,
+        cache: None,
+    })
+}
+fn upload(queue: &Queue, img: &Image, bytes: &[u8]) {
+    queue.write_texture(
+        img.texture.as_image_copy(),
+        bytes,
+        TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(img.texture.width() * 4),
+            rows_per_image: None,
+        },
+        img.texture.size(),
+    );
+}
+impl Screen {
+    // Keep an exact copy of the previous HUD. Most frames only change a few
+    // controls. Coalesce adjacent changed rows to bound staging allocations.
+    fn update_hud(&mut self, queue: &Queue, bytes: &[u8]) {
+        let texture = &self.hud_image.texture;
+        if self.hud_bytes.is_empty() {
+            upload(queue, &self.hud_image, bytes);
+            self.hud_bytes.extend_from_slice(bytes);
+            return;
+        }
+        let pitch = texture.width() as usize * 4;
+        let mut start = None;
+        let mut changes = 0;
+        for (i, (src, dst)) in bytes
+            .chunks(8 * pitch)
+            .zip(self.hud_bytes.chunks_mut(8 * pitch))
+            .enumerate()
+        {
+            let top = i * 8;
+            let dirty = changes >= 24 || src != dst;
+            if dirty {
+                dst.copy_from_slice(src);
+                start.get_or_insert(top);
+            }
+            let end = top + src.len() / pitch;
+            if dirty && end != texture.height() as usize {
+                continue;
+            }
+            if let Some(y) = start {
+                let end = if dirty { end } else { top };
+                queue.write_texture(
+                    TexelCopyTextureInfo {
+                        origin: Origin3d {
+                            x: 0,
+                            y: y as u32,
+                            z: 0,
+                        },
+                        ..texture.as_image_copy()
+                    },
+                    &bytes[y * pitch..end * pitch],
+                    TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(pitch as u32),
+                        rows_per_image: None,
+                    },
+                    Extent3d {
+                        height: (end - y) as u32,
+                        ..texture.size()
+                    },
+                );
+                changes += 1;
+                start = None;
+            }
+        }
+    }
+
+    fn new(gpu: &Gpu, f: &Frame, shader: &str) -> Result<Self, String> {
+        let device = &gpu.device;
+        let (w, h) = (f.width, f.height);
+        let mut depth = 0;
+        for line in shader.lines() {
+            let code = line.split("//").next().unwrap();
+            if code.contains('@') || code.contains("/*") {
+                return Err("Expected pixel function body".into());
+            }
+            for c in code.chars() {
+                if c == '{' {
+                    depth += 1;
+                }
+                if c == '}' {
+                    depth -= 1;
+                }
+                if depth < 0 {
+                    return Err("Invalid pixel function scope".into());
+                }
+            }
+        }
+        if depth != 0 {
+            return Err("Invalid pixel function scope".into());
+        }
+        let mut source = include_str!("window.wgsl").to_owned();
+        if !shader.is_empty() {
+            source = source.replace("return a; // FORGE_PIXEL", shader);
+        }
+        device.push_error_scope(ErrorFilter::Validation);
+        let module = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("window compositor"),
+            source: ShaderSource::Wgsl(source.into()),
+        });
+        if let Some(err) = pollster::block_on(device.pop_error_scope()) {
+            return Err(err.to_string());
+        }
+        device.push_error_scope(ErrorFilter::Validation);
+        let world = pipeline(
+            device,
+            &module,
+            "vertex",
+            Some("background"),
+            &[BGRA],
+            false,
+        );
+        let decals = layer(device, &module, true);
+        let over = layer(device, &module, false);
+        if let Some(err) = pollster::block_on(device.pop_error_scope()) {
+            return Err(err.to_string());
+        }
+        let input = TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST;
+        let hud_image = Image::new(device, "HUD", w, h, BGRA, input);
+        let hud = Pass {
+            group: bind(
+                device,
+                &over,
+                &[BindingResource::TextureView(&hud_image.view)],
+            ),
+            pipeline: over,
+        };
+        let atlas = Image::new(
+            device,
+            "Sprite atlas",
+            f.atlas_width.max(1),
+            f.atlas_height.max(1),
+            TextureFormat::Rgba8Unorm,
+            input,
+        );
+        let view =
+            gpu.surface
+                .as_ref()
+                .unwrap()
+                .output
+                .texture
+                .create_view(&TextureViewDescriptor {
+                    format: Some(BGRA),
+                    ..Default::default()
+                });
+        let capacity = (f.count as usize).max(64).next_power_of_two();
+        let quads = buffer(
+            device,
+            "Overlay quads",
+            (capacity * RECORD) as u64,
+            BufferUsages::STORAGE | BufferUsages::COPY_DST,
+        );
+        let result = Image::new(
+            device,
+            "Presentation frame",
+            w,
+            h,
+            BGRA,
+            TextureUsages::COPY_SRC | TextureUsages::TEXTURE_BINDING,
+        );
+        Ok(Self {
+            world,
+            decals,
+            hud,
+            hud_image,
+            hud_bytes: Vec::new(),
+            view,
+            atlas,
+            last_atlas: 0,
+            quads,
+            capacity,
+            swap: None,
+            shader: shader.into(),
+            result,
+        })
+    }
+
+    fn attach(
+        &mut self,
+        instance: &Instance,
+        adapter: &Adapter,
+        device: &Device,
+        handle: usize,
+        sync: bool,
+    ) -> Result<(), String> {
+        if handle == 0 {
+            self.swap = None;
+            return Ok(());
+        }
+        if self
+            .swap
+            .as_ref()
+            .is_some_and(|s| s.handle == handle && sync == s.sync)
+        {
+            return Ok(());
+        }
+        self.swap = None;
+        if !cfg!(target_os = "windows") {
+            return Err("Native presentation requires Win32".into());
+        }
+        use wgpu::rwh::*;
+        let raw = Win32WindowHandle::new(std::num::NonZeroIsize::new(handle as isize).unwrap());
+        #[cfg(windows)]
+        let raw = {
+            #[link(name = "user32")]
+            unsafe extern "system" {
+                #[cfg_attr(target_pointer_width = "32", link_name = "GetWindowLongW")]
+                fn GetWindowLongPtrW(hwnd: isize, index: i32) -> isize;
+            }
+            let mut raw = raw;
+            // GWLP_HINSTANCE belongs to the window class, not the renderer DLL.
+            raw.hinstance =
+                std::num::NonZeroIsize::new(unsafe { GetWindowLongPtrW(raw.hwnd.get(), -6) });
+            raw
+        };
+        // SAFETY: the caller owns this live window until detach or device shutdown.
+        let surface = unsafe {
+            instance.create_surface_unsafe(SurfaceTargetUnsafe::RawHandle {
+                raw_display_handle: RawDisplayHandle::Windows(WindowsDisplayHandle::new()),
+                raw_window_handle: RawWindowHandle::Win32(raw),
+            })
+        }
+        .map_err(|e| e.to_string())?;
+        let caps = surface.get_capabilities(adapter);
+        if !caps.formats.contains(&BGRA) && !caps.formats.contains(&BGRA.add_srgb_suffix()) {
+            return Err(format!("Window does not support BGRA8: {caps:?}"));
+        }
+        let copy = caps.usages.contains(TextureUsages::COPY_DST);
+        let format = if caps.formats.contains(&BGRA) {
+            BGRA
+        } else {
+            BGRA.add_srgb_suffix()
+        };
+        let config = SurfaceConfiguration {
+            usage: if copy {
+                TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_DST
+            } else {
+                TextureUsages::RENDER_ATTACHMENT
+            },
+            format,
+            width: self.result.texture.width(),
+            height: self.result.texture.height(),
+            present_mode: if sync {
+                PresentMode::AutoVsync
+            } else {
+                PresentMode::AutoNoVsync
+            },
+            desired_maximum_frame_latency: 2,
+            alpha_mode: CompositeAlphaMode::Auto,
+            view_formats: if format != BGRA && !copy {
+                vec![BGRA]
+            } else {
+                vec![]
+            },
+        };
+        surface.configure(device, &config);
+        self.swap = Some(Swap {
+            blit: (!copy).then(|| {
+                bind(
+                    device,
+                    &self.world,
+                    &[BindingResource::TextureView(&self.result.view)],
+                )
+            }),
+            handle,
+            sync,
+            surface,
+        });
+        Ok(())
+    }
+}
+
+impl Gpu {
+    unsafe fn present(&mut self, f: &Frame) -> Result<(), String> {
+        let s = self.surface.as_ref().ok_or("Missing frame")?;
+        if !self.submitted
+            || (s.output.texture.width(), s.output.texture.height()) != (f.width, f.height)
+        {
+            return Err("No matching direct frame".into());
+        }
+        if f.count as usize > MAX_QUADS
+            || (f.count > 0 && f.quads.is_null())
+            || f.shader_len > 32768
+            || (f.shader_len != 0 && f.shader.is_null())
+            || f.atlas_width.max(f.atlas_height) > 4096
+            || (f.atlas_width == 0) != (f.atlas_height == 0)
+            || (f.atlas_width > 0 && f.atlas.is_null())
+        {
+            return Err("Invalid presentation inputs".into());
+        }
+        let shader = if f.shader_len == 0 {
+            ""
+        } else {
+            std::str::from_utf8(unsafe {
+                std::slice::from_raw_parts(f.shader, f.shader_len as usize)
+            })
+            .map_err(|e| e.to_string())?
+        };
+        if self.screen.as_ref().is_none_or(|p| {
+            p.shader != shader
+                || p.result.texture.size() != s.output.texture.size()
+                || p.atlas.texture.width() != f.atlas_width.max(1)
+                || p.atlas.texture.height() != f.atlas_height.max(1)
+        }) {
+            self.screen = None;
+            self.screen = Some(Screen::new(self, f, shader)?);
+        }
+        let screen = self.screen.as_mut().unwrap();
+        screen.attach(
+            &self.instance,
+            &self.adapter,
+            &self.device,
+            f.handle as usize,
+            f.sync != 0,
+        )?;
+        if !f.hud.is_null() {
+            screen.update_hud(&self.queue, unsafe {
+                std::slice::from_raw_parts(f.hud, (f.width * f.height * 4) as usize)
+            });
+        }
+        if f.atlas_width > 0 && (f.atlas_revision == 0 || screen.last_atlas != f.atlas_revision) {
+            upload(&self.queue, &screen.atlas, unsafe {
+                std::slice::from_raw_parts(f.atlas, (f.atlas_width * f.atlas_height * 4) as usize)
+            });
+            screen.last_atlas = f.atlas_revision;
+        }
+        if f.count as usize > screen.capacity {
+            screen.capacity = (f.count as usize).next_power_of_two();
+            screen.quads = buffer(
+                &self.device,
+                "Overlay quads",
+                (screen.capacity * RECORD) as u64,
+                BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            );
+        }
+        if f.count > 0 {
+            self.queue.write_buffer(&screen.quads, 0, unsafe {
+                std::slice::from_raw_parts(f.quads, f.count as usize * RECORD)
+            });
+        }
+        // A preview or grade reload may have replaced the world target.
+        screen.view = s.output.texture.create_view(&TextureViewDescriptor {
+            format: Some(BGRA),
+            ..Default::default()
+        });
+        let world = bind(
+            &self.device,
+            &screen.world,
+            &[BindingResource::TextureView(&screen.view)],
+        );
+        let sprites = bind(
+            &self.device,
+            &screen.decals,
+            &[
+                BindingResource::TextureView(&screen.view),
+                screen.quads.as_entire_binding(),
+                BindingResource::TextureView(&screen.atlas.view),
+                BindingResource::Sampler(&s.filter),
+            ],
+        );
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                label: Some("Screen composite"),
+                color_attachments: &[screen.result.attachment(Color::BLACK)],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_pipeline(&screen.world);
+            pass.set_bind_group(0, &world, &[]);
+            pass.draw(0..3, 0..1);
+            if f.count > 0 {
+                pass.set_pipeline(&screen.decals);
+                pass.set_bind_group(0, &sprites, &[]);
+                pass.draw(0..4, 0..f.count);
+            }
+            if !f.hud.is_null() {
+                pass.set_pipeline(&screen.hud.pipeline);
+                pass.set_bind_group(0, &screen.hud.group, &[]);
+                pass.draw(0..3, 0..1);
+            }
+        }
+        let swap = if let Some(window) = &screen.swap {
+            match window.surface.get_current_texture() {
+                Ok(next) => {
+                    if let Some(blit) = &window.blit {
+                        let view = next.texture.create_view(&TextureViewDescriptor {
+                            format: Some(BGRA),
+                            ..Default::default()
+                        });
+                        let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                            label: Some("Window blit"),
+                            color_attachments: &[Some(RenderPassColorAttachment {
+                                view: &view,
+                                resolve_target: None,
+                                ops: Operations {
+                                    load: LoadOp::Clear(Color::BLACK),
+                                    store: StoreOp::Store,
+                                },
+                            })],
+                            depth_stencil_attachment: None,
+                            timestamp_writes: None,
+                            occlusion_query_set: None,
+                        });
+                        pass.set_pipeline(&screen.world);
+                        pass.set_bind_group(0, blit, &[]);
+                        pass.draw(0..3, 0..1);
+                    } else {
+                        encoder.copy_texture_to_texture(
+                            screen.result.texture.as_image_copy(),
+                            next.texture.as_image_copy(),
+                            next.texture.size(),
+                        );
+                    }
+                    Some(next)
+                }
+                Err(e) => {
+                    screen.swap = None;
+                    return Err(e.to_string());
+                }
+            }
+        } else {
+            None
+        };
+        self.queue.submit([encoder.finish()]);
+        if let Some(image) = swap {
+            image.present();
+        }
+        self.submitted = false;
+        Ok(())
+    }
+
+    unsafe fn read_screen(&self, out: *mut u8, width: u32, height: u32) -> Result<(), String> {
+        let s = self.screen.as_ref().ok_or("No presented frame")?;
+        if out.is_null() || (width, height) != (s.result.texture.width(), s.result.texture.height())
+        {
+            return Err("Unexpected capture dimensions".into());
+        }
+        let pitch = (width * 4).next_multiple_of(256);
+        let buf = buffer(
+            &self.device,
+            "Screenshot",
+            u64::from(pitch) * u64::from(height),
+            BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+        );
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            s.result.texture.as_image_copy(),
+            TexelCopyBufferInfo {
+                buffer: &buf,
+                layout: TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(pitch),
+                    rows_per_image: None,
+                },
+            },
+            s.result.texture.size(),
+        );
+        let index = self.queue.submit([encoder.finish()]);
+        let slice = buf.slice(..);
+        let (tx, rx) = mpsc::sync_channel(1);
+        slice.map_async(MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        let _ = self.device.poll(Maintain::WaitForSubmissionIndex(index));
+        rx.recv()
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+        let view = slice.get_mapped_range();
+        let row = (width * 4) as usize;
+        for (i, pixels) in view.chunks(pitch as usize).enumerate() {
+            unsafe {
+                std::ptr::copy_nonoverlapping(pixels.as_ptr(), out.add(row * i), row);
+            }
+        }
+        drop(view);
+        buf.unmap();
+        Ok(())
+    }
+}
+
+fn call(f: impl FnOnce(&mut Gpu) -> Result<(), String>) -> i32 {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let mut gpu = crate::GPU.lock().unwrap_or_else(|e| e.into_inner());
+        f(gpu.as_mut().ok_or("Renderer is not initialized")?)
+    }));
+    match result {
+        Ok(Ok(())) => {
+            crate::ERROR.set(Default::default());
+            0
+        }
+        Ok(Err(e)) => {
+            crate::ERROR.set(crate::message(&e));
+            1
+        }
+        Err(_) => {
+            crate::ERROR.set(crate::message("Window compositor error"));
+            2
+        }
+    }
+}
+/// # Safety
+/// Keep the input planes and the quad array readable during the call, and the HWND
+/// alive until forge_renderer_detach or shutdown, as described in forge_renderer.h.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn forge_renderer_present(frame: *const Frame) -> i32 {
+    call(|gpu| unsafe { gpu.present(frame.as_ref().ok_or("Missing presentation inputs")?) })
+}
+/// # Safety
+/// bgra must be writable for width * height * 4 bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn forge_renderer_capture(bgra: *mut u8, width: u32, height: u32) -> i32 {
+    call(|gpu| unsafe { gpu.read_screen(bgra, width, height) })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn forge_renderer_detach() {
+    if let Some(gpu) = crate::GPU
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_mut()
+    {
+        gpu.screen = None;
+    }
+}

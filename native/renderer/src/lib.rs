@@ -527,7 +527,12 @@ pub unsafe extern "C" fn forge_render_camera(
         {
             return Err("Invalid 3D world transform".into());
         }
-        let allowed = 0xff | graph::FLAT | graph::BLOOM | graph::SHADOW_FLAGS | graph::GRADE_MODE;
+        let allowed = 0xff
+            | gpu::DIRECT
+            | graph::FLAT
+            | graph::BLOOM
+            | graph::SHADOW_FLAGS
+            | graph::GRADE_MODE;
         if flags & !allowed != 0
             || (flags & graph::FLAT != 0 && flags & graph::SHADOW_FLAGS != 0)
             || flags & 0xff > 4
@@ -549,7 +554,11 @@ pub unsafe extern "C" fn forge_render_camera(
         if count > 6_000_000 || !count.is_multiple_of(3) {
             return Err("Invalid triangle list size".into());
         }
-        if bgra.is_null() || view_projection.is_null() || (count != 0 && vertices.is_null()) {
+        if (flags & gpu::DIRECT == 0 && bgra.is_null())
+            || (flags & gpu::DIRECT != 0 && (!bgra.is_null() || !ids.is_null() || !depth.is_null()))
+            || view_projection.is_null()
+            || (count != 0 && vertices.is_null())
+        {
             return Err("A required buffer pointer is null".into());
         }
         if lighting.is_null() {

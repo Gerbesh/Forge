@@ -186,7 +186,29 @@ try
         renderer.SetScene(ground,center,.4f);
         try { renderer.Grade = new string('é',8193); throw new Exception("Accepted oversized grade"); }
         catch (ArgumentOutOfRangeException) { }
-        Console.WriteLine($"{w}x{h} projection, picking and resize passed on {FrameRenderer.Device}");
+        renderer.Grade="grade_alpha=.5; return vec3f(0.);";
+        renderer.Submit(w,h,camera);
+        var hud=new byte[w*h*4];
+        hud[1]=hud[3]=255;
+        renderer.Present(0,false,hud,[
+            new OverlayQuad(new(0,0,.7f,0),new(.75f,0,0,0),new(0,.75f,0,0),new(1,0,0,1)),
+            new OverlayQuad(new(0,0,.3f,0),new(.75f,0,0,0),new(0,.75f,0,0),new(0,0,1,1))]);
+        var captured=new byte[hud.Length];
+        renderer.Capture(captured);
+        var mid=(h/2*w+w/2)*4;
+        if(!renderer.Pixels.IsEmpty || captured[1]!=255 || captured[mid+2]!=255 || captured[mid]!=0 || captured[mid+3]!=255)
+            throw new Exception("Direct composition, BGRA or overlay depth mask failed");
+        hud[1]=hud[3]=0;
+        hud[^2]=hud[^1]=255;
+        hud[mid]=hud[mid+3]=255;
+        renderer.Submit(w,h,camera);
+        renderer.Present(0,hud:hud);
+        renderer.Capture(captured);
+        if(captured[1]!=0 || captured[mid]!=255 || captured[^2]!=255 || captured[mid+2]!=0)
+            throw new Exception("Stale HUD pixels after sparse updates");
+        renderer.Grade="";
+        FrameRenderer.DetachWindow();
+        Console.WriteLine($"{w}x{h} projection, picking, direct composition and resize passed on {FrameRenderer.Device}");
     }
 }
 finally { FrameRenderer.Shutdown(); }

@@ -1,3 +1,6 @@
+#[path = "window.rs"]
+mod window;
+pub const DIRECT: u32 = 1 << 12;
 use crate::graph::{FrameGraph, NO_TIMES, PASS_COUNT, Profile, Stage};
 use glam::{Mat4, Vec3};
 use std::sync::mpsc;
@@ -107,7 +110,11 @@ impl Image {
             dimension: TextureDimension::D2,
             format,
             usage: TextureUsages::RENDER_ATTACHMENT | extra,
-            view_formats: &[],
+            view_formats: if format == OUTPUT {
+                &[TextureFormat::Bgra8Unorm]
+            } else {
+                &[]
+            },
         });
         let view = texture.create_view(&Default::default());
         Self { texture, view }
@@ -327,7 +334,14 @@ impl Surface {
             DEPTH,
             TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_SRC,
         );
-        let output = Image::new(device, "BGRA", w, h, OUTPUT, TextureUsages::COPY_SRC);
+        let output = Image::new(
+            device,
+            "BGRA",
+            w,
+            h,
+            OUTPUT,
+            TextureUsages::COPY_SRC | TextureUsages::TEXTURE_BINDING,
+        );
         let filter = device.create_sampler(&SamplerDescriptor {
             mag_filter: FilterMode::Linear,
             min_filter: FilterMode::Linear,
@@ -391,6 +405,10 @@ struct Timing {
 }
 
 pub struct Gpu {
+    screen: Option<window::Screen>,
+    instance: Instance,
+    adapter: Adapter,
+    submitted: bool,
     device: Device,
     queue: Queue,
     uniform: Buffer,
@@ -569,6 +587,10 @@ impl Gpu {
             ..Default::default()
         });
         Ok(Self {
+            screen: None,
+            instance,
+            adapter,
+            submitted: false,
             device,
             lookup,
             repeat,
@@ -723,6 +745,7 @@ impl Gpu {
         }: Lights<'_>,
         outputs: [*mut u8; 3],
     ) -> Result<Profile, String> {
+        self.submitted = false;
         let (prefix, triangles) =
             bytes.split_at(fixed_count as usize * std::mem::size_of::<crate::Vertex>());
         let len = triangles.len() as u64;
@@ -972,6 +995,11 @@ impl Gpu {
                     pass.draw(0..3, 0..1);
                 }
             }
+        }
+        if self.flags & DIRECT != 0 {
+            self.queue.submit([encoder.finish()]);
+            self.submitted = true;
+            return Ok(NO_TIMES);
         }
         // Pack only requested planes. All maps and the timestamp read use one synchronization point.
         let mut used = 0;

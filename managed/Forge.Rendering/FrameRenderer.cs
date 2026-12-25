@@ -20,7 +20,7 @@ public readonly record struct DepthOfField(float NearLimit, float NearTransition
 
 /// <summary>Offscreen wgpu surface for a native C# host. Calls and readbacks belong on one thread.
 /// Returned pixel buffers are valid until Draw is called again. Pixel coordinates start at the top left.</summary>
-public sealed class FrameRenderer
+public sealed partial class FrameRenderer
 {
     [DllImport("forge_renderer")] static extern unsafe int forge_render_camera(uint w, uint h,
         Vertex* v, uint count, float* camera, byte* pixels, uint* ids, float* depth,
@@ -53,7 +53,7 @@ public sealed class FrameRenderer
     public int Width { get; private set; }
     public int Height { get; private set; }
     public int Triangles { get; private set; }
-    public ReadOnlySpan<byte> Pixels => bgra;
+    public ReadOnlySpan<byte> Pixels => onGpu ? default : bgra;
     public ReadOnlySpan<uint> Ids => readable ? ids : [];
     public ReadOnlySpan<float> Depth => readable ? depth : [];
     public float[] Lighting { get; } = [1,1,1,1,1,1,1,1];
@@ -223,7 +223,7 @@ public sealed class FrameRenderer
     }
 
     void DrawFrame(int width, int height, Matrix4x4 world, Matrix4x4 vp,
-        ReadOnlySpan<Vertex> dynamicVertices, bool picking)
+        ReadOnlySpan<Vertex> dynamicVertices, bool picking, bool direct = false)
     {
         int count = checked(staticCount + dynamicVertices.Length);
         Validate(count);
@@ -233,7 +233,7 @@ public sealed class FrameRenderer
         canReplay = false;
         Ensure(count);
         Copy(dynamicVertices, staticCount);
-        Rasterize(width, height, count, vp, picking);
+        Rasterize(width, height, count, vp, picking, direct);
         Width = width;
         Height = height;
         Triangles = count / 3;
@@ -251,7 +251,7 @@ public sealed class FrameRenderer
         if (!readable) Rasterize(Width, Height, Triangles * 3, lastCamera, true);
     }
 
-    unsafe void Rasterize(int width, int height, int count, Matrix4x4 vp, bool picking)
+    unsafe void Rasterize(int width, int height, int count, Matrix4x4 vp, bool picking, bool direct=false)
     {
         int n = width * height;
         Vector4 normalization = new(origin, scale);
@@ -263,20 +263,21 @@ public sealed class FrameRenderer
         var points = Lights;
         if (points.Length > MaxLights) throw new ArgumentOutOfRangeException(nameof(Lights));
         readable = false;
-        if (bgra.Length != n * 4) bgra = new byte[n * 4];
+        if (!direct && bgra.Length != n * 4) bgra = new byte[n * 4];
         if (picking && ids.Length != n) { ids = new uint[n]; depth = new float[n]; }
         fixed (Vertex* v = buffer) fixed (byte* px = bgra) fixed (uint* map = ids)
         fixed (float* z = depth) fixed (float* light = Lighting)
         fixed (byte* grade = gradeBytes) fixed (PointLight* lamps = points)
         fixed (byte* rgba=texture)
         fixed (RigidTransform* transform=transforms)
-            if (forge_render_camera((uint)width, (uint)height, v, (uint)count, (float*)&vp, px,
+            if (forge_render_camera((uint)width, (uint)height, v, (uint)count, (float*)&vp, direct ? null : px,
                     picking ? map : null, picking ? z : null, light,
-                    (Bloom ? 512u : 0u) | (UseShadowFlags ? 1024u : 0u) | ((uint)GradeMode << 16), grade,
+                    (direct ? 4096u : 0u) | (Bloom ? 512u : 0u) | (UseShadowFlags ? 1024u : 0u) | ((uint)GradeMode << 16), grade,
                     (uint)gradeBytes.Length, (float*)&normalization, (float*)&sun, lamps, (uint)points.Length,
                     (uint)staticCount, revision, &parameters, texWidth, texHeight, rgba, textureRevision,
                     transform, (uint)transforms.Length, &lens) != 0)
                 throw new InvalidOperationException(Marshal.PtrToStringUTF8(forge_renderer_error()));
+        onGpu = direct;
         readable = picking;
     }
 

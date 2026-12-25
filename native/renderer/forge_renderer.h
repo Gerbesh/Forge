@@ -122,6 +122,26 @@ int32_t forge_render_camera(uint32_t width, uint32_t height,
                          uint32_t fixed_count, uint64_t revision, const float *grade_parameters,
                          uint32_t tex_width, uint32_t tex_height, const uint8_t *rgba, uint64_t texture_revision,
                          const ForgeRigidTransform *transforms, uint32_t transform_count, const float *lens);
+/* Set flag 4096 and pass null bgra, ids and depth to defer display to present.
+   Centre, full across and down vectors are clip-space XY with grade alpha Z.
+   Centre.w selects the shader mode. A through D are shader parameters. */
+typedef struct { float centre[4], across[4], down[4], a[4], b[4], c[4], d[4]; } ForgeOverlayQuad;
+typedef struct {
+    void *hwnd;
+    uint32_t width, height, sync, count;
+    const ForgeOverlayQuad *quads;
+    const uint8_t *shader;
+    uint32_t shader_len, atlas_width, atlas_height;
+    const uint8_t *atlas;
+    uint64_t atlas_revision;
+    const uint8_t *hud;
+} ForgeWindowFrame;
+/* Same thread as render. Null HWND for offscreen, otherwise a live Win32
+   window owned by the caller until detach. Optional UTF-8 WGSL function body,
+   tightly packed straight RGBA8 atlas and full-size premultiplied BGRA8 HUD. */
+int32_t forge_renderer_present(const ForgeWindowFrame *frame);
+int32_t forge_renderer_capture(uint8_t *bgra, uint32_t width, uint32_t height);
+void forge_renderer_detach(void);
 /* Copy these thread-local strings before the next render or shutdown. */
 const char *forge_renderer_info(void);
 const char *forge_renderer_error(void);
