@@ -1,0 +1,113 @@
+"""Assemble a local Windows demo, its development runtime and an A/B recording."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+SAMPLE = ROOT / 'samples/depot'
+EXE = ROOT / 'out/cli/forge.exe'
+
+
+def run(args, cwd=ROOT, env=None, data=None):
+    child = subprocess.run(args, cwd=cwd, env=env, input=data, encoding='utf-8', capture_output=True,
+                           timeout=120, creationflags=subprocess.CREATE_NO_WINDOW)
+    if child.returncode:
+        raise RuntimeError(f'{args[0]} returned {child.returncode}: {child.stdout[:800]} {child.stderr[:600]}')
+    return child.stdout
+
+
+def require(condition, msg):
+    if not condition:
+        raise RuntimeError(msg)
+
+
+def smoke(root, profile):
+    studio, depot = root / 'Studio', root / 'Depot'
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith(('DOTNET_', 'CARGO_', 'RUSTUP_'))}
+    for key in ('APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP', 'USERPROFILE', 'HOME'):
+        path = profile / key
+        path.mkdir(parents=True, exist_ok=True)
+        env[key] = str(path)
+    env.update(PATH=str(Path(env['SYSTEMROOT'])/'System32'), DOTNET_ROOT=str(profile/'missing'),
+               DOTNET_MULTILEVEL_LOOKUP='0', DOTNET_CLI_TELEMETRY_OPTOUT='1')
+    exe = studio/'forge.exe'
+
+    def command(*args):
+        return json.loads(run([exe, *args, '--project', studio, '--session', 'comparison'], profile, env))
+
+    require(command('doctor')['sdk'] is False, 'SDK detected on test PATH')
+    require(command('inspect', 'world')['world']['state'] == 'Idle', 'New project is not idle')
+    command('command', 'dispatch', '--id', 'demo')
+    command('simulate', '--ticks', '23')
+    command('snapshot', 'carrying')
+    a = command('simulate', '--ticks', '17')
+    require(a['world']['blockedBy'] == 18, 'Missing obstacle')
+    command('fork', 'B', '--point', 'carrying')
+    command('command', 'clear')
+    b = command('simulate', '--ticks', '73')
+    require(b['world']['delivered'] == 1, 'No delivery')
+    require(command('replay')['matchesHead'], 'B did not replay')
+    require(command('switch', 'A')['hash'] == a['hash'], 'A was modified')
+    require(command('replay')['matchesHead'], 'A did not replay')
+    messages = [
+        ('initialize', {'protocolVersion': '2025-11-25', 'capabilities': {},
+                        'clientInfo': {'name': 'smoke', 'version': '1'}}),
+        ('tools/call', {'name': 'forge_inspect_entity', 'arguments': {'id': 7}}),
+    ]
+    text = ''.join(json.dumps(dict(jsonrpc='2.0', id=i+1, method=m, params=p))+'\n'
+                   for i, (m, p) in enumerate(messages))
+    reply = run([exe, 'mcp', '--project', studio, '--session', 'comparison'], profile, env, text)
+    require(json.loads(reply.splitlines()[-1])['result']['structuredContent']['blockedBy'] == 18, 'MCP smoke')
+    run([depot/'ForgePlayer.exe', '--smoke'], profile, env)
+    require(not (depot/'.forge').exists(), 'Unexpected ordinary player session')
+    (studio/'Compare.cmd').write_text('@echo off\n"%~dp0forge.exe" run --project "%~dp0." --session comparison --branch A\n',
+                                      encoding='ascii', newline='\r\n')
+    (root/'verification.json').write_text(json.dumps(dict(
+        sdkOnPath=False, isolatedProfileVariables=True, networkDisabled=False, mcp=True, playerRender=[1920,1080],
+        A=a, B=b), ensure_ascii=False, indent=2), encoding='utf-8')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--name', default='Forge-0.1.0')
+    args = parser.parse_args()
+    require(args.name.startswith('Forge-') and all(c.isalnum() or c in '.-_' for c in args.name), 'Invalid folder name')
+    dest = ROOT/'out'/args.name
+    archive = dest.with_name(args.name+'.zip')
+    require(not (dest.exists() or archive.exists()), 'Bundle exists. Use --name Forge-... for a new build.')
+    subprocess.run([sys.executable, ROOT/'tools/build.py','--player'], cwd=ROOT, check=True)
+    (ROOT/'.work').mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=ROOT/'.work', prefix='Portable версия ') as work:
+        root = Path(work)/args.name
+        contracts = []
+        for mode, folder in [('--release', 'Depot'), ('--dev', 'Studio')]:
+            package = json.loads(run([EXE, 'build', 'windows', mode, '--project', SAMPLE]))
+            contracts.append(package['contract'])
+            shutil.copytree(Path(package['exe']).parent, root/folder)
+        require(contracts[0] == contracts[1], 'Game versions differ')
+        shutil.copytree(EXE.parent/'templates', root/'Studio/templates')
+        shutil.copy2(ROOT/'docs/START.txt',root/'START.txt')
+        smoke(root, Path(work)/'profile')
+        shutil.copytree(root, dest, ignore=shutil.ignore_patterns('*.lock'))
+    with zipfile.ZipFile(archive, 'x', zipfile.ZIP_DEFLATED, compresslevel=3) as z:
+        for path in sorted(dest.rglob('*')):
+            if path.is_file():
+                z.write(path, path.relative_to(dest.parent))
+    with zipfile.ZipFile(archive) as z:
+        require(z.testzip() is None, 'Archive checksum failed')
+    with archive.open('rb') as f:
+        digest = hashlib.file_digest(f, 'sha256').hexdigest()
+    archive.with_suffix('.zip.sha256').write_text(f'{digest}  {archive.name}\n', encoding='ascii')
+    print(json.dumps(dict(archive=str(archive), folder=str(dest), bytes=archive.stat().st_size,
+                          sha256=digest, contract=contracts[0], smoke=True)))
+
+
+if __name__ == '__main__':
+    main()
