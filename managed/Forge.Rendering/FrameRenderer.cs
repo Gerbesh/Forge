@@ -39,6 +39,24 @@ public sealed class FrameRenderer
     public ReadOnlySpan<float> Depth => readable ? depth : [];
     public float[] Lighting { get; } = [1,1,1,1,1,1,1,1];
     public bool Bloom { get; set; }
+    string gradeSource = "";
+    byte[] gradeBytes = [];
+    /// <summary>Optional WGSL body for grade(rgb: vec3f, uv: vec2f) -> vec3f.
+    /// Set to an empty string to restore the default compositor.</summary>
+    public string Grade
+    {
+        get => gradeSource;
+        set
+        {
+            ArgumentNullException.ThrowIfNull(value);
+            if (value == gradeSource) return;
+            if (System.Text.Encoding.UTF8.GetByteCount(value) > 8192)
+                throw new ArgumentOutOfRangeException(nameof(value), "Grade exceeds 8192 UTF-8 bytes");
+            gradeBytes = System.Text.Encoding.UTF8.GetBytes(value);
+            gradeSource = value;
+            canReplay = false;
+        }
+    }
 
     /// <summary>Copy static triangles once. Choose a fixed origin and positive scale so the
     /// shadow-casting area fits inside a radius of 14 render units. Cameras, actors and picks
@@ -141,8 +159,9 @@ public sealed class FrameRenderer
         if (picking && ids.Length != n) { ids = new uint[n]; depth = new float[n]; }
         fixed (Vertex* v = buffer) fixed (byte* px = bgra) fixed (uint* map = ids)
         fixed (float* z = depth) fixed (float* light = Lighting)
+        fixed (byte* grade = gradeBytes)
             if (forge_render_frame((uint)width, (uint)height, v, (uint)count, (float*)&vp, px,
-                    picking ? map : null, picking ? z : null, light, Bloom ? 512u : 0u, null, 0) != 0)
+                    picking ? map : null, picking ? z : null, light, Bloom ? 512u : 0u, grade, (uint)gradeBytes.Length) != 0)
                 throw new InvalidOperationException(Marshal.PtrToStringUTF8(forge_renderer_error()));
         readable = picking;
     }

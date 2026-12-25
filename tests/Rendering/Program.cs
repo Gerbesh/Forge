@@ -46,6 +46,17 @@ try
             throw new Exception($"Perspective projection failed at {projected}");
         try { renderer.Draw(w,h,default(Matrix4x4)); throw new Exception("Accepted a singular matrix"); }
         catch (ArgumentException) { }
+        renderer.Grade = "return vec3f(0., 0., 0.);";
+        renderer.Draw(w,h,camera,actor);
+        int pixel = 4*((int)projected.X + (int)projected.Y*w);
+        if (renderer.Pixels.Slice(pixel,3).ContainsAnyExcept((byte)0))
+            throw new Exception("Grade not applied");
+        renderer.Grade = "";
+        renderer.Draw(w,h,camera,actor);
+        if (!renderer.Pixels.Slice(pixel,3).ContainsAnyExcept((byte)0))
+            throw new Exception("Grade not reset");
+        try { renderer.Grade = new string('é',4097); throw new Exception("Accepted oversized grade"); }
+        catch (ArgumentOutOfRangeException) { }
         Console.WriteLine($"{w}x{h} projection, picking and resize passed on {FrameRenderer.Device}");
     }
 }
