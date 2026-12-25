@@ -1,14 +1,14 @@
 {
   "schema": 1,
   "id": "aurora",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "edition": "Full",
   "game": "Depot",
   "mount": "DepotAurora",
   "accent": "#8EE8BB",
   "light": [0.52, 1.16, 1.36, 0.81, 0.64, 0.71, 1.29, 0.97],
   "labels": {
-    "ru": { "title": "Депо 07 · Полярная смена", "aurora": "Северное сияние" },
-    "en": { "title": "Depot 07 · Polar Shift", "aurora": "Northern lights" }
+    "ru": { "title": "Депо · Север", "aurora": "Сияние" },
+    "en": { "title": "Polar Shift", "aurora": "Aurora" }
   }
 }
