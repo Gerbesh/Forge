@@ -26,6 +26,7 @@ internal sealed class Args
     public int Int(string s, int fallback) => Get(s) is string v ? int.Parse(v, CultureInfo.InvariantCulture) : fallback;
     public long? Number(string s) => Get(s) is string v ? long.Parse(v, CultureInfo.InvariantCulture) : null;
 }
+#if WINDOWS
 internal static class Program
 {
     internal static readonly string[] Commands = ["doctor", "create NAME [--2d|--3d] [--sample depot|cleanup|orbit|line]", "validate", "run", "actions", "inspect world", "inspect entity ID", "command ACTION [--x X --z Z] [--expected REV] [--id KEY] [--at TICK]", "simulate --ticks N | --days N", "capture [--ui]", "inspect pixel X Y --frame ID", "snapshot NAME", "fork NAME [--point POINT | --tick N]", "switch NAME", "branches", "replay", "context ID", "profile --duration N", "benchmark --render --frames N", "mcp", "build windows --release | --dev"];
@@ -115,6 +116,7 @@ internal static class Program
     internal static int Print(object obj) { Console.WriteLine(Wire.Text(obj)); return 0; }
 }
 
+#endif
 internal sealed partial class Host(Project p, Session s, string state, string file)
 {
     internal Project Project => p;
@@ -151,7 +153,9 @@ internal sealed partial class Host(Project p, Session s, string state, string fi
                     _ => throw new ArgumentException("Expected world, entity or pixel")
                 };
 #if !PLAYER
+#if WINDOWS
             case "video": return Player.Video(s, this, a);
+#endif
             case "support": return Diagnostics.Handle(p, s, state, a);
 #endif
             case "actions": return s.Game.Actions;
@@ -178,7 +182,11 @@ internal sealed partial class Host(Project p, Session s, string state, string fi
                 return new { branch = s.Branch, tick = game.Tick, hash = game.Hash(), matchesHead = game.Tick == s.Game.Tick && game.Hash() == s.Game.Hash(), world = game.Inspect(0) };
             case "capture":
                 if (a.Get("camera") is not (null or "overview")) throw new ArgumentException("Unknown camera");
+#if WINDOWS
                 if (a.Has("ui")) return Player.Preview(s, this, w, h, a);
+#else
+                if (a.Has("ui")) throw new NotSupportedException("UI captures require Forge Studio on Windows");
+#endif
                 return Frames.Capture(s, state, w, h, p.Design, a.Int("angle", 0) * MathF.PI / 180, Math.Clamp(a.Int("zoom", 100), 30, 400) / 100f);
             case "context": return ProjectGraph.Context(p.Root, s.Game, s.Branch, a[1]);
             case "validate": return ProjectGraph.Validate(p.Root);

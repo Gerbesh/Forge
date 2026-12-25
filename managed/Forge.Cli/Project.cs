@@ -88,7 +88,7 @@ internal sealed class Project : IDisposable
 #endif
         byte[] binary = File.ReadAllBytes(Module);
         var identity = new StringBuilder(text).Append(Wire.Digest(binary));
-        foreach (var library in new[] { "Forge.SDK.dll", "forge_core.dll", "forge_renderer.dll", "forge_modules.dll" })
+        foreach (var library in new[] { "Forge.SDK.dll", Native("core"), Native("renderer"), Native("modules") })
             identity.Append(Wire.Digest(File.ReadAllBytes(Path.Combine(Home, library))));
         foreach (string area in ContentFolders)
         {
@@ -103,6 +103,8 @@ internal sealed class Project : IDisposable
         if (!typeof(IGame).IsAssignableFrom(entry)) throw new InvalidDataException("Entry does not implement Forge.IGame");
         Create = () => { var instance = (IGame)Activator.CreateInstance(entry)!; instance.Configure(Design.Content); return instance; };
     }
+    internal static string Native(string crate) => OperatingSystem.IsWindows() ? $"forge_{crate}.dll"
+        : $"libforge_{crate}." + (OperatingSystem.IsMacOS() ? "dylib" : "so");
 #if !PLAYER
     // All module builds of this source tree share the MSBuild obj directory.
     // Concurrent readers wait for the owner and then check the artifact again.
@@ -112,7 +114,8 @@ internal sealed class Project : IDisposable
         while (true)
         {
             try { return new FileStream(Path.Combine(directory, "compile.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
-            catch (IOException e) when ((e.HResult & 65535) is 32 or 33 && wait.Elapsed.TotalSeconds < 60)
+            catch (IOException e) when ((OperatingSystem.IsWindows() ? (e.HResult & 65535) is 32 or 33
+                : (e.HResult & 65535) is 11 or 35) && wait.Elapsed.TotalSeconds < 60)
             { Thread.Sleep(60); }
         }
     }

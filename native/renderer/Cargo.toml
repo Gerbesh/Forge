@@ -14,5 +14,8 @@ pollster = "0.4"
 glam = "0.30"
 bytemuck = "1"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+wgpu = { version = "24.0.5", default-features = false, features = ["metal"] }
+
 [profile.release]
 opt-level = 2

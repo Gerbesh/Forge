@@ -108,6 +108,7 @@ internal sealed class StudioDesign
         foreach (var id in Card.Actions)
             if (game.Actions.Count(a => a.Id == id && !a.TakesCell) != 1)
                 throw new InvalidDataException($"ui/order.json {id}: expected one keyboard action");
+#if WINDOWS
         // Use the same typeface and bounds as the interactive card. No GPU is opened.
         using var bitmap = new Bitmap(1, 1);
         using var g = Graphics.FromImage(bitmap);
@@ -130,5 +131,6 @@ internal sealed class StudioDesign
             foreach (string key in new[] { "actor", "cargo", "pickup", "desk", "rack", "floor", "scenery" }.Where(d.ContainsKey)) Fit(key, 24, 270, 36, true);
             foreach (string key in new[] { "idle", "blocked", "carrying", "collect", "delivered" }.Where(d.ContainsKey)) Fit(key, 17, 270, 30, true);
         }
+#endif
     }
 }

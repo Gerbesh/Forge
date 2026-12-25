@@ -108,8 +108,10 @@ internal sealed class Mcp(IReadOnlyList<ActionSpec> actions)
             Number("x", 0, 4095, true, true), Number("y", 0, 4095, true, true), Token("frame", true, false, 160), Branch),
         new("forge_capture", "Render an offscreen frame and return its reference for pixel inspection.", ["capture"],
             Number("width", 16, 4096), Number("height", 16, 4096), Branch),
+#if WINDOWS
         new("forge_capture_ui", "Inspect an offscreen game screen including controls.", ["capture","--ui"],
             Number("width",960,4096), Number("height",540,2160), Branch),
+#endif
         new("forge_design","Read the active project revision, light, navigation, locale and focus order.",["design"]),
         new("forge_compare","Compare two branches without switching, including next differing inputs.",["compare"],
             Token("left",true,true),Token("right",true,true)),

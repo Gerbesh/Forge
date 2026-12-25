@@ -343,7 +343,7 @@ impl Gpu {
     pub fn new() -> Result<Self, String> {
         let instance = Instance::new(
             &InstanceDescriptor {
-                backends: Backends::VULKAN | Backends::DX12,
+                backends: Backends::VULKAN | Backends::DX12 | Backends::METAL,
                 ..Default::default()
             }
             .with_env(),

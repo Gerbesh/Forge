@@ -281,6 +281,7 @@ internal sealed partial class Player : Form
         using var bmp = new Bitmap(w, height);
         using var g = Graphics.FromImage(bmp);
         PaintBoard(g, w, height, true);
-        return Frames.Store(session, h.State, World, view, angle, zoom, selected, bmp, viewport, elements.ToArray());
+        var overlay = new FrameOverlay(bmp.Width,bmp.Height,path => bmp.Save(path,System.Drawing.Imaging.ImageFormat.Png));
+        return Frames.Store(session, h.State, World, view, angle, zoom, selected, overlay, viewport, elements.ToArray());
     }
 }

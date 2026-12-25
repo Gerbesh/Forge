@@ -1,11 +1,14 @@
+using System.Drawing;
+#if WINDOWS
 using System.Drawing.Imaging;
+#endif
 using System.IO.Compression;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 namespace Forge;
 
-internal sealed class View
+internal sealed partial class View
 {
     [DllImport("forge_renderer")] static extern unsafe int forge_render_frame(uint w, uint h, Vertex* v, uint count, float* camera, byte* pixels, uint* ids, float* depth, float* light,uint flags,byte* grade,uint gradeLength);
     static readonly float[] Neutral = [1, 1, 1, 1, 1, 1, 1, 1];
@@ -67,6 +70,7 @@ internal sealed class View
                     throw new InvalidOperationException(Marshal.PtrToStringUTF8(forge_renderer_error()));
         }
     }
+#if WINDOWS
     public unsafe void Draw(Graphics g, Rectangle dest)
     {
         fixed (byte* data = Bgra)
@@ -84,11 +88,13 @@ internal sealed class View
             image.Save(file, ImageFormat.Png);
         }
     }
+#endif
     public uint Pick(int x, int y) => x >= 0 && y >= 0 && x < Width && y < Height ? Ids[y * Width + x] : 0;
 }
 
 // A capture is immutable. It can still be inspected when the game and camera have moved.
 internal record Layout(string Name, int X, int Y, int Width, int Height);
+internal record FrameOverlay(int Width, int Height, Action<string> Save);
 internal static class Frames
 {
     public static object Capture(Session s, string root, int w, int h, StudioDesign design, float angle = 0, float zoom = 1, uint selected = 0)
@@ -98,7 +104,7 @@ internal static class Frames
         return Store(s, root, s.Game, view, angle, zoom, selected, null, new(0, 0, w, h), []);
     }
     internal static object Store(Session s, string root, IGame game, View view, float angle, float zoom, uint selected,
-        Bitmap? canvas, Rectangle viewport, Layout[] ui)
+        FrameOverlay? canvas, Rectangle viewport, Layout[] ui)
     {
         int w = view.Width, h = view.Height;
         var id = $"{s.Branch}-{game.Tick}-{Guid.NewGuid():N}";
@@ -106,7 +112,7 @@ internal static class Frames
         Directory.CreateDirectory(path);
         string png = Path.Combine(path, "color.png");
         if (canvas == null) view.Png(png);
-        else canvas.Save(png, ImageFormat.Png);
+        else canvas.Save(png);
         // A covered object is not selectable. Never return a sample location
         // that resolves to the comparison panel or a toolbar button.
         var visible = ui.Length == 0 ? view.Ids : (uint[])view.Ids.Clone();

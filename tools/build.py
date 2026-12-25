@@ -46,8 +46,8 @@ def main():
             stamp.touch()
     for name in ('depot','cleanup','orbit','line'):
         copy_template(name)
-def copy_template(name):
-    template=root/'out/cli/templates'/name
+def copy_template(name, destination=root/'out/cli/templates'):
+    template=destination/name
     sample=root/'samples'/name
     for folder,dirs,files in os.walk(sample):
         dirs[:]=[d for d in dirs if d not in {'bin','obj','.forge','dist','.git'}]
