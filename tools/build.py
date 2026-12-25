@@ -18,7 +18,7 @@ def compile_native(name):
         run('cargo','build','--release','--locked',cwd=crate)
     return dll
 def main():
-    dlls=[compile_native('core'),compile_native('renderer')]
+    dlls=[compile_native(name) for name in ('core','renderer','modules')]
     managed=root/'managed'
     sources=[p for p in managed.rglob('*') if p.suffix in ('.cs','.csproj','.props') and 'obj' not in p.parts and 'bin' not in p.parts]+dlls+[root/'global.json',root/'LICENSE', Path(__file__),root/'tools/notices.py']
     sources.extend(p for folder in ('ui','localization','materials') for p in (root/'samples/depot'/folder).glob('*.json'))
@@ -44,7 +44,7 @@ def main():
                     if src.name.lower().startswith(('license','third-party-notices')):
                         shutil.copy2(src,notice_dir/(package+'-'+src.name))
             stamp.touch()
-    for name in ('depot','cleanup'):
+    for name in ('depot','cleanup','orbit'):
         copy_template(name)
 def copy_template(name):
     template=root/'out/cli/templates'/name

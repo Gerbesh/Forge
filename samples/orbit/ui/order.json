@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "locale": "ru",
+  "navigation": "astar",
+  "light": "day",
+  "accent": "#91F9BE",
+  "actionHeight": 47,
+  "actionGap": 9,
+  "actionSize": 16,
+  "primary": "center",
+  "waiting": "center",
+  "actions": [
+    "left",
+    "center",
+    "right"
+  ],
+  "focus": [
+    "left",
+    "center",
+    "right"
+  ]
+}

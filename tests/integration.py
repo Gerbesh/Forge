@@ -9,7 +9,7 @@ import tempfile
 
 ROOT=Path(__file__).resolve().parents[1]
 CLI=ROOT/'out/cli/forge.exe'
-REVIEW=ROOT/'out/review'
+REVIEW=ROOT/'out/review-0.3.0'
 
 def invoke(*args,project=None,ok=True):
     command=[CLI,*map(str,args)]

@@ -1,0 +1,23 @@
+{
+  "ticks": 240,
+  "commands": [
+    {
+      "at": 0,
+      "input": {
+        "action": "center"
+      }
+    },
+    {
+      "at": 80,
+      "input": {
+        "action": "left"
+      }
+    },
+    {
+      "at": 160,
+      "input": {
+        "action": "right"
+      }
+    }
+  ]
+}

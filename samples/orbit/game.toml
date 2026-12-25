@@ -1,0 +1,8 @@
+[game]
+id = "orbit"
+version = "0.3.0"
+engine = "0.3.0"
+schema = 1
+entry = "Orbit.DropGame"
+seed = 19
+ticks_per_second = 20
