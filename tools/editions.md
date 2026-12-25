@@ -9,7 +9,7 @@
 | Пакет | Канал | Что входит |
 | --- | --- | --- |
 | Demo | demo | Depot |
-| Full | stable | Depot, Cleanup и Orbit при наличии в исходной поставке |
+| Full | stable | Depot и Cleanup, а также Orbit и Line при наличии в исходной поставке |
 | Playtest | internal | Только Cleanup |
 | aurora | dlc | «Полярная смена» для Full |
 
@@ -19,24 +19,24 @@
 
 ## Проверка готовой поставки
 
-Выполните из корня Forge. Для версии 0.2.0 замените имя каталога. В ней отсутствуют Orbit и модуль `forge_modules.dll`.
+Выполните из корня Forge. Для версии 0.2.0 замените имя каталога. В ней отсутствуют Orbit, Line и модуль `forge_modules.dll`.
 
 ```powershell
-python -B tools/editions.py preflight out/Forge-0.3.0 --platform windows-x64 --module wgpu --module modules
-python -B tools/editions.py rehearse out/Forge-0.3.0 --smoke
+python -B tools/editions.py preflight out/Forge-0.4.0 --platform windows-x64 --module wgpu --module modules
+python -B tools/editions.py rehearse out/Forge-0.4.0 --smoke
 python -B tests/editions_test.py
 ```
 
-`preflight` проверяет допустимую пару платформы и модулей до записи файлов. Поддержаны `player`, `dotnet`, `core`, `wgpu` и для 0.3.0 модуль `modules`. Проверяются заголовки x64 нативных файлов, целевая среда .NET, состав, контракты и режим сборки. Платформы за пределами Windows x64 и неизвестные модули отклоняются.
+`preflight` проверяет допустимую пару платформы и модулей до записи файлов. Поддержаны `player`, `dotnet`, `core`, `wgpu` и для 0.4.0 модуль `modules`. Проверяются заголовки x64 нативных файлов, целевая среда .NET, состав, контракты и режим сборки. Платформы за пределами Windows x64 и неизвестные модули отклоняются.
 
 `rehearse` проводит переход Demo → Full → Full+aurora → Full → Demo и проверяет сохранность записей. По умолчанию исполняемые файлы не запускаются. Только для доверенного комплекта из `out` добавьте `--smoke`. Тогда каждое подготовленное приложение отрисует кадр без окна и звука. Отдельная временная копия проверочной CLI из Studio воспроизведёт запись Depot перед переходами и после каждого шага. Для этого используется копия игрового проекта с изолированной сессией. Приложения из `out` напрямую не запускаются.
 
-В результате ожидаются `rollbackVerified: true`, последовательность `sequence` и одинаковый SHA-256 файла сессии во всех состояниях. С `--smoke` дополнительно возвращаются список успешно запущенных игроков и `sessionReplay` с хешем восстановленного мира. У версии 0.2.0 пять запусков, при наличии Orbit их шесть.
+В результате ожидаются `rollbackVerified: true`, последовательность `sequence` и одинаковый SHA-256 файла сессии во всех состояниях. С `--smoke` дополнительно возвращаются список успешно запущенных игроков и `sessionReplay` с хешем восстановленного мира. У версии 0.2.0 пять запусков, у 0.3.0 с Orbit их шесть, у 0.4.0 с Orbit и Line их семь.
 
 ## Проверка по шагам
 
 ```powershell
-$run = python -B tools/editions.py prepare out/Forge-0.3.0 | ConvertFrom-Json
+$run = python -B tools/editions.py prepare out/Forge-0.4.0 | ConvertFrom-Json
 $run.root
 python -B tools/editions.py status $run.channel
 python -B tools/editions.py upgrade $run.channel Full
@@ -53,10 +53,10 @@ python -B tools/editions.py status $run.channel
 ## Локальные ZIP для игроков
 
 ```powershell
-$report = python -B tools/editions.py rehearse out/Forge-0.3.0 --smoke
+$report = python -B tools/editions.py rehearse out/Forge-0.4.0 --smoke
 if ($LASTEXITCODE -ne 0) { throw 'Rehearsal failed' }
 $report | Set-Content -Encoding utf8 -LiteralPath 'out/editions.json'
 python -B tools/export_editions.py out/editions.json
 ```
 
-Сохраните отчёт целиком. Экспортёр повторно проверяет манифесты с диска, сравнивает содержимое архивов по SHA-256 и создаёт `out/Editions-0.3.0` с четырьмя ZIP и `SHA256SUMS.txt`. Если каталог уже есть, команда завершится с ошибкой и сохранит исходный выпуск. Для запуска распакуйте нужный ZIP целиком и откройте `players/<игра>/ForgePlayer.exe` в папке издания.
+Сохраните отчёт целиком. Экспортёр повторно проверяет манифесты с диска, сравнивает содержимое архивов по SHA-256 и создаёт `out/Editions-0.4.0` с четырьмя ZIP и `SHA256SUMS.txt`. Если каталог уже есть, команда завершится с ошибкой и сохранит исходный выпуск. Для запуска распакуйте нужный ZIP целиком и откройте `players/<игра>/ForgePlayer.exe` в папке издания.

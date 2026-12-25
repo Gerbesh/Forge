@@ -2,20 +2,20 @@
 
 `tools/channel.py` сравнивает два готовых комплекта Forge. Все новые файлы находятся в `.work/channels/<id>`. Скрипт читает исходные каталоги, не запускает программы из комплектов, не обращается в сеть и не меняет профиль Windows. Для проверки достаточно Python 3.11 или новее со стандартной библиотекой.
 
-## Обновление 0.1.0 → 0.2.0 и возврат
+## Обновление 0.3.0 → 0.4.0 и возврат
 
-В корне Forge должны лежать распакованные `out/Forge-0.1.0` и `out/Forge-0.2.0`. Для учебных копий можно использовать подкаталог `.work` за пределами `.work/channels`. Последний компонент пути должен иметь вид `Forge-X.Y.Z`. В обоих комплектах нужны `Studio/forge.exe` и `Depot/ForgePlayer.exe`.
+В корне Forge должны лежать распакованные `out/Forge-0.3.0` и `out/Forge-0.4.0`. Для учебных копий можно использовать подкаталог `.work` за пределами `.work/channels`. Последний компонент пути должен иметь вид `Forge-X.Y.Z`. В обоих комплектах нужны `Studio/forge.exe` и `Depot/ForgePlayer.exe`.
 
 ```powershell
-python -B tools/channel.py rehearse out/Forge-0.1.0 out/Forge-0.2.0
+python -B tools/channel.py rehearse out/Forge-0.3.0 out/Forge-0.4.0
 ```
 
-Команда создаёт новый стенд, устанавливает обновление, проверяет его, возвращает предыдущую версию и снова проверяет её. В JSON итогов `apply.version` должен равняться `0.2.0`, `rollback.version` — `0.1.0`, оба поля `verified` — `true`. Поле `payloadBytes` показывает объём добавленных или изменённых файлов, `targetBytes` — размер полного целевого комплекта. Метаданные пакета в эти размеры не входят.
+Команда создаёт новый стенд, устанавливает обновление, проверяет его, возвращает предыдущую версию и снова проверяет её. В JSON итогов `apply.version` должен равняться `0.4.0`, `rollback.version` — `0.3.0`, оба поля `verified` — `true`. Поле `payloadBytes` показывает объём добавленных или изменённых файлов, `targetBytes` — размер полного целевого комплекта. Метаданные пакета в эти размеры не входят.
 
 ## Те же действия по отдельности
 
 ```powershell
-$plan = python -B tools/channel.py prepare out/Forge-0.1.0 out/Forge-0.2.0 | ConvertFrom-Json
+$plan = python -B tools/channel.py prepare out/Forge-0.3.0 out/Forge-0.4.0 | ConvertFrom-Json
 $plan.root
 python -B tools/channel.py status $plan.channel
 python -B tools/channel.py apply $plan.channel
