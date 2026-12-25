@@ -7,6 +7,7 @@ import statistics
 import struct
 import subprocess
 import sys
+import tempfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,7 +30,9 @@ def digest(path):
 def compare_tree(archive, build):
     # Enumerate the local tree first. Never construct file paths from ZIP entries.
     paths={p.relative_to(build.parent).as_posix():p for p in build.rglob('*') if p.is_file()}
-    assert len(archive.infolist())==len(paths) and set(archive.namelist())==set(paths), 'Archive inventory differs'
+    assert len(archive.infolist())==len(paths) and set(archive.namelist())==set(paths), (
+        'Archive inventory differs. To verify the original ZIP independently of local sessions, '
+        'run python -B tests/verify04.py audit-zip')
     verified={}
     for name,path in paths.items():
         assert path.resolve().is_relative_to(build.resolve()) and not path.is_symlink(), name
@@ -86,10 +89,27 @@ def main():
         raise RuntimeError('Assertions required')
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--reference',type=Path,help='Compare ZIPs and videos to a trusted checksum list')
+    parser.add_argument('--from-zip',action='store_true',help='Use a fresh extraction of the pinned release')
     args=parser.parse_args()
     build = OUT / ('Forge-' + VERSION)
     archive = build.with_name(build.name+'.zip')
     sha = digest(archive)
+    if not args.from_zip:
+        return verify(args,build,archive,sha)
+    if not args.reference:
+        parser.error('--from-zip requires a trusted --reference')
+    entries=[line.split() for line in args.reference.read_text('ascii').splitlines()]
+    assert [checksum for checksum,name in entries if name==archive.name]==[sha], 'Unexpected release ZIP'
+    (ROOT/'.work').mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=ROOT/'.work',prefix='Audit ') as scratch:
+        clean=Path(scratch)/build.name
+        with zipfile.ZipFile(archive) as z:
+            assert all((Path(scratch)/n).resolve().is_relative_to(clean) for n in z.namelist())
+            z.extractall(scratch)
+        verify(args,clean,archive,sha)
+
+
+def verify(args,build,archive,sha):
     portable = read(REVIEW/'portable.json')
     assert sha == portable['sha256'] == archive.with_suffix('.zip.sha256').read_text('ascii').split()[0]
     assert portable['reports']==8 and not portable['sdkOnPath']
@@ -233,7 +253,7 @@ def main():
     if args.reference:
         items=[line.split() for line in args.reference.read_text('ascii').splitlines()]
         assert len(items)==len(artifacts) and {name:value for value,name in items}==artifacts, 'Release checksum mismatch'
-    target=REVIEW/'release-0.4.0.json'
+    target=REVIEW/('release-0.4.0-zip.json' if args.from_zip else 'release-0.4.0.json')
     target.write_text(json.dumps(summary,indent=2),encoding='utf-8')
     print(target)
 

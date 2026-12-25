@@ -64,10 +64,11 @@ def run(cmd, target=None):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action',choices=['plan','collect','audit'],nargs='?',default='plan')
+    parser.add_argument('action',choices=['plan','collect','audit','audit-zip'],nargs='?',default='plan')
     args=parser.parse_args()
-    if args.action=='audit':
-        run([*PY,'tests/release_check.py','--reference','docs/RELEASE-0.4.sha256'])
+    if args.action in ('audit','audit-zip'):
+        flags=['--from-zip'] if args.action=='audit-zip' else []
+        run([*PY,'tests/release_check.py','--reference','docs/RELEASE-0.4.sha256',*flags])
         return
     jobs=list(steps())
     if args.action=='plan':

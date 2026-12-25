@@ -89,7 +89,8 @@ def verify(archive):
                 print(mode, w, result['postedKeys'], result['exitCode'], flush=True)
         if any((root/name/'.forge').exists() for name in ['Depot','Cleanup','Orbit','Line']):
             raise RuntimeError('Player created a development session')
-    target=ROOT/'out/review-0.4.0/portable.json'
+    # A local build should never replace the release evidence for a different ZIP.
+    target=ROOT/'out'/('review-'+archive.stem.removeprefix('Forge-'))/'portable.json'
     target.parent.mkdir(exist_ok=True,parents=True)
     target.write_text(json.dumps(data,indent=2),encoding='utf-8')
     print(target)
