@@ -1,0 +1,67 @@
+# Forge Runner
+
+Консольный хост для Windows, Linux и macOS. Запускает проект по `game.toml`, загружает его C# и использует общие со Studio планировщик, симуляцию, рендерер и инструменты MCP. Команды возвращают JSON. Для графического окна и проверки размеров текста нужна Windows Studio.
+
+## Подготовка
+
+В корне исходников выполните следующие команды. Нужны Python 3.11+, Rust со сборочной цепочкой C и [.NET SDK](../../global.json). На Linux и macOS замените `python` на `python3`, если это имя интерпретатора. Сборка использует три Cargo.lock. Установка чужих игр или адаптеров не требуется.
+
+```sh
+python -B tools/build_runner.py
+dotnet out/runner/Forge.Runner.dll doctor
+dotnet out/runner/Forge.Runner.dll create coast --sample line
+dotnet out/runner/Forge.Runner.dll validate --project coast
+dotnet out/runner/Forge.Runner.dll scenario ferry --project coast --session trial
+```
+
+Создание сохраняет существующие папки. Для повторной игры выберите новое имя сеанса. Если нужен другой шаблон, замените `line` на `depot`, `cleanup` или `orbit`.
+
+| Проект | Сценарий | Последний шаг | Ожидаемый результат |
+| --- | --- | ---: | --- |
+| depot | delivery | 120 | Одна доставка |
+| cleanup | exit | 320 | 75% довольных посетителей |
+| cleanup | cafe | 320 | 56% довольных посетителей |
+| orbit | orbit | 240 | 84 очка |
+| line | ferry | 310 | 26 человек на пароме |
+
+Сценарий описан в `scenarios/<имя>.json`. Ввод применяется перед следующим шагом, поэтому несколько команд с одинаковым `at` сохраняют порядок. Команда `scenario` сверяет результат с повтором от начала перед сохранением. Поездка заканчивается на шаге 300, ещё 10 шагов входят в проверку сценария.
+
+## Сравнение двух решений
+
+Вернитесь за шаг до открытия выбора на рынке. Возьмите семь пассажиров на первой остановке и пропустите вторую.
+
+```sh
+dotnet out/runner/Forge.Runner.dll fork market --tick 99 --project coast --session trial
+dotnet out/runner/Forge.Runner.dll simulate --ticks 1 --project coast --session trial
+dotnet out/runner/Forge.Runner.dll command board --project coast --session trial
+dotnet out/runner/Forge.Runner.dll simulate --ticks 120 --project coast --session trial
+dotnet out/runner/Forge.Runner.dll command pass --project coast --session trial
+dotnet out/runner/Forge.Runner.dll simulate --ticks 80 --project coast --session trial
+dotnet out/runner/Forge.Runner.dll compare A market --project coast --session trial
+```
+
+В результате `left.score` будет 26, `right.score` будет 19. Команда `replay` на текущей ветке подтверждает `matchesHead`. Сеансы лежат в `.forge/runner/<RID>/<имя>` внутри проекта, отдельно от сеансов Studio. Контракт зависит от бинарных файлов. Для сравнения разных ОС используйте [переносимый отчёт](../../tools/triage.md), а для старой записи с другой сборкой — подходящий исполняемый файл.
+
+## Кадр и пиксель
+
+```sh
+dotnet out/runner/Forge.Runner.dll capture --width 1920 --height 1080 --light dusk --project coast --session trial
+```
+
+В ответе `png` указывает путь к изображению. Возьмите координаты `x` и `y` из `pixels["71"]` и идентификатор `frame`. Подставьте их в `inspect pixel X Y --frame ID --project coast --session trial` после имени программы. Ответ относится к трамваю на шаге 300, даже если продолжить игру. Допустимы `--view normals`, `--view depth`, `--view ao` и `--view light`. Для включения свечения укажите `--bloom on` в цветном режиме.
+
+Внеэкранной съёмке нужен адаптер wgpu. На Windows доступны Vulkan и DX12, на Linux — Vulkan, на macOS сборка включает Metal. Доступность адаптера на конкретном компьютере проверяется вызовом `capture`. Для команд симуляции устройство графики не открывается.
+
+## MCP и тесты
+
+В клиенте с транспортом stdio запустите `dotnet`. Аргументы — абсолютный путь к `out/runner/Forge.Runner.dll`, `mcp`, `--project`, абсолютный путь проекта, `--session`, `agent1`. Один процесс владеет сессией. Есть 14 инструментов, включая чтение сущностей, захват мира, ветвление и повтор. Съёмка панели WinForms, `--live`, F5 и упаковка оконного плеера остаются в Studio. Загружайте только доверенные проекты. При наличии `Game.csproj` хост запускает MSBuild и исполняет C#.
+
+```sh
+python -B tests/check_platform.py
+python -B tests/runner_test.py
+python -B tests/runner_test.py --render
+python -B tests/support_case.py
+python -B tests/support_load.py
+```
+
+`--render` проверяет PNG, контрольные суммы блоков, распаковку пикселей и выбор объекта в Full HD и QHD. Испытания [симуляции](../../.github/workflows/simulation.yml) и [консольного хоста](../../.github/workflows/runner.yml) запускаются отдельно. В CI графику проверяет Linux с программным Vulkan.

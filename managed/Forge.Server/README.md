@@ -4,7 +4,7 @@
 
 ## Запуск
 
-В Windows x64 нужны .NET 10 и собранное ядро Forge. Сборка берёт `forge_core.dll` из `native/core/target/release` либо из `out/cli`. Если обеих копий нет, сначала выполните из корня проекта `cargo build --manifest-path native/core/Cargo.toml --release --locked --offline` с подготовленным кешем Cargo.
+Нужны .NET SDK по [global.json](../../global.json) и Rust. Из корня проекта соберите ядро командой `cargo build --manifest-path native/core/Cargo.toml --release --locked`. Сборка берёт библиотеку из `native/core/target/release` или `out/cli`. На Windows ожидается `forge_core.dll`, на Linux — `libforge_core.so`, на macOS — `libforge_core.dylib`. [Автотест](../../tests/check_platform.py) запускает сервер также из отдельной папки после `dotnet publish`.
 
 ```powershell
 dotnet build managed/Forge.Server -c Release
