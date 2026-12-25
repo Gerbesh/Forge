@@ -2,6 +2,7 @@
 pub const FLAT: u32 = 1 << 8;
 pub const BLOOM: u32 = 1 << 9;
 pub const SHADOW_FLAGS: u32 = 1 << 10;
+pub const GRADE_MODE: u32 = 0xff << 16;
 pub const PASS_COUNT: usize = 6;
 pub type Profile = [f64; PASS_COUNT + 1];
 pub const NO_TIMES: Profile = [-1.; PASS_COUNT + 1];

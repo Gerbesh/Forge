@@ -46,11 +46,16 @@ try
             throw new Exception($"Perspective projection failed at {projected}");
         try { renderer.Draw(w,h,default(Matrix4x4)); throw new Exception("Accepted a singular matrix"); }
         catch (ArgumentException) { }
-        renderer.Grade = "return select(rgb, vec3f(0.), all(scene.origin_scale == vec4f(144.,0.,-72.,0.4)));";
+        renderer.Grade = "return select(rgb, vec3f(0.), all(scene.origin_scale == vec4f(144.,0.,-72.,0.4)) && scene.options.y == 255u);";
+        renderer.GradeMode = 255;
         renderer.Draw(w,h,camera,actor);
         int pixel = 4*((int)projected.X + (int)projected.Y*w);
         if (renderer.Pixels.Slice(pixel,3).ContainsAnyExcept((byte)0))
             throw new Exception("Grade not applied");
+        renderer.GradeMode = 0;
+        renderer.Draw(w,h,camera,actor);
+        if (!renderer.Pixels.Slice(pixel,3).ContainsAnyExcept((byte)0))
+            throw new Exception("Stale grade mode");
         renderer.Grade = "";
         renderer.Draw(w,h,camera,actor);
         if (!renderer.Pixels.Slice(pixel,3).ContainsAnyExcept((byte)0))

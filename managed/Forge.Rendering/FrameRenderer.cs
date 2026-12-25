@@ -54,6 +54,9 @@ public sealed class FrameRenderer
     /// <summary>Direction from the surface towards the sun.</summary>
     public Vector3 SunDirection { get; set; } = new(-.56f, 1, .37f);
     public PointLight[] Lights { get; set; } = [];
+    /// <summary>Per-frame scene.options.y value in the WGSL grade. Switching
+    /// modes reuses the pipeline and all render targets.</summary>
+    public byte GradeMode { get; set; }
     string gradeSource = "";
     byte[] gradeBytes = [];
     /// <summary>Optional WGSL body for grade(rgb: vec3f, uv: vec2f) -> vec3f.
@@ -179,7 +182,7 @@ public sealed class FrameRenderer
         fixed (byte* grade = gradeBytes) fixed (PointLight* lamps = points)
             if (forge_render_lights((uint)width, (uint)height, v, (uint)count, (float*)&vp, px,
                     picking ? map : null, picking ? z : null, light,
-                    (Bloom ? 512u : 0u) | (UseShadowFlags ? 1024u : 0u), grade,
+                    (Bloom ? 512u : 0u) | (UseShadowFlags ? 1024u : 0u) | ((uint)GradeMode << 16), grade,
                     (uint)gradeBytes.Length, (float*)&normalization, (float*)&sun, lamps, (uint)points.Length) != 0)
                 throw new InvalidOperationException(Marshal.PtrToStringUTF8(forge_renderer_error()));
         readable = picking;

@@ -7,6 +7,8 @@ struct Scene {
     sun_rgb_intensity: vec4f,
     ambient_rgb_exposure: vec4f,
     origin_scale: vec4f,
+    lamps: array<vec4f, 64>,
+    options: vec4u,
 };
 @group(0) @binding(0) var<uniform> scene: Scene;
 @group(0) @binding(1) var color: texture_2d<f32>;

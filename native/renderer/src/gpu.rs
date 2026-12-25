@@ -584,6 +584,7 @@ impl Gpu {
         data[56..64].copy_from_slice(&lighting);
         data[64..68].copy_from_slice(&origin_scale);
         data[OPTIONS] = f32::from_bits(self.flags & crate::graph::SHADOW_FLAGS);
+        data[OPTIONS + 1] = f32::from_bits((self.flags & crate::graph::GRADE_MODE) >> 16);
         for (dst, src) in data[68..OPTIONS]
             .as_chunks_mut::<8>()
             .0
