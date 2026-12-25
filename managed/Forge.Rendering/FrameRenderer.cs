@@ -11,10 +11,10 @@ public readonly record struct PointLight(Vector3 Position, float Range, Vector3 
 /// Returned pixel buffers are valid until Draw is called again. Pixel coordinates start at the top left.</summary>
 public sealed class FrameRenderer
 {
-    [DllImport("forge_renderer")] static extern unsafe int forge_render_lights(uint w, uint h,
+    [DllImport("forge_renderer")] static extern unsafe int forge_render_stream(uint w, uint h,
         Vertex* v, uint count, float* camera, byte* pixels, uint* ids, float* depth,
         float* light, uint flags, byte* grade, uint gradeLength, float* originScale,
-        float* sun, PointLight* lamps, uint lampCount);
+        float* sun, PointLight* lamps, uint lampCount,uint fixedCount,ulong revision,Vector4* parameters);
     [DllImport("forge_renderer")] static extern IntPtr forge_renderer_info();
     [DllImport("forge_renderer")] static extern IntPtr forge_renderer_error();
     [DllImport("forge_renderer")] static extern double forge_gpu_ms();
@@ -28,6 +28,8 @@ public sealed class FrameRenderer
     const int MaxVertices = 6_000_000;
     Vertex[] buffer = [];
     int staticCount;
+    static long nextRevision;
+    ulong revision;
     Vector3 origin;
     float scale = 1;
     Matrix4x4 projection, inverse, lastCamera;
@@ -57,6 +59,8 @@ public sealed class FrameRenderer
     /// <summary>Per-frame scene.options.y value in the WGSL grade. Switching
     /// modes reuses the pipeline and all render targets.</summary>
     public byte GradeMode { get; set; }
+    /// <summary>Four finite values available in WGSL as scene.grade_parameters.</summary>
+    public Vector4 GradeParameters { get; set; }
     string gradeSource = "";
     byte[] gradeBytes = [];
     /// <summary>Optional WGSL body for grade(rgb: vec3f, uv: vec2f) -> vec3f.
@@ -68,8 +72,8 @@ public sealed class FrameRenderer
         {
             ArgumentNullException.ThrowIfNull(value);
             if (value == gradeSource) return;
-            if (System.Text.Encoding.UTF8.GetByteCount(value) > 8192)
-                throw new ArgumentOutOfRangeException(nameof(value), "Grade exceeds 8192 UTF-8 bytes");
+            if (System.Text.Encoding.UTF8.GetByteCount(value) > 16384)
+                throw new ArgumentOutOfRangeException(nameof(value), "Grade exceeds 16384 UTF-8 bytes");
             gradeBytes = System.Text.Encoding.UTF8.GetBytes(value);
             gradeSource = value;
             canReplay = false;
@@ -90,6 +94,7 @@ public sealed class FrameRenderer
         staticCount = vertices.Length;
         Ensure(staticCount);
         Copy(vertices, 0);
+        revision = (ulong)System.Threading.Interlocked.Increment(ref nextRevision);
     }
 
     static void Validate(int count)
@@ -172,6 +177,7 @@ public sealed class FrameRenderer
         int n = width * height;
         Vector4 normalization = new(origin, scale);
         var sun = SunDirection;
+        var parameters = GradeParameters;
         var points = Lights;
         if (points.Length > 32) throw new ArgumentOutOfRangeException(nameof(Lights));
         readable = false;
@@ -180,10 +186,11 @@ public sealed class FrameRenderer
         fixed (Vertex* v = buffer) fixed (byte* px = bgra) fixed (uint* map = ids)
         fixed (float* z = depth) fixed (float* light = Lighting)
         fixed (byte* grade = gradeBytes) fixed (PointLight* lamps = points)
-            if (forge_render_lights((uint)width, (uint)height, v, (uint)count, (float*)&vp, px,
+            if (forge_render_stream((uint)width, (uint)height, v, (uint)count, (float*)&vp, px,
                     picking ? map : null, picking ? z : null, light,
                     (Bloom ? 512u : 0u) | (UseShadowFlags ? 1024u : 0u) | ((uint)GradeMode << 16), grade,
-                    (uint)gradeBytes.Length, (float*)&normalization, (float*)&sun, lamps, (uint)points.Length) != 0)
+                    (uint)gradeBytes.Length, (float*)&normalization, (float*)&sun, lamps, (uint)points.Length,
+                    (uint)staticCount, revision, &parameters) != 0)
                 throw new InvalidOperationException(Marshal.PtrToStringUTF8(forge_renderer_error()));
         readable = picking;
     }

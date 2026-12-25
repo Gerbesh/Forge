@@ -9,6 +9,7 @@ struct Scene {
     origin_scale: vec4f,
     lamps: array<vec4f, 64>,
     options: vec4u,
+    grade_parameters: vec4f,
 };
 @group(0) @binding(0) var<uniform> scene: Scene;
 @group(0) @binding(1) var color: texture_2d<f32>;

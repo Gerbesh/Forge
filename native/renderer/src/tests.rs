@@ -391,6 +391,7 @@ fn bloom_grade_reloads_and_rejects_bad_flags_and_invalid_edits() {
         (graph::FLAT | graph::SHADOW_FLAGS, code),
         (flag | 5, code),
         (flag, "return does_not_exist;"),
+        (flag, "return rgb; } fn injected() {"),
     ] {
         let mut pixels = vec![111; 1920 * 1080 * 4];
         let result = unsafe {

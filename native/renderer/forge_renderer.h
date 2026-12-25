@@ -38,7 +38,7 @@ int32_t forge_render_lit(uint32_t width, uint32_t height,
    omits it from the shadow map. All three vertices must agree. Picking
    returns the low 30 bits in this mode, the complete ID otherwise.
    Bits 16..23: per-frame mode available in grade as scene.options.y (u32).
-   grade is an optional UTF-8 WGSL function body, up to 8192 bytes. */
+   grade is an optional UTF-8 WGSL function body, up to 16384 bytes. */
 int32_t forge_render_frame(uint32_t width, uint32_t height,
                          const ForgeVertex *vertices, uint32_t vertex_count,
                          const float *view_projection, uint8_t *bgra,
@@ -64,6 +64,19 @@ int32_t forge_render_lights(uint32_t width, uint32_t height,
                          uint32_t flags, const uint8_t *grade, uint32_t grade_len,
                          const float *origin_scale, const float *sun,
                          const float *points, uint32_t point_count);
+/* Same as forge_render_lights. Keep the entire vertex array available even on
+   a cache hit. A nonzero revision identifies one immutable triangle prefix of
+   fixed_count vertices across all clients. Use zero to force an upload.
+   grade_parameters points to four finite floats for scene.grade_parameters,
+   or NULL for zeros. */
+int32_t forge_render_stream(uint32_t width, uint32_t height,
+                         const ForgeVertex *vertices, uint32_t vertex_count,
+                         const float *view_projection, uint8_t *bgra,
+                         uint32_t *ids, float *depth, const float *lighting,
+                         uint32_t flags, const uint8_t *grade, uint32_t grade_len,
+                         const float *origin_scale, const float *sun,
+                         const float *points, uint32_t point_count,
+                         uint32_t fixed_count, uint64_t revision, const float *grade_parameters);
 /* Copy these thread-local strings before the next render or shutdown. */
 const char *forge_renderer_info(void);
 const char *forge_renderer_error(void);

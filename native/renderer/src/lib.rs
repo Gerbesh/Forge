@@ -220,8 +220,70 @@ pub unsafe extern "C" fn forge_render_lights(
     points: *const f32,
     point_count: u32,
 ) -> i32 {
+    unsafe {
+        forge_render_stream(
+            width,
+            height,
+            vertices,
+            count,
+            view_projection,
+            bgra,
+            ids,
+            depth,
+            lighting,
+            flags,
+            grade,
+            grade_len,
+            origin_scale,
+            sun,
+            points,
+            point_count,
+            0,
+            0,
+            std::ptr::null(),
+        )
+    }
+}
+
+/// # Safety
+/// Same requirements as forge_render_lights. The entire vertex slice remains readable
+/// on every call, even on a cache hit. A nonzero revision identifies one immutable
+/// prefix across all clients of this device. Parameters are null or four floats.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn forge_render_stream(
+    width: u32,
+    height: u32,
+    vertices: *const Vertex,
+    count: u32,
+    view_projection: *const f32,
+    bgra: *mut u8,
+    ids: *mut u32,
+    depth: *mut f32,
+    lighting: *const f32,
+    flags: u32,
+    grade: *const u8,
+    grade_len: u32,
+    origin_scale: *const f32,
+    sun: *const f32,
+    points: *const f32,
+    point_count: u32,
+    fixed_count: u32,
+    revision: u64,
+    grade_parameters: *const f32,
+) -> i32 {
     PROFILE.set(graph::NO_TIMES);
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
+        if fixed_count > count || !fixed_count.is_multiple_of(3) {
+            return Err("Invalid static triangle prefix".into());
+        }
+        let parameters = if grade_parameters.is_null() {
+            [0.; 4]
+        } else {
+            unsafe { grade_parameters.cast::<[f32; 4]>().read_unaligned() }
+        };
+        if !parameters.iter().all(|v| v.is_finite()) {
+            return Err("Non-finite grade parameters".into());
+        }
         if point_count > 32 || (point_count > 0 && points.is_null()) {
             return Err("Expected up to 32 point lights".into());
         }
@@ -254,7 +316,7 @@ pub unsafe extern "C" fn forge_render_lights(
         if flags & !allowed != 0
             || (flags & graph::FLAT != 0 && flags & graph::SHADOW_FLAGS != 0)
             || flags & 0xff > 4
-            || grade_len > 8192
+            || grade_len > 16384
             || (grade_len != 0 && grade.is_null())
         {
             return Err("Invalid frame options or grade.wgsl length".into());
@@ -306,9 +368,14 @@ pub unsafe extern "C" fn forge_render_lights(
         let profile = gpu.render(
             width,
             height,
-            bytes,
+            gpu::Geometry {
+                bytes,
+                fixed_count,
+                revision,
+            },
             matrix,
             gpu::Lights {
+                parameters,
                 lighting,
                 origin_scale,
                 sun,

@@ -94,7 +94,20 @@ try
             throw new Exception("The shadow bit leaked into picking");
         renderer.UseShadowFlags = false;
         renderer.SunDirection = originalSun;
-        try { renderer.Grade = new string('é',4097); throw new Exception("Accepted oversized grade"); }
+        renderer.Grade = "if (scene.grade_parameters.w > 0.) { return vec3f(0.); } return rgb;";
+        renderer.GradeParameters = Vector4.One;
+        renderer.Draw(w,h,camera,actor);
+        if (renderer.Pixels.Slice(pixel,3).ContainsAnyExcept((byte)0))
+            throw new Exception("Grade parameter ignored");
+        renderer.GradeParameters = Vector4.Zero;
+        renderer.Grade = "";
+        var other = new FrameRenderer();
+        other.SetScene(ground.Select(v => v with { Id = 34 }).ToArray(),center,.4f);
+        other.Draw(w,h,camera);
+        if (other.IdAt(w/2,h/2)!=34) throw new Exception("Wrong static scene");
+        renderer.Draw(w,h,camera);
+        if (renderer.IdAt(w/2,h/2)!=5) throw new Exception("Stale static scene after switch");
+        try { renderer.Grade = new string('é',8193); throw new Exception("Accepted oversized grade"); }
         catch (ArgumentOutOfRangeException) { }
         Console.WriteLine($"{w}x{h} projection, picking and resize passed on {FrameRenderer.Device}");
     }

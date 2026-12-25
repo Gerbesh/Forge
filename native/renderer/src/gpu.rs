@@ -11,8 +11,14 @@ const NORMAL: TextureFormat = TextureFormat::Rgba8Unorm;
 const OUTPUT: TextureFormat = TextureFormat::Bgra8UnormSrgb;
 // Three matrices, five vec4s, up to 32 pairs of light vectors and pass options.
 const OPTIONS: usize = 3 * 16 + 5 * 4 + 32 * 8;
-const UNIFORM_FLOATS: usize = OPTIONS + 4;
+const UNIFORM_FLOATS: usize = OPTIONS + 8;
+pub struct Geometry<'a> {
+    pub bytes: &'a [u8],
+    pub fixed_count: u32,
+    pub revision: u64,
+}
 pub struct Lights<'a> {
+    pub parameters: [f32; 4],
     pub lighting: [f32; 8],
     pub origin_scale: [f32; 4],
     pub sun: Vec3,
@@ -333,6 +339,7 @@ pub struct Gpu {
     queue: Queue,
     uniform: Buffer,
     vertices: Buffer,
+    fixed: Option<(Buffer, u64, u32)>,
     shadow_map: Image,
     shadow: Pass,
     scene: Pass,
@@ -477,6 +484,7 @@ impl Gpu {
             queue,
             uniform,
             vertices,
+            fixed: None,
             shadow_map,
             shadow,
             scene,
@@ -496,10 +504,28 @@ impl Gpu {
     // candidate compiles and validates. A rejected edit must be recoverable.
     pub fn configure(&mut self, flags: u32, grade: &str) -> Result<(), String> {
         if self.grade != grade {
-            if grade.contains(['{', '}', '@']) {
-                return Err(
-                    "grade.wgsl accepts a function body without blocks or declarations".into(),
-                );
+            // Only a function body may be inserted. Permit conditional blocks,
+            // retaining the enclosing function scope. The WGSL compiler checks types.
+            let mut depth = 0i32;
+            for line in grade.lines() {
+                let source = line.split("//").next().unwrap_or_default();
+                if source.contains('@') || source.contains("/*") {
+                    return Err("grade.wgsl expects a function body with line comments only".into());
+                }
+                for c in source.chars() {
+                    if c == '{' {
+                        depth += 1;
+                    }
+                    if c == '}' {
+                        depth -= 1;
+                    }
+                    if depth < 0 {
+                        return Err("grade.wgsl cannot close the enclosing function".into());
+                    }
+                }
+            }
+            if depth != 0 {
+                return Err("grade.wgsl has unmatched braces".into());
             }
             let template = include_str!("composite.wgsl");
             let code = if grade.is_empty() {
@@ -540,9 +566,14 @@ impl Gpu {
         &mut self,
         w: u32,
         h: u32,
-        triangles: &[u8],
+        Geometry {
+            bytes,
+            fixed_count,
+            revision,
+        }: Geometry<'_>,
         vp: Mat4,
         Lights {
+            parameters,
             lighting,
             origin_scale,
             sun,
@@ -550,6 +581,8 @@ impl Gpu {
         }: Lights<'_>,
         outputs: [*mut u8; 3],
     ) -> Result<Profile, String> {
+        let (prefix, triangles) =
+            bytes.split_at(fixed_count as usize * std::mem::size_of::<crate::Vertex>());
         let len = triangles.len() as u64;
         if self.vertices.size() < len {
             self.vertices = buffer(
@@ -585,6 +618,7 @@ impl Gpu {
         data[64..68].copy_from_slice(&origin_scale);
         data[OPTIONS] = f32::from_bits(self.flags & crate::graph::SHADOW_FLAGS);
         data[OPTIONS + 1] = f32::from_bits((self.flags & crate::graph::GRADE_MODE) >> 16);
+        data[OPTIONS + 4..].copy_from_slice(&parameters);
         for (dst, src) in data[68..OPTIONS]
             .as_chunks_mut::<8>()
             .0
@@ -601,6 +635,31 @@ impl Gpu {
             .write_buffer(&self.uniform, 0, bytemuck::cast_slice(&data));
         if len > 0 {
             self.queue.write_buffer(&self.vertices, 0, triangles)
+        }
+        if fixed_count > 0 {
+            let needed = prefix.len() as u64;
+            if self
+                .fixed
+                .as_ref()
+                .is_none_or(|(buf, _, _)| buf.size() < needed)
+            {
+                self.fixed = Some((
+                    buffer(
+                        &self.device,
+                        "static mesh",
+                        needed.next_power_of_two(),
+                        BufferUsages::VERTEX | BufferUsages::COPY_DST,
+                    ),
+                    0,
+                    0,
+                ));
+            }
+            let (buf, key, n) = self.fixed.as_mut().unwrap();
+            if revision == 0 || revision != *key || fixed_count != *n {
+                self.queue.write_buffer(buf, 0, prefix);
+                *key = revision;
+                *n = fixed_count;
+            }
         }
         // Alternating a thumbnail with the main view must not reallocate the
         // full render graph. Retain at most one extra target up to 1 MP.
@@ -648,6 +707,10 @@ impl Gpu {
                     });
                     pass.set_pipeline(&self.shadow.pipeline);
                     pass.set_bind_group(0, &self.shadow.group, &[]);
+                    if fixed_count > 0 {
+                        pass.set_vertex_buffer(0, self.fixed.as_ref().unwrap().0.slice(..));
+                        pass.draw(0..fixed_count, 0..1);
+                    }
                     pass.set_vertex_buffer(0, self.vertices.slice(..));
                     pass.draw(0..count, 0..1);
                 }
@@ -673,6 +736,10 @@ impl Gpu {
                     let geometry = if graph.flat { &self.flat } else { &self.scene };
                     pass.set_pipeline(&geometry.pipeline);
                     pass.set_bind_group(0, &geometry.group, &[]);
+                    if fixed_count > 0 {
+                        pass.set_vertex_buffer(0, self.fixed.as_ref().unwrap().0.slice(..));
+                        pass.draw(0..fixed_count, 0..1);
+                    }
                     pass.set_vertex_buffer(0, self.vertices.slice(..));
                     pass.draw(0..count, 0..1);
                 }
