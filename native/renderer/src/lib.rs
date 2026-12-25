@@ -135,8 +135,59 @@ pub unsafe extern "C" fn forge_render_frame(
     grade: *const u8,
     grade_len: u32,
 ) -> i32 {
+    unsafe {
+        forge_render_world(
+            width,
+            height,
+            vertices,
+            count,
+            view_projection,
+            bgra,
+            ids,
+            depth,
+            lighting,
+            flags,
+            grade,
+            grade_len,
+            std::ptr::null(),
+        )
+    }
+}
+
+/// Render world vertices with a camera in normalized space. A null transform
+/// preserves the existing C ABI's input coordinate space.
+/// # Safety
+/// As for forge_render_frame. A non-null origin_scale must reference four
+/// readable floats (origin xyz, positive uniform scale) for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn forge_render_world(
+    width: u32,
+    height: u32,
+    vertices: *const Vertex,
+    count: u32,
+    view_projection: *const f32,
+    bgra: *mut u8,
+    ids: *mut u32,
+    depth: *mut f32,
+    lighting: *const f32,
+    flags: u32,
+    grade: *const u8,
+    grade_len: u32,
+    origin_scale: *const f32,
+) -> i32 {
     PROFILE.set(graph::NO_TIMES);
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
+        let origin_scale = if origin_scale.is_null() {
+            [0., 0., 0., 1.]
+        } else {
+            unsafe { origin_scale.cast::<[f32; 4]>().read_unaligned() }
+        };
+        if origin_scale[3] <= 0.
+            || !origin_scale.iter().all(|v| v.is_finite())
+            || (flags & graph::FLAT != 0 && origin_scale != [0., 0., 0., 1.])
+        {
+            return Err("Invalid 3D world transform".into());
+        }
         if flags & !(0xff | graph::FLAT | graph::BLOOM) != 0
             || flags & 0xff > 4
             || grade_len > 8192
@@ -193,7 +244,7 @@ pub unsafe extern "C" fn forge_render_frame(
             height,
             bytes,
             matrix,
-            lighting,
+            (lighting, origin_scale),
             [bgra, ids.cast(), depth.cast()],
         )?;
         INFO.set(message(&gpu.info));

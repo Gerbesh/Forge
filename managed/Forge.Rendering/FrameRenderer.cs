@@ -7,9 +7,9 @@ namespace Forge;
 /// Returned pixel buffers are valid until Draw is called again. Pixel coordinates start at the top left.</summary>
 public sealed class FrameRenderer
 {
-    [DllImport("forge_renderer")] static extern unsafe int forge_render_frame(uint w, uint h,
+    [DllImport("forge_renderer")] static extern unsafe int forge_render_world(uint w, uint h,
         Vertex* v, uint count, float* camera, byte* pixels, uint* ids, float* depth,
-        float* light, uint flags, byte* grade, uint gradeLength);
+        float* light, uint flags, byte* grade, uint gradeLength, float* originScale);
     [DllImport("forge_renderer")] static extern IntPtr forge_renderer_info();
     [DllImport("forge_renderer")] static extern IntPtr forge_renderer_error();
     [DllImport("forge_renderer")] static extern double forge_gpu_ms();
@@ -89,9 +89,7 @@ public sealed class FrameRenderer
     void Copy(ReadOnlySpan<Vertex> vertices, int offset)
     {
         var target = buffer.AsSpan(offset, vertices.Length);
-        if (origin == Vector3.Zero && scale == 1) { vertices.CopyTo(target); return; }
-        for (int i = 0; i < vertices.Length; i++)
-            target[i] = vertices[i] with { Position = (vertices[i].Position - origin) * scale };
+        vertices.CopyTo(target);
     }
 
     public void Draw(int width, int height, Shot camera, ReadOnlySpan<Vertex> dynamicVertices = default,
@@ -154,14 +152,16 @@ public sealed class FrameRenderer
     unsafe void Rasterize(int width, int height, int count, Matrix4x4 vp, bool picking)
     {
         int n = width * height;
+        Vector4 normalization = new(origin, scale);
         readable = false;
         if (bgra.Length != n * 4) bgra = new byte[n * 4];
         if (picking && ids.Length != n) { ids = new uint[n]; depth = new float[n]; }
         fixed (Vertex* v = buffer) fixed (byte* px = bgra) fixed (uint* map = ids)
         fixed (float* z = depth) fixed (float* light = Lighting)
         fixed (byte* grade = gradeBytes)
-            if (forge_render_frame((uint)width, (uint)height, v, (uint)count, (float*)&vp, px,
-                    picking ? map : null, picking ? z : null, light, Bloom ? 512u : 0u, grade, (uint)gradeBytes.Length) != 0)
+            if (forge_render_world((uint)width, (uint)height, v, (uint)count, (float*)&vp, px,
+                    picking ? map : null, picking ? z : null, light, Bloom ? 512u : 0u, grade,
+                    (uint)gradeBytes.Length, (float*)&normalization) != 0)
                 throw new InvalidOperationException(Marshal.PtrToStringUTF8(forge_renderer_error()));
         readable = picking;
     }

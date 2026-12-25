@@ -10,7 +10,7 @@ const ID: TextureFormat = TextureFormat::R32Uint;
 const NORMAL: TextureFormat = TextureFormat::Rgba8Unorm;
 const OUTPUT: TextureFormat = TextureFormat::Bgra8UnormSrgb;
 // Three matrices and four vec4s; matches Scene in both WGSL modules.
-const UNIFORM_FLOATS: usize = 3 * 16 + 4 * 4;
+const UNIFORM_FLOATS: usize = 3 * 16 + 5 * 4;
 const ATTRS: [VertexAttribute; 4] = vertex_attr_array![
     0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Uint32];
 
@@ -335,6 +335,7 @@ pub struct Gpu {
     composite: [RenderPipeline; 2],
     bloom: [ComputePipeline; 3],
     surface: Option<Surface>,
+    small_surface: Option<Surface>,
     timing: Option<Timing>,
     pub info: String,
 }
@@ -478,6 +479,7 @@ impl Gpu {
             composite,
             bloom,
             surface: None,
+            small_surface: None,
             timing,
             info,
         })
@@ -513,6 +515,7 @@ impl Gpu {
             }
             self.composite = next;
             self.surface = None;
+            self.small_surface = None;
             self.grade = grade.to_string();
         }
         self.flags = flags;
@@ -532,7 +535,7 @@ impl Gpu {
         h: u32,
         triangles: &[u8],
         vp: Mat4,
-        lighting: [f32; 8],
+        (lighting, origin_scale): ([f32; 8], [f32; 4]),
         outputs: [*mut u8; 3],
     ) -> Result<Profile, String> {
         let len = triangles.len() as u64;
@@ -561,18 +564,39 @@ impl Gpu {
         data[52..55].copy_from_slice(&eye.to_array());
         data[55] = (self.flags & 255) as f32;
         let graph = FrameGraph::compile(self.flags);
-        data[56..].copy_from_slice(&lighting);
+        data[56..64].copy_from_slice(&lighting);
+        data[64..].copy_from_slice(&origin_scale);
         self.queue
             .write_buffer(&self.uniform, 0, bytemuck::cast_slice(&data));
         if len > 0 {
             self.queue.write_buffer(&self.vertices, 0, triangles)
+        }
+        // Alternating a thumbnail with the main view must not reallocate the
+        // full render graph. Retain at most one extra target up to 1 MP.
+        if self
+            .small_surface
+            .as_ref()
+            .is_some_and(|s| s.output.texture.width() == w && s.output.texture.height() == h)
+        {
+            std::mem::swap(&mut self.surface, &mut self.small_surface);
         }
         if self
             .surface
             .as_ref()
             .is_none_or(|s| s.output.texture.width() != w || s.output.texture.height() != h)
         {
-            self.surface = Some(Surface::new(self, w, h));
+            let next = Surface::new(self, w, h);
+            if self
+                .surface
+                .as_ref()
+                .is_some_and(|s| s.output.texture.width() * s.output.texture.height() <= 1_048_576)
+                || w * h <= 1_048_576
+            {
+                self.small_surface = self.surface.take();
+            } else {
+                self.small_surface = None;
+            }
+            self.surface = Some(next);
         }
         if graph.bloom && self.surface.as_ref().unwrap().bloom.is_none() {
             let bloom = BloomTargets::new(self, self.surface.as_ref().unwrap());

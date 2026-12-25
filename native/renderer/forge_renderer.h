@@ -39,6 +39,16 @@ int32_t forge_render_frame(uint32_t width, uint32_t height,
                          const float *view_projection, uint8_t *bgra,
                          uint32_t *ids, float *depth, const float *lighting,
                          uint32_t flags, const uint8_t *grade, uint32_t grade_len);
+/* Same as forge_render_frame with optional GPU world normalization. Pass four
+   floats [origin.x,origin.y,origin.z,scale] or NULL for identity. The vertex
+   shader computes (position - origin) * scale before applying view_projection.
+   The grade body may access scene.origin_scale to recover world coordinates. */
+int32_t forge_render_world(uint32_t width, uint32_t height,
+                         const ForgeVertex *vertices, uint32_t vertex_count,
+                         const float *view_projection, uint8_t *bgra,
+                         uint32_t *ids, float *depth, const float *lighting,
+                         uint32_t flags, const uint8_t *grade, uint32_t grade_len,
+                         const float *origin_scale);
 /* Copy these thread-local strings before the next render or shutdown. */
 const char *forge_renderer_info(void);
 const char *forge_renderer_error(void);
