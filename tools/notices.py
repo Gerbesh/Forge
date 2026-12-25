@@ -11,7 +11,7 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "x86_64-pc-windows-msvc"
-CRATES = ("core", "renderer")
+CRATES = ("core", "renderer", "modules")
 EDGES = "normal,build"
 LICENSE = re.compile(r"^(?:licen[cs]es?|copying|unlicense)(?:[._ -]|$)", re.I)
 NOTICE = re.compile(r"^(?:notices?|copyright|authors|third[_. -]party)(?:[._ -]|$)", re.I)
