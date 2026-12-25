@@ -201,7 +201,7 @@ class Desktop:
             report = json.loads(self.result(client, output))
         world = report["world"]
         keys = ("tick", "state", "delivered", "carrying", "blockedBy", "courierX", "courierZ")
-        summary = {k: world[k] for k in (*keys,"priority","hasBrush","satisfaction","cleaned","score","completed","won") if k in world}
+        summary = {k: world[k] for k in (*keys,"priority","hasBrush","satisfaction","cleaned","score","completed","won","passengers","queued") if k in world}
         summary["branch"] = report["branch"]
         if report["session"] != flags[-1]:
             raise RuntimeError(f"Unexpected live session: {summary}")
@@ -267,6 +267,14 @@ def run(options):
                         keys.append(("F",300,blocked,"B"))
                     keys+=[("Z",4500,dict(state="Ready",completed=2,score=58),"B" if dev else "A"),
                            ("C",3300,done,"B" if dev else "A")]
+                if options.line:
+                    blocked=dict(state="Choice",queued=7,passengers=12,tick=100)
+                    done=dict(state="Pier",passengers=26,score=26,tick=300)
+                    keys=[("D",6300,blocked,"A")]
+                    if dev:
+                        keys.append(("F",300,blocked,"B"))
+                    keys+=[("X",5300,dict(state="Choice",queued=14,tick=180),"B" if dev else "A"),
+                           ("G",7200,done,"B" if dev else "A")]
                 for key, delay, expected, branch in keys:
                     desk.send(player, window, key)
                     if desk.finished(player, delay):
@@ -299,6 +307,7 @@ if __name__ == "__main__":
     parser.add_argument("--session")
     parser.add_argument("--cleanup",action="store_true")
     parser.add_argument("--orbit",action="store_true")
+    parser.add_argument("--line",action="store_true")
     try:
         print(json.dumps(run(parser.parse_args())))
     except Exception as error:

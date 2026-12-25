@@ -21,7 +21,7 @@ def main():
     (ROOT/'.work').mkdir(exist_ok=True)
     record={}
     with tempfile.TemporaryDirectory(dir=ROOT/'.work',prefix='Forge scenes ') as temp:
-        for sample in ['orbit','cleanup','depot']:
+        for sample in ['line','orbit','cleanup','depot']:
             project=Path(temp)/sample
             invoke('create',project,'--sample',sample,'--2d' if sample=='orbit' else '--3d')
             def do(*args,ok=True):
@@ -50,7 +50,45 @@ def main():
                 assert int(streams[0]['nb_frames'])==end+1 and streams[0]['avg_frame_rate']=='20/1'
                 result['clip']=dict(file=clip.name,**streams[0])
             assert do('ui-check')['ok']
-            if sample=='orbit':
+            if sample=='line':
+                do('command','depart','--id','do_not_export_sentinel')
+                do('simulate','--ticks',60)
+                do('snapshot','crossing')
+                bright=capture('line-crossing','--light','dusk','--bloom','on')
+                calm=capture('line-no-bloom','--light','dusk','--bloom','off')
+                assert bright['design']['bloom'] and not calm['design']['bloom']
+                assert bright['streaming']['sectors']==64 and bright['streaming']['decks']==2
+                assert bright['streaming']['proxies']>=1 and bright['streaming']['near']>=1
+                assert bright['worldHash']==calm['worldHash'] and bright['pixels']==calm['pixels']
+                a,b=result['captures']
+                assert a['maps']==b['maps'] and a['sha256']!=b['sha256']
+                result['effects']=dict(on=bright['passesMs'],off=calm['passesMs'])
+                assert all(calm['passesMs'][k]==-1 for k in ('bloomExtract','bloomHorizontal','bloomVertical'))
+                wide=capture('line-wide','--zoom',68,'--locale','en','--light','night',w=2560)
+                assert wide['streaming']['near']==0 and wide['lod']==1
+                do('simulate','--ticks',40)
+                do('snapshot','market')
+                do('command','pass')
+                choice=do('simulate','--ticks',80)
+                assert choice['world']['queued']==14
+                capture('line-park','--route')
+                do('command','board')
+                park=do('simulate','--ticks',120)
+                capture('line-pier','--light','dusk')
+                point=next(p for n,p in bright['pixels'].items() if int(n)>=10000)
+                obs=do('inspect','pixel',point['x'],point['y'],'--frame',bright['frame'])['observation']
+                assert obs['kind']=='traveler' and obs['tick']==60
+                result['traveler']=obs
+                do('fork','B','--point','market')
+                do('command','board')
+                do('simulate','--ticks',120)
+                do('command','pass')
+                market=do('simulate','--ticks',80)
+                result['scores']=[park['world']['score'],market['world']['score']]
+                assert result['scores']==[26,19]
+                capture('line-compare','--compare','--branch','A','--locale','en',w=2560)
+                clip('A',300)
+            elif sample=='orbit':
                 do('command','center','--id','do_not_export_sentinel')
                 do('simulate','--ticks',34)
                 do('snapshot','flight')

@@ -1,7 +1,16 @@
-Forge 0.3.0   /   Орбита   +   Депо 07   +   Чистый зал   /   Windows x64
+Forge 0.4.0   /   Линия 8   +   Орбита   +   Депо 07   +   Чистый зал   /   Windows x64
 
 Распакуйте архив целиком в доступную для записи папку. Все библиотеки
 для запуска входят в комплект. Установка SDK для игры не требуется.
+
+Линия 8
+    Запустите Line\ForgePlayer.exe или Studio\Line.cmd. Нажмите D.
+    Доставьте как можно больше пассажиров к парому за 15,5 секунды.
+    На рынке и у парка время останавливается для выбора. Клавиша G
+    открывает двери на 2 секунды, X позволяет пропустить посадку.
+    После прибытия D продолжит поездку по набережной, R вернёт к началу.
+    В Studio\LineCompare.cmd сравните число пассажиров в двух ветках.
+    Клавиша F4 в обычном цветовом режиме Studio переключает свечение.
 
 Орбита
     Откройте Orbit\ForgePlayer.exe или Studio\Orbit.cmd. Ваша цель — 80 очков
@@ -66,10 +75,12 @@ Forge 0.3.0   /   Орбита   +   Депо 07   +   Чистый зал   /  
     Команда forge.exe run --project my_hall откроет ваш проект.
     Команда forge.exe create my_orbit --2d копирует игру «Орбита».
     В ней mods\rules.json выбирает физику и модуль очков Lua или WebAssembly.
+    Команда forge.exe create my_line --3d --sample line создаёт «Линию 8».
     Меняйте C# в созданной копии и нажимайте F5 в её окне.
     Экспорт видео из истории требует FFmpeg в PATH.
-    В Replays лежат шесть примеров повторов с журналом ввода. Проверка
+    В Replays лежат восемь примеров повторов с журналом ввода. Проверка
     из папки Studio выполняется без изменений в текущей игре.
+    forge.exe support replay ..\Replays\line-A.json --project line --session check
     forge.exe support replay ..\Replays\orbit-A.json --project orbit --session check
     forge.exe support replay ..\Replays\cleanup-A.json --project cleanup --session check
     forge.exe support replay ..\Replays\depot-B.json --project . --session check

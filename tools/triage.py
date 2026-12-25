@@ -1,4 +1,4 @@
-"""Local support queue for the three shipped projects. No external service or uploads."""
+"""Local support queue for the four shipped projects. No external service or uploads."""
 import argparse
 from contextlib import closing
 import hashlib
@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 
 ROOT=Path(__file__).resolve().parents[1]
-GAMES={'depot':{'dispatch','clear','block','move'},'cleanup':{'call','cafe','exit'},
+GAMES={'depot':{'dispatch','clear','block','move'},'cleanup':{'call','cafe','exit'},'line':{'depart','board','pass'},
        'orbit':{'left','center','right'}}
 AREAS=('entities','worlds','materials','assets','shaders','localization','ui','scenarios','mods')
 LIMIT=8*1024*1024

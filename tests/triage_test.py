@@ -17,7 +17,7 @@ def main():
         raise RuntimeError('Assertions required')
     build=ROOT/'out/Forge-0.4.0'
     packets=[f.read_bytes() for f in sorted((build/'Replays').glob('*.json'))]
-    assert len(packets)==6
+    assert len(packets)==8
     (ROOT/'.work').mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT/'.work',prefix='Inbox ') as tmp:
         target=Path(tmp)/'support.db'
@@ -43,7 +43,7 @@ def main():
             elapsed=perf_counter()-start
             saved=target.stat().st_size
             before=queue.summary()['pending']
-            assert before['reports']==6000 and before['unique']==6
+            assert before['reports']==8000 and before['unique']==8
             with db:
                 queue.add(json.dumps(dict(example,hash='0'*64)).encode())
                 queue.add(json.dumps(dict(example,contract='0'*64)).encode())
@@ -53,9 +53,9 @@ def main():
             queue.replay(build)
             result=queue.summary()
             replay=perf_counter()-start
-            assert result['reproduced']['reports']==6000 and result['reproduced']['unique']==6,result
+            assert result['reproduced']['reports']==8000 and result['reproduced']['unique']==8,result
             assert result['different_world']['reports']==result['different_build']['reports']==1
-            stats=dict(synthetic=True,received=6000,distinct=6,totalBytes=1000*sum(map(len,packets)),
+            stats=dict(synthetic=True,received=8000,distinct=8,totalBytes=1000*sum(map(len,packets)),
                        databaseBytes=saved,intakeSeconds=round(elapsed,4),replaySeconds=round(replay,3),
                        rejected=len(invalid),outcomes=result)
     where=ROOT/'out/review-0.4.0/triage.json'

@@ -51,7 +51,7 @@ def configuration(platform, modules):
             product["upgrade"] == ["Demo", "Full", "Full+aurora"], "Invalid edition policy")
     for name, spec in editions.items():
         games = spec["games"] + spec["optional"]
-        require(spec["games"] and len(set(games)) == len(games) and set(games) <= {"Depot", "Cleanup", "Orbit"},
+        require(spec["games"] and len(set(games)) == len(games) and set(games) <= {"Depot", "Cleanup", "Orbit", "Line"},
                 f"Invalid player list for {name}")
     require(editions["Demo"]["games"] == ["Depot"] and not editions["Demo"]["optional"]
             and {"Depot", "Cleanup"} <= set(editions["Full"]["games"]), "Invalid demo or full content")

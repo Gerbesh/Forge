@@ -1,4 +1,4 @@
-"""Assemble three local Windows games, a development runtime and A/B recordings."""
+"""Assemble four local Windows games, a development runtime and A/B recordings."""
 import argparse
 import hashlib
 import json
@@ -92,25 +92,42 @@ def smoke(root, profile):
     miss=play('left','center','right')
     require(win['world']['won'] and win['world']['score']==84 and miss['world']['score']==64, 'Invalid orbit outcomes')
     orbit('switch','A')
+    def line(*args):
+        return command(*args,project=studio/'line')
+    line('command','depart')
+    line('simulate','--ticks','100')
+    line('snapshot','market')
+    def board(first):
+        for action,ticks in ([('board','120'),('pass','80')] if first else [('pass','80'),('board','120')]):
+            line('command',action)
+            result=line('simulate','--ticks',ticks)
+        require(line('replay')['matchesHead'],'Line replay mismatch')
+        return result
+    park=board(False)
+    line('fork','B','--point','market')
+    market=board(True)
+    require(park['world']['score']==26 and market['world']['score']==19,'Incorrect passenger count')
+    line('switch','A')
     examples = root/'Replays'
     examples.mkdir()
-    for game, call, states in [('depot',command,[a,b]),('cleanup',clean,[exit_first,cafe_first]),('orbit',orbit,[win,miss])]:
+    for game, call, states in [('depot',command,[a,b]),('cleanup',clean,[exit_first,cafe_first]),('orbit',orbit,[win,miss]),('line',line,[park,market])]:
         for branch, recording in zip(('A','B'),states):
             preview=call('support','preview','--inputs','--branch',branch)
             path=examples/f'{game}-{branch}.json'
             path.write_text(json.dumps(preview['packet'],indent=2),encoding='utf-8')
             require(call('support','replay',path)['hash']==recording['hash'], 'Report differs from original')
-    for folder in (depot, root/'Cleanup',root/'Orbit'):
+    for folder in (depot, root/'Cleanup',root/'Orbit',root/'Line'):
         run([folder/'ForgePlayer.exe', '--smoke'], profile, env)
         require(not (folder/'.forge').exists(), 'Unexpected ordinary player session')
     compare = ' --session comparison --branch A --compare'
     for name, folder, extra in [('Compare','.',compare),('Clean','cleanup',''),('CleanCompare','cleanup',compare),
-                                ('Orbit','orbit',''),('OrbitCompare','orbit',compare),('Pose','.',' --session comparison --branch A --pose')]:
+                                ('Orbit','orbit',''),('OrbitCompare','orbit',compare),('Pose','.',' --session comparison --branch A --pose'),
+                                ('Line','line',''),('LineCompare','line',compare)]:
         (studio/(name+'.cmd')).write_text(f'@echo off\n"%~dp0forge.exe" run --project "%~dp0{folder}"{extra}\n',
                                           encoding='ascii', newline='\r\n')
     (root/'verification.json').write_text(json.dumps(dict(
         sdkOnPath=False, isolatedProfileVariables=True, networkDisabled=False, mcp=True, playerRender=[1920,1080],
-        A=a, B=b, cleanup=dict(A=exit_first,B=cafe_first),orbit=dict(A=win,B=miss)), ensure_ascii=False, indent=2), encoding='utf-8')
+        A=a, B=b, cleanup=dict(A=exit_first,B=cafe_first),orbit=dict(A=win,B=miss),line=dict(A=park,B=market)), ensure_ascii=False, indent=2), encoding='utf-8')
 
 
 def main():
@@ -132,7 +149,7 @@ def main():
             shutil.copytree(Path(package['exe']).parent, root/folder)
         require(contracts[0] == contracts[1], 'Game versions differ')
         games={}
-        for sample in ['cleanup','orbit']:
+        for sample in ['cleanup','orbit','line']:
             pkg=json.loads(run([EXE,'build','windows','--release','--project',ROOT/'samples'/sample]))
             games[sample]=pkg['contract']
             player=root/sample.title()

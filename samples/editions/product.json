@@ -6,7 +6,7 @@
   "optionalModules": ["modules"],
   "editions": {
     "Demo": { "channel": "demo", "games": ["Depot"], "optional": [] },
-    "Full": { "channel": "stable", "games": ["Depot", "Cleanup"], "optional": ["Orbit"] },
+    "Full": { "channel": "stable", "games": ["Depot", "Cleanup"], "optional": ["Orbit", "Line"] },
     "Playtest": { "channel": "internal", "games": ["Cleanup"], "optional": [] }
   },
   "upgrade": ["Demo", "Full", "Full+aurora"],
