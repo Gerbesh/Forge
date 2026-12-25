@@ -9,9 +9,56 @@ const COLOR: TextureFormat = TextureFormat::Rgba16Float;
 const ID: TextureFormat = TextureFormat::R32Uint;
 const NORMAL: TextureFormat = TextureFormat::Rgba8Unorm;
 const OUTPUT: TextureFormat = TextureFormat::Bgra8UnormSrgb;
-// Three matrices, five vec4s, up to 32 pairs of light vectors and pass options.
-const OPTIONS: usize = 3 * 16 + 5 * 4 + 32 * 8;
-const UNIFORM_FLOATS: usize = OPTIONS + 16;
+// One 128-bit mask per row and column of 32 px tiles. Their intersection
+// yields a conservative light list. Total size stays below a 16 KiB UBO.
+pub const MAX_LIGHTS: usize = 128;
+const OPTIONS: usize = 3 * 16 + 5 * 4 + MAX_LIGHTS * 8;
+const MASKS: usize = OPTIONS + 16;
+const UNIFORM_FLOATS: usize = MASKS + 2 * 256 * 4;
+
+fn bin_lights(data: &mut [f32; UNIFORM_FLOATS], count: usize, vp: Mat4, width: u32, height: u32) {
+    if count == 0 {
+        return;
+    }
+    let m = vp.transpose();
+    let bounds = [
+        m.x_axis.truncate().length(),
+        m.y_axis.truncate().length(),
+        m.w_axis.truncate().length(),
+    ];
+    let (scene, masks) = data.split_at_mut(MASKS);
+    for (i, lamp) in scene[68..OPTIONS]
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .take(count)
+        .enumerate()
+    {
+        let p = vp * Vec3::from_slice(lamp).extend(1.);
+        let range = lamp[3];
+        let dw = bounds[2] * range;
+        if p.w + dw <= 0. || lamp[7] == 0. {
+            continue;
+        }
+        for (axis, coordinate, size) in [(0, p.x, width), (1, -p.y, height)] {
+            let tiles = size.div_ceil(32) as usize;
+            let (mut begin, mut end) = (0, tiles);
+            if p.w > dw + 1e-6 {
+                // For any point inside the sphere, divide its possible
+                // projected offsets by the nearest possible positive w.
+                let centre = coordinate / p.w;
+                let extent = (bounds[axis] * range + centre.abs() * dw) / (p.w - dw);
+                let half = size as f32 * 0.5;
+                begin = (((centre + 1. - extent) * half - 1.) as usize / 32).min(tiles);
+                end = ((((centre + 1. + extent) * half + 1.) as usize / 32) + 1).min(tiles);
+            }
+            for tile in begin..end {
+                let v = &mut masks[(axis * 256 + tile) * 4 + i / 32];
+                *v = f32::from_bits(v.to_bits() | 1u32 << (i % 32));
+            }
+        }
+    }
+}
 pub const MAX_TRANSFORMS: u32 = 65536;
 pub struct Geometry<'a> {
     pub transforms: &'a [u8],
@@ -733,6 +780,7 @@ impl Gpu {
             }
             dst[3] = src[3] * origin_scale[3];
         }
+        bin_lights(&mut data, lamps.len(), vp, w, h);
         self.queue
             .write_buffer(&self.uniform, 0, bytemuck::cast_slice(&data));
         if len > 0 {

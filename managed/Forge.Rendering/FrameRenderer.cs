@@ -72,6 +72,7 @@ public sealed class FrameRenderer
     public ReadOnlyMemory<RigidTransform> Transforms { get; set; }
     /// <summary>Direction from the surface towards the sun.</summary>
     public Vector3 SunDirection { get; set; } = new(-.56f, 1, .37f);
+    public const int MaxLights = 128;
     public PointLight[] Lights { get; set; } = [];
     /// <summary>Per-frame scene.options.y value in the WGSL grade. Switching
     /// modes reuses the pipeline and all render targets.</summary>
@@ -260,7 +261,7 @@ public sealed class FrameRenderer
         var transforms = Transforms.Span;
         if (transforms.Length>MaxTransforms) throw new ArgumentOutOfRangeException(nameof(Transforms));
         var points = Lights;
-        if (points.Length > 32) throw new ArgumentOutOfRangeException(nameof(Lights));
+        if (points.Length > MaxLights) throw new ArgumentOutOfRangeException(nameof(Lights));
         readable = false;
         if (bgra.Length != n * 4) bgra = new byte[n * 4];
         if (picking && ids.Length != n) { ids = new uint[n]; depth = new float[n]; }

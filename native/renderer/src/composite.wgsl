@@ -7,7 +7,7 @@ struct Scene {
     sun_rgb_intensity: vec4f,
     ambient_rgb_exposure: vec4f,
     origin_scale: vec4f,
-    lamps: array<vec4f, 64>,
+    lamps: array<vec4f, 256>,
     options: vec4u,
     grade_parameters: vec4f,
 };

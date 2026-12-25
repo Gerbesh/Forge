@@ -72,6 +72,21 @@ try
         renderer.Draw(w,h,camera,actor);
         if (renderer.Pixels[pixel+2] <= before || renderer.IdAt((int)projected.X,(int)projected.Y) != 77)
             throw new Exception("World-space light failed");
+        var singleLight = renderer.Pixels.ToArray();
+        var far = new PointLight(center+new Vector3(1000,1,1),2,Vector3.One,5);
+        var dense = Enumerable.Repeat(far,FrameRenderer.MaxLights).ToArray();
+        dense[^1] = renderer.Lights[0];
+        renderer.Lights = dense;
+        renderer.Draw(w,h,camera,actor);
+        if (!renderer.Pixels.SequenceEqual(singleLight))
+            throw new Exception("Light tile inclusion or high-index light failed");
+        renderer.Lights = Enumerable.Repeat(new PointLight(point + Vector3.UnitY, 2, Vector3.UnitX, 2f/128),128).ToArray();
+        renderer.Draw(w,h,camera,actor);
+        if (Math.Abs(renderer.Pixels[pixel+2]-singleLight[pixel+2])>1)
+            throw new Exception("Overlapping lights lost at tile boundary");
+        renderer.Lights = new PointLight[129];
+        try { renderer.Draw(w,h,camera); throw new Exception("Unbounded light list"); }
+        catch (ArgumentOutOfRangeException) { }
         renderer.Lights = [new(point, 0, Vector3.One, 1)];
         try { renderer.Draw(w,h,camera); throw new Exception("Accepted a zero radius"); }
         catch (InvalidOperationException) { }

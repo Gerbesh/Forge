@@ -55,7 +55,7 @@ int32_t forge_render_world(uint32_t width, uint32_t height,
                          uint32_t flags, const uint8_t *grade, uint32_t grade_len,
                          const float *origin_scale);
 /* Optional sun direction (three floats pointing towards the sun) and at most
-   32 lamps, each [position.xyz, range, linear_r, linear_g, linear_b, energy].
+   128 lamps, each [position.xyz, range, linear_r, linear_g, linear_b, energy].
    Position and range are given in the original world units. */
 int32_t forge_render_lights(uint32_t width, uint32_t height,
                          const ForgeVertex *vertices, uint32_t vertex_count,

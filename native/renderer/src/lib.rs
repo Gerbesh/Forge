@@ -499,8 +499,8 @@ pub unsafe extern "C" fn forge_render_camera(
         if !parameters.iter().all(|v| v.is_finite()) {
             return Err("Non-finite grade parameters".into());
         }
-        if point_count > 32 || (point_count > 0 && points.is_null()) {
-            return Err("Expected up to 32 point lights".into());
+        if point_count as usize > gpu::MAX_LIGHTS || (point_count > 0 && points.is_null()) {
+            return Err("Expected up to 128 point lights".into());
         }
         let direction = if sun.is_null() {
             glam::Vec3::new(-0.56, 1., 0.37)
@@ -508,7 +508,7 @@ pub unsafe extern "C" fn forge_render_camera(
             glam::Vec3::from_array(unsafe { sun.cast::<[f32; 3]>().read_unaligned() })
         };
         let sun = direction.try_normalize().ok_or("Invalid sun direction")?;
-        let mut lamps = [[0.; 8]; 32];
+        let mut lamps = [[0.; 8]; gpu::MAX_LIGHTS];
         let lamps = &mut lamps[..point_count as usize];
         for (i, p) in lamps.iter_mut().enumerate() {
             *p = unsafe { points.cast::<[f32; 8]>().add(i).read_unaligned() };

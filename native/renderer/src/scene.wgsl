@@ -7,8 +7,12 @@ struct Scene {
     sun_rgb_intensity: vec4f,
     ambient_rgb_exposure: vec4f,
     origin_scale: vec4f,
-    lamps: array<vec4f, 64>,
+    lamps: array<vec4f, 256>,
     options: vec4u,
+    grade_parameters: vec4f,
+    lens: array<vec4f, 2>,
+    columns: array<vec4u, 256>,
+    rows: array<vec4u, 256>,
 };
 @group(0) @binding(0) var<uniform> scene: Scene;
 struct RigidTransform {
@@ -122,16 +126,23 @@ struct Targets {
     let direct = scene.sun_rgb_intensity.rgb * scene.sun_rgb_intensity.w;
     let ambient = scene.ambient_rgb_exposure.rgb;
     var diffuse = sky * ambient + vec3f(0.82,0.745,0.61) * ndl * vis * direct;
-    for (var i = 0u; i < u32(scene.sun.w); i++) {
-        let light = scene.lamps[2u*i];
-        let delta = light.xyz - p.world;
-        let d2 = dot(delta, delta);
-        let r2 = light.w * light.w;
-        if (d2 < r2) {
-            let radiance = scene.lamps[2u*i + 1u];
-            let cosine = max(0., dot(n,delta) * inverseSqrt(max(1.e-10,d2)));
-            let fade = 1. - d2/r2;
-            diffuse += radiance.rgb * (cosine * radiance.w * fade * fade);
+    let tile = vec2u(p.pos.xy) >> vec2u(5u);
+    let active_lights = scene.columns[tile.x] & scene.rows[tile.y];
+    for (var group = 0u; group*32u < u32(scene.sun.w); group++) {
+        var bits = active_lights[group];
+        while (bits != 0u) {
+            let i = group*32u + firstTrailingBit(bits);
+            bits &= bits-1u;
+            let light = scene.lamps[2u*i];
+            let delta = light.xyz - p.world;
+            let d2 = dot(delta, delta);
+            let r2 = light.w * light.w;
+            if (d2 < r2) {
+                let radiance = scene.lamps[2u*i + 1u];
+                let cosine = max(0., dot(n,delta) * inverseSqrt(max(1.e-10,d2)));
+                let fade = 1. - d2/r2;
+                diffuse += radiance.rgb * (cosine * radiance.w * fade * fade);
+            }
         }
     }
     if (scene.eye.w == 4.) {
