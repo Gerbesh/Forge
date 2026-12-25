@@ -50,14 +50,23 @@ def verify(archive):
             if not result['matchesHead'] or result['world']['state'] != expected:
                 raise RuntimeError(f'Could not replay {branch}')
             data[branch]=result['hash']
+        for branch, score in [('A',75), ('B',56)]:
+            result=run(cli,'replay','--project',sdk/'cleanup','--session','comparison','--branch',branch)
+            if not result['matchesHead'] or result['world']['satisfaction'] != score or result['world']['cleaned'] != 2:
+                raise RuntimeError(f'Could not replay cleanup {branch}')
+            data['cleanup'+branch]=result['hash']
         for w,h in ((1920,1080),(2560,1440)):
-            for mode in ('Studio','Depot'):
+            for mode in ('Studio','Depot','StudioCleanup','Cleanup'):
                 command=[sys.executable, ROOT/'tests/isolated_player.py','--width',str(w),'--height',str(h),'--exe']
-                command += [cli,'--project',sdk] if mode=='Studio' else [root/'Depot/ForgePlayer.exe']
+                project = sdk/'cleanup' if mode.endswith('Cleanup') else sdk
+                command += [cli,'--project',project] if mode.startswith('Studio') else [root/mode/'ForgePlayer.exe']
+                if mode.endswith('Cleanup'):
+                    command.append('--cleanup')
                 result=run(*command)
+                result['mode']=mode
                 data['runs'].append(result)
                 print(mode, w, result['postedKeys'], result['exitCode'], flush=True)
-        if (root/'Depot/.forge').exists():
+        if any((root/name/'.forge').exists() for name in ['Depot','Cleanup']):
             raise RuntimeError('Player created a development session')
     target=ROOT/'out/review/portable.json'
     target.parent.mkdir(exist_ok=True,parents=True)
@@ -67,5 +76,5 @@ def verify(archive):
 
 if __name__ == '__main__':
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('archive',type=Path,nargs='?',default=ROOT/'out/Forge-0.1.0.zip')
+    parser.add_argument('archive',type=Path,nargs='?',default=ROOT/'out/Forge-0.2.0.zip')
     verify(parser.parse_args().archive.resolve(strict=True))

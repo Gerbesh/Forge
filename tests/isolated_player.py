@@ -172,7 +172,7 @@ class Desktop:
         if key is None:
             require(self.post(hwnd, 0x10, 0, 0))  # WM_CLOSE
         else:
-            scan = {"D": 0x20, "C": 0x2E, "F": 0x21}[key]
+            scan = {"D": 0x20, "C": 0x2E, "F": 0x21, "G": 0x22}[key]
             require(self.post(hwnd, 0x100, ord(key), 1 | (scan << 16)))
             require(self.post(hwnd, 0x101, ord(key), 0xC0000001 | (scan << 16)))
 
@@ -185,16 +185,26 @@ class Desktop:
         require(self.post(hwnd, 0x202, 0, point))
 
     def inspect(self, exe, flags, expected, branch):
+        deadline = time.monotonic() + 6
+        while True:
+            summary = self.read_world(exe, flags)
+            if summary["branch"] == branch and all(summary[k] == value for k, value in expected.items()):
+                return summary
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"Expected {branch} {expected}, got {summary}")
+            time.sleep(.15)
+
+    def read_world(self, exe, flags):
         with self.process([exe, "inspect", "world", "--live", *flags]) as (client, output):
             if not self.finished(client, 10000):
                 raise TimeoutError("Live inspection timed out.")
             report = json.loads(self.result(client, output))
         world = report["world"]
         keys = ("tick", "state", "delivered", "carrying", "blockedBy", "courierX", "courierZ")
-        summary = {k: world[k] for k in keys}
+        summary = {k: world[k] for k in (*keys,"priority","hasBrush","satisfaction","cleaned") if k in world}
         summary["branch"] = report["branch"]
-        if report["session"] != flags[-1] or report["branch"] != branch or any(world[k] != value for k, value in expected.items()):
-            raise RuntimeError(f"Unexpected live session or state: {summary}")
+        if report["session"] != flags[-1]:
+            raise RuntimeError(f"Unexpected live session: {summary}")
         return summary
 
 
@@ -242,6 +252,13 @@ def run(options):
                 if dev:
                     keys.append(("F", 250, blocked, "B"))
                 keys.append(("C", 4000, done, "B" if dev else "A"))
+                if options.cleanup:
+                    blocked=dict(state="Choose",hasBrush=True,cleaned=0,tick=56)
+                    done=dict(state="Done",cleaned=2,satisfaction=75,tick=280)
+                    keys=[("D",4200,blocked,"A")]
+                    if dev:
+                        keys.append(("F",300,blocked,"B"))
+                    keys.append(("G",13000,done,"B" if dev else "A"))
                 for key, delay, expected, branch in keys:
                     desk.send(player, window, key)
                     if desk.finished(player, delay):
@@ -272,6 +289,7 @@ if __name__ == "__main__":
     parser.add_argument("--width", type=int, required=True)
     parser.add_argument("--height", type=int, required=True)
     parser.add_argument("--session")
+    parser.add_argument("--cleanup",action="store_true")
     try:
         print(json.dumps(run(parser.parse_args())))
     except Exception as error:

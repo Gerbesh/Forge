@@ -1,4 +1,4 @@
-"""Assemble a local Windows demo, its development runtime and an A/B recording."""
+"""Assemble two local Windows games, a development runtime and A/B recordings."""
 import argparse
 import hashlib
 import json
@@ -39,8 +39,8 @@ def smoke(root, profile):
                DOTNET_MULTILEVEL_LOOKUP='0', DOTNET_CLI_TELEMETRY_OPTOUT='1')
     exe = studio/'forge.exe'
 
-    def command(*args):
-        return json.loads(run([exe, *args, '--project', studio, '--session', 'comparison'], profile, env))
+    def command(*args, project=studio):
+        return json.loads(run([exe, *args, '--project', project, '--session', 'comparison'], profile, env))
 
     require(command('doctor')['sdk'] is False, 'SDK detected on test PATH')
     require(command('inspect', 'world')['world']['state'] == 'Idle', 'New project is not idle')
@@ -65,18 +65,35 @@ def smoke(root, profile):
                    for i, (m, p) in enumerate(messages))
     reply = run([exe, 'mcp', '--project', studio, '--session', 'comparison'], profile, env, text)
     require(json.loads(reply.splitlines()[-1])['result']['structuredContent']['blockedBy'] == 18, 'MCP smoke')
-    run([depot/'ForgePlayer.exe', '--smoke'], profile, env)
-    require(not (depot/'.forge').exists(), 'Unexpected ordinary player session')
-    (studio/'Compare.cmd').write_text('@echo off\n"%~dp0forge.exe" run --project "%~dp0." --session comparison --branch A\n',
-                                      encoding='ascii', newline='\r\n')
+    def clean(*args):
+        return command(*args, project=studio/'cleanup')
+    clean('command','call')
+    require(clean('simulate','--ticks','56')['world']['hasBrush'], 'Missing brush')
+    clean('snapshot','ready')
+    clean('command','exit')
+    exit_first = clean('simulate','--ticks','224')
+    clean('fork','B','--point','ready')
+    clean('command','cafe')
+    cafe_first = clean('simulate','--ticks','160')
+    for branch, recording, score in (('B', cafe_first, 56), ('A', exit_first, 75)):
+        require(recording['world']['satisfaction'] == score and recording['world']['cleaned'] == 2, 'Wrong cleanup result')
+        require(clean('switch', branch)['hash'] == recording['hash'], 'Modified cleanup history')
+        require(clean('replay')['matchesHead'], 'Cleanup replay mismatch')
+    for folder in (depot, root/'Cleanup'):
+        run([folder/'ForgePlayer.exe', '--smoke'], profile, env)
+        require(not (folder/'.forge').exists(), 'Unexpected ordinary player session')
+    compare = ' --session comparison --branch A --compare'
+    for name, folder, extra in [('Compare','.',compare),('Clean','cleanup',''),('CleanCompare','cleanup',compare)]:
+        (studio/(name+'.cmd')).write_text(f'@echo off\n"%~dp0forge.exe" run --project "%~dp0{folder}"{extra}\n',
+                                          encoding='ascii', newline='\r\n')
     (root/'verification.json').write_text(json.dumps(dict(
         sdkOnPath=False, isolatedProfileVariables=True, networkDisabled=False, mcp=True, playerRender=[1920,1080],
-        A=a, B=b), ensure_ascii=False, indent=2), encoding='utf-8')
+        A=a, B=b, cleanup=dict(A=exit_first,B=cafe_first)), ensure_ascii=False, indent=2), encoding='utf-8')
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--name', default='Forge-0.1.0')
+    parser.add_argument('--name', default='Forge-0.2.0')
     args = parser.parse_args()
     require(args.name.startswith('Forge-') and all(c.isalnum() or c in '.-_' for c in args.name), 'Invalid folder name')
     dest = ROOT/'out'/args.name
@@ -92,6 +109,15 @@ def main():
             contracts.append(package['contract'])
             shutil.copytree(Path(package['exe']).parent, root/folder)
         require(contracts[0] == contracts[1], 'Game versions differ')
+        cleanup = json.loads(run([EXE, 'build', 'windows', '--release', '--project', ROOT/'samples/cleanup']))
+        shutil.copytree(Path(cleanup['exe']).parent, root/'Cleanup')
+        project = root/'Studio/cleanup'
+        project.mkdir()
+        for name in ('Game.dll', 'game.toml'):
+            shutil.copy2(root/'Cleanup'/name, project/name)
+        for name in ('entities','worlds','materials','assets','shaders','localization','ui','scenarios'):
+            if (root/'Cleanup'/name).is_dir():
+                shutil.copytree(root/'Cleanup'/name, project/name)
         shutil.copytree(EXE.parent/'templates', root/'Studio/templates')
         shutil.copy2(ROOT/'docs/START.txt',root/'START.txt')
         smoke(root, Path(work)/'profile')
@@ -106,7 +132,7 @@ def main():
         digest = hashlib.file_digest(f, 'sha256').hexdigest()
     archive.with_suffix('.zip.sha256').write_text(f'{digest}  {archive.name}\n', encoding='ascii')
     print(json.dumps(dict(archive=str(archive), folder=str(dest), bytes=archive.stat().st_size,
-                          sha256=digest, contract=contracts[0], smoke=True)))
+                          sha256=digest, contract=contracts[0], cleanup=cleanup['contract'], smoke=True)))
 
 
 if __name__ == '__main__':

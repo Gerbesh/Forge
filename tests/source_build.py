@@ -43,21 +43,34 @@ def main():
         exe=path/'out/cli/forge.exe'
         report['doctor']=json.loads(run(exe,'doctor'))
         report['projects']=[]
-        for name in ['depot_a','depot_b']:
+        for name, sample in [('depot_a','depot'),('depot_b','depot'),('hall','cleanup')]:
             project=path/name
-            run(exe,'create',name,'--3d')
+            run(exe,'create',name,'--sample',sample,'--3d')
             def command(*args):
                 return json.loads(run(exe,*args,'--project',project))
             valid=command('validate')
-            if valid['entities']!=5 or command('inspect','world')['world']['state']!='Idle':
-                raise RuntimeError('Fresh project failed validation')
-            command('command','dispatch')
-            state=command('simulate','--ticks','40')
-            if state['world']['blockedBy']!=18 or not command('replay')['matchesHead']:
-                raise RuntimeError('Clean replay failed')
+            if sample=='depot':
+                if valid['entities']!=5 or command('inspect','world')['world']['state']!='Idle':
+                    raise RuntimeError('Fresh project failed validation')
+                command('command','dispatch')
+                state=command('simulate','--ticks','40')
+                if state['world']['blockedBy']!=18:
+                    raise RuntimeError('Clean delivery failed')
+            else:
+                if valid['entities']!=4:
+                    raise RuntimeError('Fresh hall failed validation')
+                command('command','call')
+                command('simulate','--ticks','56')
+                command('command','exit')
+                state=command('simulate','--ticks','224')
+                if state['world']['satisfaction']!=75 or state['world']['cleaned']!=2:
+                    raise RuntimeError('Clean hall failed')
+            if not command('replay')['matchesHead'] or not command('ui-check')['ok']:
+                raise RuntimeError('Clean replay or UI check failed')
             report['projects'].append(dict(name=name,hash=state['hash']))
-        player=json.loads(run(exe,'build','windows','--release','--project',path/'depot_a'))
-        run(player['exe'],'--smoke')
+        for name in ['depot_a','hall']:
+            player=json.loads(run(exe,'build','windows','--release','--project',path/name))
+            run(player['exe'],'--smoke')
         report['playerRender']=True
     target=ROOT/'out/review/source-build.json'
     target.parent.mkdir(exist_ok=True,parents=True)
