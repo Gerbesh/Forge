@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 from tools import scheduler as sched
 
-STUDIO = ROOT/"out/Forge-0.3.0/Studio"
+STUDIO = ROOT/"out/Forge-0.4.0/Studio"
 
 
 class SchedulerTest(unittest.TestCase):

@@ -7,8 +7,8 @@
 Из корня Forge можно запустить проверку на существующем комплекте Studio. Укажите актуальный путь к поставке.
 
 ```powershell
-python -B tests/scheduler_test.py --studio out/Forge-0.3.0/Studio -v
-python -B tools/scheduler.py --studio out/Forge-0.3.0/Studio --frames 150 --repeats 3 --out .work/mixed.json
+python -B tests/scheduler_test.py --studio out/Forge-0.4.0/Studio -v
+python -B tools/scheduler.py --studio out/Forge-0.4.0/Studio --frames 150 --repeats 3 --out .work/mixed.json
 ```
 
 Для автономной проверки скопируйте `scheduler.py`, `workspace.py` и `workspace_jobs.py` в одну папку вне репозитория. Перейдите в неё и передайте путь к распакованной Studio. Диспетчер создаёт собственную временную копию комплекта, отдельные проекты, каталоги временных файлов и сессии для каждого агента. В поставку изменения не вносятся. CLI и нативные модули берутся готовыми.
