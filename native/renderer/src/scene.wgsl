@@ -88,6 +88,10 @@ struct Targets {
     let direct = scene.sun_rgb_intensity.rgb * scene.sun_rgb_intensity.w;
     let ambient = scene.ambient_rgb_exposure.rgb;
     let diffuse = sky * ambient + vec3f(0.82,0.745,0.61) * ndl * vis * direct;
+    if (scene.eye.w == 4.) {
+        out.color = vec4f(diffuse * scene.ambient_rgb_exposure.w, 1.);
+        return out;
+    }
     let half_vec = normalize(sun + scene.eye.xyz + vec3f(0.,1.e-6,0.));
     let spec = pow(max(dot(n,half_vec),0.), 18.) * vis * ndl;
     let lit = (base * diffuse + vec3f(0.025 * spec) * direct

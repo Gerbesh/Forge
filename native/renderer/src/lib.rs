@@ -98,8 +98,57 @@ pub unsafe extern "C" fn forge_render_lit(
     depth: *mut f32,
     lighting: *const f32,
 ) -> i32 {
+    unsafe {
+        forge_render_frame(
+            width,
+            height,
+            vertices,
+            count,
+            view_projection,
+            bgra,
+            ids,
+            depth,
+            lighting,
+            0,
+            std::ptr::null(),
+            0,
+        )
+    }
+}
+
+/// # Safety
+/// Same requirements as forge_render_lit. When grade_len is nonzero, grade
+/// must point to grade_len readable UTF-8 bytes for the duration of this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn forge_render_frame(
+    width: u32,
+    height: u32,
+    vertices: *const Vertex,
+    count: u32,
+    view_projection: *const f32,
+    bgra: *mut u8,
+    ids: *mut u32,
+    depth: *mut f32,
+    lighting: *const f32,
+    flags: u32,
+    grade: *const u8,
+    grade_len: u32,
+) -> i32 {
     PROFILE.set([-1.; 4]);
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
+        if flags & !0x1ff != 0
+            || flags & 0xff > 4
+            || grade_len > 8192
+            || (grade_len != 0 && grade.is_null())
+        {
+            return Err("Invalid frame options or grade.wgsl length".into());
+        }
+        let grade = if grade_len == 0 {
+            ""
+        } else {
+            std::str::from_utf8(unsafe { std::slice::from_raw_parts(grade, grade_len as usize) })
+                .map_err(|_| "grade.wgsl must use UTF-8")?
+        };
         if width == 0 || height == 0 || width > 8192 || height > 8192 || width * height > 16_777_216
         {
             return Err("Invalid frame dimensions (maximum 8192 per side and 16 Mi pixels)".into());
@@ -137,6 +186,7 @@ pub unsafe extern "C" fn forge_render_lit(
             *gpu = Some(gpu::Gpu::new()?);
         }
         let gpu = gpu.as_mut().unwrap();
+        gpu.configure(flags, grade)?;
         let profile = gpu.render(
             width,
             height,

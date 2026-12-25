@@ -256,6 +256,9 @@ pub struct Gpu {
     shadow_map: Image,
     shadow: Pass,
     scene: Pass,
+    flat: Pass,
+    flags: u32,
+    grade: String,
     composite: RenderPipeline,
     surface: Option<Surface>,
     timing: Option<Timing>,
@@ -333,6 +336,15 @@ impl Gpu {
             ..Default::default()
         });
         let shader = device.create_shader_module(include_wgsl!("scene.wgsl"));
+        let flat_shader = device.create_shader_module(include_wgsl!("flat.wgsl"));
+        let flat = pipeline(
+            &device,
+            &flat_shader,
+            "vertex",
+            Some("paint"),
+            &[COLOR, ID, NORMAL],
+            true,
+        );
         let post = device.create_shader_module(include_wgsl!("composite.wgsl"));
         let shadow = pipeline(&device, &shader, "shadow", None, &[], true);
         let scene = pipeline(
@@ -350,6 +362,10 @@ impl Gpu {
         let shadow = Pass {
             group: bind(&device, &shadow, &[uniform.as_entire_binding()]),
             pipeline: shadow,
+        };
+        let flat = Pass {
+            group: bind(&device, &flat, &[uniform.as_entire_binding()]),
+            pipeline: flat,
         };
         let scene = Pass {
             group: bind(
@@ -371,6 +387,9 @@ impl Gpu {
             shadow_map,
             shadow,
             scene,
+            flat,
+            flags: 0,
+            grade: String::new(),
             composite,
             surface: None,
             timing,
@@ -378,6 +397,48 @@ impl Gpu {
         })
     }
 
+    // Keep the installed pipeline and its auto-layout bind group until the
+    // candidate compiles and validates. A rejected edit must be recoverable.
+    pub fn configure(&mut self, flags: u32, grade: &str) -> Result<(), String> {
+        if self.grade != grade {
+            if grade.contains(['{', '}', '@']) {
+                return Err(
+                    "grade.wgsl accepts a function body without blocks or declarations".into(),
+                );
+            }
+            let template = include_str!("composite.wgsl");
+            let code = if grade.is_empty() {
+                template.to_owned()
+            } else {
+                template.replace("return rgb; // FORGE_GRADE", grade)
+            };
+            self.device.push_error_scope(ErrorFilter::Validation);
+            let shader = self.device.create_shader_module(ShaderModuleDescriptor {
+                label: Some("shaders/grade.wgsl"),
+                source: ShaderSource::Wgsl(code.into()),
+            });
+            if let Some(e) = pollster::block_on(self.device.pop_error_scope()) {
+                return Err(format!("grade.wgsl: {e}"));
+            }
+            self.device.push_error_scope(ErrorFilter::Validation);
+            let next = pipeline(
+                &self.device,
+                &shader,
+                "vertex",
+                Some("resolve"),
+                &[OUTPUT],
+                false,
+            );
+            if let Some(e) = pollster::block_on(self.device.pop_error_scope()) {
+                return Err(format!("grade.wgsl: {e}"));
+            }
+            self.composite = next;
+            self.surface = None;
+            self.grade = grade.to_string();
+        }
+        self.flags = flags;
+        Ok(())
+    }
     fn timestamp(&self, i: u32) -> Option<RenderPassTimestampWrites<'_>> {
         self.timing.as_ref().map(|t| RenderPassTimestampWrites {
             query_set: &t.query,
@@ -419,6 +480,8 @@ impl Gpu {
         data[32..48].copy_from_slice(&inv.to_cols_array());
         data[48..51].copy_from_slice(&sun.to_array());
         data[52..55].copy_from_slice(&eye.to_array());
+        data[55] = (self.flags & 255) as f32;
+        let flat = self.flags & 0x100 != 0;
         data[56..].copy_from_slice(&lighting);
         self.queue
             .write_buffer(&self.uniform, 0, bytemuck::cast_slice(&data));
@@ -434,7 +497,7 @@ impl Gpu {
         }
         let s = self.surface.as_ref().unwrap();
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        {
+        if !flat {
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some("Directional shadow"),
                 color_attachments: &[],
@@ -466,8 +529,9 @@ impl Gpu {
                 timestamp_writes: self.timestamp(1),
                 occlusion_query_set: None,
             });
-            pass.set_pipeline(&self.scene.pipeline);
-            pass.set_bind_group(0, &self.scene.group, &[]);
+            let geometry = if flat { &self.flat } else { &self.scene };
+            pass.set_pipeline(&geometry.pipeline);
+            pass.set_bind_group(0, &geometry.group, &[]);
             pass.set_vertex_buffer(0, self.vertices.slice(..));
             pass.draw(0..count, 0..1);
         }
@@ -493,8 +557,15 @@ impl Gpu {
             used += s.plane;
         }
         if let Some(t) = &self.timing {
-            encoder.resolve_query_set(&t.query, 0..6, &t.resolve, 0);
-            encoder.copy_buffer_to_buffer(&t.resolve, 0, &s.readback, used, 48);
+            let start = if flat { 2 } else { 0 };
+            encoder.resolve_query_set(&t.query, start..6, &t.resolve, 0);
+            encoder.copy_buffer_to_buffer(
+                &t.resolve,
+                0,
+                &s.readback,
+                used + u64::from(start) * 8,
+                48 - u64::from(start) * 8,
+            );
         }
         let idx = self.queue.submit([encoder.finish()]);
         let slice = s
@@ -539,8 +610,9 @@ impl Gpu {
                 )
             };
             let period = self.queue.get_timestamp_period() as f64 / 1e6;
-            result[0] = ticks(5).saturating_sub(ticks(0)) as f64 * period;
-            for i in 0..3 {
+            let first = usize::from(flat);
+            result[0] = ticks(5).saturating_sub(ticks(first * 2)) as f64 * period;
+            for i in first..3 {
                 result[1 + i] = ticks(i * 2 + 1).saturating_sub(ticks(i * 2)) as f64 * period;
             }
         }

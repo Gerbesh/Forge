@@ -31,6 +31,13 @@ int32_t forge_render_lit(uint32_t width, uint32_t height,
                          const float *view_projection, uint8_t *bgra,
                          uint32_t *ids, float *depth, const float *lighting);
 
+/* Low byte: 0 color, 1 normals, 2 depth, 3 AO, 4 lighting. Bit 8: flat XY pass.
+   grade is an optional UTF-8 WGSL function body, up to 8192 bytes. */
+int32_t forge_render_frame(uint32_t width, uint32_t height,
+                         const ForgeVertex *vertices, uint32_t vertex_count,
+                         const float *view_projection, uint8_t *bgra,
+                         uint32_t *ids, float *depth, const float *lighting,
+                         uint32_t flags, const uint8_t *grade, uint32_t grade_len);
 /* Copy these thread-local strings before the next render or shutdown. */
 const char *forge_renderer_info(void);
 const char *forge_renderer_error(void);

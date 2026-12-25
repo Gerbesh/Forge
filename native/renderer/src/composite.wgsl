@@ -67,6 +67,9 @@ fn smooth_edges(uv: vec2f, texel: vec2f) -> vec3f {
     let result = select(b,a,luma(b)<lo || luma(b)>hi);
     return mix(c,result,0.78);
 }
+fn grade(rgb: vec3f, uv: vec2f) -> vec3f {
+    return rgb; // FORGE_GRADE
+}
 @fragment fn resolve(@builtin(position) p: vec4f) -> @location(0) vec4f {
     let dims = vec2f(textureDimensions(color));
     let uv = p.xy / dims;
@@ -74,5 +77,14 @@ fn smooth_edges(uv: vec2f, texel: vec2f) -> vec3f {
     let normal = textureLoad(normals,q,0);
     let occlusion = contact(uv,q,dims,normal);
     let rgb = smooth_edges(uv,1. / dims);
-    return vec4f(rgb * occlusion, 1.);
+    let mode = u32(scene.eye.w);
+    if (mode == 1u) { return vec4f(normal.xyz, 1.); }
+    if (mode == 2u) {
+        let d = textureLoad(depths, q, 0);
+        let v = clamp(1. - d * 3.4, 0., 1.);
+        return vec4f(vec3f(v), 1.);
+    }
+    if (mode == 3u) { return vec4f(vec3f(occlusion), 1.); }
+    if (mode == 4u) { return vec4f(rgb, 1.); }
+    return vec4f(grade(rgb * occlusion, uv), 1.);
 }
