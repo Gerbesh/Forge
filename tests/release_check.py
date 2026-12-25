@@ -1,0 +1,102 @@
+"""Cross-check a local Forge 0.2.0 build, journals, visual evidence and timing reports."""
+import hashlib
+import json
+from pathlib import Path
+import struct
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+OUT = ROOT / 'out'
+REVIEW = OUT / 'review'
+VERSION = '0.2.0'
+
+
+def read(path):
+    return json.loads(path.read_bytes())
+
+
+def digest(path):
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def main():
+    if not __debug__:
+        raise RuntimeError('Assertions required')
+    build = OUT / ('Forge-' + VERSION)
+    archive = build.with_name(build.name+'.zip')
+    sha = digest(archive)
+    portable = read(REVIEW/'portable.json')
+    assert sha == portable['sha256'] == archive.with_suffix('.zip.sha256').read_text('ascii').split()[0]
+    assert portable['reports']==4 and not portable['sdkOnPath']
+    needed = {(mode, w, w*9//16) for mode in ('Studio','StudioCleanup','Depot','Cleanup') for w in (1920,2560)}
+    for run in portable['runs']:
+        assert run['ok'] and run['isolated'] and not run['exitCode']
+        assert run['liveVerified'] == run['mode'].startswith('Studio')
+        needed.remove((run['mode'], *run['client']))
+    assert not needed
+    films = read(REVIEW/'showcase.json')
+    revision = read(build/'verification.json')
+    source = read(REVIEW/'source-build.json')
+    hashes = {item['name']: item['hash'] for item in source['projects']}
+    assert source['doctor']['engine']==VERSION and source['playerRender']
+    assert hashes['depot_a']==hashes['depot_b']==revision['A']['hash']
+    assert hashes['hall']==revision['cleanup']['A']['hash']
+    summary = dict(version=VERSION, sha256=sha, archiveBytes=archive.stat().st_size,
+                   sourceTest=source['revision'], windows=len(portable['runs']), games={}, performance={})
+    with zipfile.ZipFile(archive) as z:
+        def packed(relative):
+            path = build/relative
+            binary = z.read(build.name+'/'+relative)
+            assert binary==path.read_bytes(), relative
+            return hashlib.sha256(binary).hexdigest()
+
+        binaries={key:packed('Studio/'+key) for key in
+                  ['forge.dll','Forge.SDK.dll','forge_core.dll','forge_renderer.dll']}
+        for name, folder, module in [('depot','Depot','Studio'),('cleanup','Cleanup','Studio/cleanup')]:
+            data = films[name]
+            game = packed(folder+'/Game.dll')
+            assert game==packed(module+'/Game.dll')
+            packed(folder+'/ForgePlayer.exe')
+            contract=read(build/folder/'build.json')['contract']
+            assert data['diagnostics']['sourceMatches'] and data['diagnostics']['separateBuild']
+            for branch in 'AB':
+                filename = f'Replays/{name}-{branch}.json'
+                packed(filename)
+                record=read(build/filename)
+                state=(revision if name=='depot' else revision['cleanup'])[branch]
+                prefix='' if name=='depot' else 'cleanup'
+                assert record['hash']==state['hash']==portable[prefix+branch]
+                assert record['contract']==contract and record['tick']==state['tick']
+            for capture in data['captures']:
+                frame=REVIEW/capture['file']
+                assert capture['contract']==contract and digest(frame)==capture['sha256']
+                with frame.open('rb') as f:
+                    header=f.read(24)
+                assert header.startswith(b'\x89PNG\r\n\x1a\n')
+                assert struct.unpack('>II',header[16:])==(capture['width'],capture['height'])
+            video=REVIEW/data['clip']['file']
+            summary['games'][name]=dict(contract=contract,module=game,captures=len(data['captures']),
+                                        clip=video.name,clipSha256=digest(video))
+            for scenario in (['delivery'] if name=='depot' else ['exit','cafe']):
+                result = read(REVIEW/f'benchmark-{scenario}.json')
+                assert result['project']==name and result['scenario']==scenario
+                assert result['binaries']==binaries, 'Outdated benchmark binary'
+                combinations={(w,mode,i) for w in (1920,2560) for mode in ['color','record','inspect'] for i in [1,2,3]}
+                for row in result['runs']:
+                    assert row['contract']==contract and row['steps']==330 and row['loops']>0
+                    combinations.remove((row['width'],row['setting'],row['repeat']))
+                assert not combinations
+                summary['performance'][scenario]=result['stats']
+    updates=read(REVIEW/'channel.json')
+    assert updates['apply']['verified'] and updates['rollback']['verified']
+    assert updates['apply']['version']==VERSION and updates['rollback']['version']=='0.1.0'
+    assert digest(Path(updates['apply']['bundle'])/'verification.json')==digest(build/'verification.json')
+    summary['updateBytes']=updates['payloadBytes']
+    target=REVIEW/'release-0.2.0.json'
+    target.write_text(json.dumps(summary,indent=2),encoding='utf-8')
+    print(target)
+
+
+if __name__ == '__main__':
+    main()

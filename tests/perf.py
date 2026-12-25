@@ -20,18 +20,24 @@ def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('--frames',type=int,default=300)
     parser.add_argument('--repeats',type=int,default=3)
-    parser.add_argument('--output',type=Path,default=root/'out'/'benchmark.json')
+    parser.add_argument('--output',type=Path)
+    parser.add_argument('--scenario',choices=['delivery','exit','cafe'],default='delivery')
     args=parser.parse_args()
-    if args.frames<121 or args.repeats<1:
-        parser.error('Require at least one full 120-step delivery and one repeat')
+    sample = 'depot' if args.scenario == 'delivery' else 'cleanup'
+    project = root/'samples'/sample
+    ticks = json.loads((project/'scenarios'/(args.scenario+'.json')).read_text('utf-8'))['ticks']
+    if args.frames<=ticks or args.repeats<1:
+        parser.error(f'Require at least one complete {ticks}-step cycle plus one frame and one repeat')
+    if not args.output:
+        args.output=root/'out'/('benchmark.json' if sample=='depot' else f'benchmark-{args.scenario}.json')
     name='bench-'+uuid.uuid4().hex[:12]
     modes={'color':[], 'record':['--record'], 'inspect':['--record','--inspect']}
     runs=[]
     for w,h in [(1920,1080),(2560,1440)]:
         for i in range(args.repeats):
             for m in list(modes)[i%3:]+list(modes)[:i%3]:
-                command=[root/'out/cli/forge.exe','benchmark','--project',root/'samples/depot','--session',name,
-                         '--scenario','delivery','--render','--width',str(w),'--height',str(h),'--frames',str(args.frames),*modes[m]]
+                command=[root/'out/cli/forge.exe','benchmark','--project',project,'--session',name,
+                         '--scenario',args.scenario,'--render','--width',str(w),'--height',str(h),'--frames',str(args.frames),*modes[m]]
                 r=subprocess.run(command,capture_output=True,encoding='utf-8',timeout=120)
                 if r.returncode:raise RuntimeError(r.stdout+r.stderr)
                 result=json.loads(r.stdout)
@@ -53,6 +59,7 @@ def main():
     hashes={name:hashlib.sha256((root/'out/cli'/name).read_bytes()).hexdigest() for name in
             ['forge.dll','Forge.SDK.dll','forge_core.dll','forge_renderer.dll']}
     args.output.write_text(json.dumps(dict(utc=datetime.now(timezone.utc).isoformat(),hardware=hardware(),binaries=hashes,
-        method='offscreen delivery, one simulation tick per frame, five warmup frames per run, median of runs; no window compositing',stats=stats,runs=runs),indent=2),encoding='utf-8')
+        scenario=args.scenario,project=sample,
+        method='offscreen, one simulation tick per frame, five warmup frames per run, median of runs; no window compositing',stats=stats,runs=runs),indent=2),encoding='utf-8')
     print(args.output)
 if __name__=='__main__':main()
