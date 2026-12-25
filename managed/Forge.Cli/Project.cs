@@ -24,10 +24,10 @@ internal sealed class Project : IDisposable
     public int Seed { get; }
     public Func<IGame> Create { get; }
     public string Module { get; }
-    internal StudioDesign Design {get;}
-    readonly AssemblyLoadContext moduleContext = new("Forge.Game",isCollectible:true);
-    public void Dispose()=>moduleContext.Unload();
-    public static readonly string[] ContentFolders = ["entities","worlds","materials","assets","shaders","localization","ui","scenarios"];
+    internal StudioDesign Design { get; }
+    readonly AssemblyLoadContext moduleContext = new("Forge.Game", isCollectible: true);
+    public void Dispose() => moduleContext.Unload();
+    public static readonly string[] ContentFolders = ["entities", "worlds", "materials", "assets", "shaders", "localization", "ui", "scenarios"];
     public static string Default => File.Exists("game.toml") ? Directory.GetCurrentDirectory() :
         File.Exists(Path.Combine(Home, "game.toml")) ? Home :
         Directory.Exists(Path.Combine(Home, "..", "..", "samples", "depot")) ? Path.GetFullPath(Path.Combine(Home, "..", "..", "samples", "depot")) :
@@ -45,10 +45,10 @@ internal sealed class Project : IDisposable
             Copy(d, Path.Combine(to, Path.GetFileName(d)), include);
         }
     }
-    public static object Scaffold(string target)
+    public static object Scaffold(string target, string template = "depot")
     {
         var path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(target));
-        var source = Path.Combine(Home, "templates", "depot");
+        var source = Path.Combine(Home, "templates", Check.Id(template));
         if (!Directory.Exists(source)) throw new DirectoryNotFoundException("Use the Forge SDK distribution to create a project.");
         if (path.StartsWith(source + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
             throw new IOException("Choose a destination outside the template.");
@@ -57,13 +57,13 @@ internal sealed class Project : IDisposable
         var temp = path + "-" + Guid.NewGuid().ToString("N");
         Copy(source, temp);
         var manifest = Path.Combine(temp, "game.toml");
-        File.WriteAllText(manifest, File.ReadAllText(manifest).Replace("id = \"depot\"", $"id = \"{name}\""));
+        File.WriteAllText(manifest, File.ReadAllText(manifest).Replace($"id = \"{template}\"", $"id = \"{name}\""));
         Directory.Move(temp, path); return new { project = path, id = name };
     }
-    public Project(string root,Preferences? options=null)
+    public Project(string root, Preferences? options = null)
     {
         Root = Path.GetFullPath(root);
-        Design=new StudioDesign(Root,options??new());
+        Design = new StudioDesign(Root, options ?? new());
         string text = File.ReadAllText(Path.Combine(Root, "game.toml"));
         using var kernel = new Kernel();
         var config = kernel.Call(new { op = "manifest", source = text });
@@ -86,22 +86,22 @@ internal sealed class Project : IDisposable
                 identity.Append(Path.GetRelativePath(Root, f)).Append(Wire.Digest(File.ReadAllBytes(f)));
         }
         Contract = Wire.Digest(Encoding.UTF8.GetBytes(identity.ToString()));
-        using var moduleStream = new MemoryStream(binary,false);
+        using var moduleStream = new MemoryStream(binary, false);
         Type entry = moduleContext.LoadFromStream(moduleStream).GetType(config.GetProperty("entry").GetString()!, true)!;
         if (!typeof(IGame).IsAssignableFrom(entry)) throw new InvalidDataException("Entry does not implement Forge.IGame");
-        Create = () => {var instance=(IGame)Activator.CreateInstance(entry)!;instance.Configure(Design.Content);return instance;};
+        Create = () => { var instance = (IGame)Activator.CreateInstance(entry)!; instance.Configure(Design.Content); return instance; };
     }
 #if !PLAYER
     // All module builds of this source tree share the MSBuild obj directory.
     // Concurrent readers wait for the owner and then check the artifact again.
     static FileStream CompileGate(string directory)
     {
-        var wait=Stopwatch.StartNew();
-        while(true)
+        var wait = Stopwatch.StartNew();
+        while (true)
         {
-            try{return new FileStream(Path.Combine(directory,"compile.lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);}
-            catch(IOException e) when ((e.HResult&65535) is 32 or 33 && wait.Elapsed.TotalSeconds<60)
-            {Thread.Sleep(60);}
+            try { return new FileStream(Path.Combine(directory, "compile.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
+            catch (IOException e) when ((e.HResult & 65535) is 32 or 33 && wait.Elapsed.TotalSeconds < 60)
+            { Thread.Sleep(60); }
         }
     }
     string CompileModule()
@@ -110,11 +110,11 @@ internal sealed class Project : IDisposable
         string code = Path.Combine(Root, "code");
         string Stamp()
         {
-        var files = Directory.EnumerateFiles(code, "*.cs", SearchOption.AllDirectories).Order(StringComparer.Ordinal)
-            .Append(Path.Combine(Root, "Game.csproj")).Append(api);
-        return Wire.Digest(Encoding.UTF8.GetBytes(string.Join(",", files.Select(f => Path.GetRelativePath(Root, f) + Wire.Digest(File.ReadAllBytes(f))))));
+            var files = Directory.EnumerateFiles(code, "*.cs", SearchOption.AllDirectories).Order(StringComparer.Ordinal)
+                .Append(Path.Combine(Root, "Game.csproj")).Append(api);
+            return Wire.Digest(Encoding.UTF8.GetBytes(string.Join(",", files.Select(f => Path.GetRelativePath(Root, f) + Wire.Digest(File.ReadAllBytes(f))))));
         }
-        string stamp=Stamp();
+        string stamp = Stamp();
         string dir = Path.Combine(Root, ".forge", "modules", stamp[..16]);
         string output = Path.Combine(dir, "Game.dll");
         if (File.Exists(output)) return output;
@@ -128,7 +128,7 @@ internal sealed class Project : IDisposable
             var log = proc.StandardOutput.ReadToEndAsync(); var err = proc.StandardError.ReadToEndAsync();
             proc.WaitForExit();
             if (proc.ExitCode != 0) throw new InvalidDataException(log.Result + err.Result);
-            if(stamp!=Stamp())throw new IOException("Game sources changed during compilation. Retry with a consistent revision.");
+            if (stamp != Stamp()) throw new IOException("Game sources changed during compilation. Retry with a consistent revision.");
             Wire.Atomic(output, File.ReadAllBytes(Path.Combine(dir, "build", "Game.dll")));
         }
         return output;

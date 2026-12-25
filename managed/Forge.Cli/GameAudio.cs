@@ -100,8 +100,12 @@ internal sealed class GameAudio : IDisposable
     {
         int ms = action switch
         {
-            "Dispatched" => 95, "CrateMoved" => 135, "Collected" => 85,
-            "Delivered" => 165, "Blocked" => 190, _ => 0
+            "Dispatched" => 95,
+            "CrateMoved" => 135,
+            "Collected" => 85,
+            "Delivered" => 165,
+            "Blocked" => 190,
+            _ => 0
         };
         if (ms == 0) return [];
         int frames = Rate * ms / 1000;

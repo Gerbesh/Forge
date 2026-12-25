@@ -16,7 +16,7 @@ internal sealed class Args
         {
             string key = input[i];
             if (!key.StartsWith("--", StringComparison.Ordinal)) { args.Add(key); continue; }
-            if (key is "--3d" or "--dev" or "--release" or "--live" or "--ui" or "--render" or "--inspect" or "--record" or "--help" or "--undo" or "--route" or "--compare") flags.Add(key, "1");
+            if (key is "--3d" or "--dev" or "--release" or "--live" or "--ui" or "--render" or "--inspect" or "--record" or "--help" or "--inputs" or "--undo" or "--route" or "--compare") flags.Add(key, "1");
             else if (++i < input.Length && !input[i].StartsWith("--")) flags.Add(key, input[i]);
             else throw new ArgumentException("Expected value for " + key);
         }
@@ -28,7 +28,7 @@ internal sealed class Args
 }
 internal static class Program
 {
-    internal static readonly string[] Commands = ["doctor", "create NAME --3d", "validate", "run", "actions", "inspect world", "inspect entity ID", "command ACTION [--x X --z Z] [--expected REV] [--id KEY] [--at TICK]", "simulate --ticks N | --days N", "capture [--ui]", "inspect pixel X Y --frame ID", "snapshot NAME", "fork NAME [--point POINT | --tick N]", "switch NAME", "branches", "replay", "context ID", "profile --duration N", "benchmark --render --frames N", "mcp", "build windows --release | --dev"];
+    internal static readonly string[] Commands = ["doctor", "create NAME --3d [--sample depot|cleanup]", "validate", "run", "actions", "inspect world", "inspect entity ID", "command ACTION [--x X --z Z] [--expected REV] [--id KEY] [--at TICK]", "simulate --ticks N | --days N", "capture [--ui]", "inspect pixel X Y --frame ID", "snapshot NAME", "fork NAME [--point POINT | --tick N]", "switch NAME", "branches", "replay", "context ID", "profile --duration N", "benchmark --render --frames N", "mcp", "build windows --release | --dev"];
     [STAThread]
     static int Main(string[] args)
     {
@@ -52,7 +52,7 @@ internal static class Program
             Console.OutputEncoding = new UTF8Encoding(false);
             Console.InputEncoding = new UTF8Encoding(false);
             var cfg = new Args(args);
-            if (cfg.Op == "help") return Print(new { engine = "Forge", commands = Commands.Concat(["ui-check","design","reload --live [--undo]","compare A B","capture --ui [--route] [--compare]"]),options=new[]{"--project PATH","--session NAME","--locale ru|en","--light day|dusk|night","--navigation bfs|astar"} });
+            if (cfg.Op == "help") return Print(new { engine = "Forge", commands = Commands.Concat(["ui-check", "video [--ui] [--from N --to N]", "support preview | save | replay FILE [--inputs]", "design", "reload --live [--undo]", "compare A B", "capture --ui [--route] [--compare]"]), options = new[] { "--project PATH", "--session NAME", "--locale ru|en", "--light day|dusk|night", "--navigation bfs|astar" } });
             if (cfg.Op == "doctor") return Print(new
             {
                 engine = "0.2.0",
@@ -63,18 +63,18 @@ internal static class Program
                 renderer = File.Exists(Path.Combine(Project.Home, "forge_renderer.dll")),
                 platform = "windows-x64"
             });
-            if (cfg.Op == "create") return Print(Project.Scaffold(cfg[1]));
+            if (cfg.Op == "create") return Print(Project.Scaffold(cfg[1], cfg.Get("sample") ?? "depot"));
             string name = Check.Id(cfg.Get("session") ?? "main");
             string root = Path.GetFullPath(cfg.Get("project") ?? Project.Default);
             if (cfg.Has("live")) return Bridge.Client(root, name, args, cfg.Op == "mcp");
-            var p = new Project(root,Preferences.From(cfg));
-            if(cfg.Op=="validate") {p.Design.Validate(p.Create());return Print(ProjectGraph.Validate(root));}
-            if(cfg.Op=="ui-check") {p.Design.Validate(p.Create());return Print(new {ok=true,locales=new[]{"ru","en"},screen="order",design=p.Design.Report});}
+            var p = new Project(root, Preferences.From(cfg));
+            if (cfg.Op == "validate") { p.Design.Validate(p.Create()); return Print(ProjectGraph.Validate(root)); }
+            if (cfg.Op == "ui-check") { p.Design.Validate(p.Create()); return Print(new { ok = true, locales = new[] { "ru", "en" }, screen = "order", design = p.Design.Report }); }
             if (cfg.Op == "build")
             {
                 if (cfg[1] != "windows") throw new NotSupportedException("Only windows-x64 available");
                 p.Design.Validate(p.Create());
-                if (Directory.Exists(Path.Combine(root,"entities"))) ProjectGraph.Validate(root);
+                if (Directory.Exists(Path.Combine(root, "entities"))) ProjectGraph.Validate(root);
                 return Print(p.Package(cfg.Has("dev")));
             }
             string state = Path.Combine(p.Root, ".forge", "sessions", name);
@@ -89,7 +89,7 @@ internal static class Program
             {
                 ApplicationConfiguration.Initialize();
                 host.PrepareInteractive();
-                using var player = new Player(s, host,p);
+                using var player = new Player(s, host, p, cfg.Has("compare"), cfg.Has("route"));
                 Application.Run(player); host.Save(); return 0;
             }
             return Print(host.Execute(cfg));
@@ -112,7 +112,7 @@ internal static class Program
 internal sealed partial class Host(Project p, Session s, string state, string file)
 {
     internal Project Project => p;
-    internal string Root {get;} = p.Root;
+    internal string Root { get; } = p.Root;
     internal void Save() => s.Save(file);
     internal string State => state;
     public object Execute(Args a)
@@ -144,9 +144,13 @@ internal sealed partial class Host(Project p, Session s, string state, string fi
                     "pixel" => Frames.Pixel(state, a.Get("frame") ?? throw new ArgumentException("Missing --frame"), int.Parse(a[2]), int.Parse(a[3])),
                     _ => throw new ArgumentException("Expected world, entity or pixel")
                 };
+#if !PLAYER
+            case "video": return Player.Video(s, this, a);
+            case "support": return Diagnostics.Handle(p, s, state, a);
+#endif
             case "actions": return s.Game.Actions;
-            case "design": return new {contract=p.Contract,design=p.Design.Report,branch=s.Branch,tick=s.Game.Tick,hash=s.Game.Hash()};
-            case "compare": return Compare(a[1],a[2]);
+            case "design": return new { contract = p.Contract, design = p.Design.Report, branch = s.Branch, tick = s.Game.Tick, hash = s.Game.Hash() };
+            case "compare": return Compare(a[1], a[2]);
             case "command":
                 var spec = s.Game.Actions.FirstOrDefault(c => c.Id == a[1]) ?? throw new ArgumentException("Unknown game action");
                 if (a.Has("x") != spec.TakesCell || a.Has("z") != spec.TakesCell)

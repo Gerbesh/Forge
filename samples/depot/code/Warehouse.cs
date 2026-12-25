@@ -23,9 +23,14 @@ public sealed class Warehouse : IGame
         new("dispatch",T("dispatch","Отправить курьера"),"D"), new("clear",T("clear","Освободить проход"),"C"),
         new("block",T("block","Перекрыть проход"),"B"), new("move",T("move","Переставить ящик"),"",true)];
     public long Tick=>world.Tick;
+    public bool CanApply(string id)=>id!="dispatch" || !Active&&!Waiting;
     public void Start(int seed)=>world=World.Create(seed,navigation);
     public void Step(long tick)=>world.Step(tick);
-    public void Apply(Input input)=>world.Command(input.Action,input.X,input.Z);
+    public void Apply(Input input)
+    {
+        if(input.Action=="dispatch"&&(Active||Waiting))throw new InvalidOperationException(T("busy","У курьера уже есть заказ."));
+        world.Command(input.Action,input.X,input.Z);
+    }
     public byte[] Save()=>world.Save();
     public void Restore(byte[] snapshot)=>world=World.Restore(snapshot,navigation);
     public string Hash()=>world.Hash();

@@ -1,0 +1,66 @@
+#if !PLAYER
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace Forge;
+
+// An explicit, inspectable local artifact. No user names, request IDs, directory
+// names, raw game snapshots, free text, client keys or network operations.
+internal static class Diagnostics
+{
+    sealed record Event(long Issued, long At, string Action, int X, int Z);
+    sealed record Packet(int Schema, string Project, string Contract, int Hz, string Navigation, long Tick, string Hash, Event[]? Inputs);
+    static readonly JsonSerializerOptions Strict = new(Wire.Json)
+    {
+        AllowDuplicateProperties = false,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+        PropertyNameCaseInsensitive = false
+    };
+
+    internal static object Handle(Project project, Session session, string state, Args a)
+    {
+        if (a[1] == "replay") return Replay(project, a[2]);
+        if (a[1] is not ("preview" or "save")) throw new ArgumentException("Expected preview, save or replay");
+        Event[]? inputs = null;
+        if (a.Has("inputs"))
+        {
+            inputs = session.Dump().GetProperty("tracks").GetProperty(session.Branch).GetProperty("log")
+                .EnumerateArray().Select(e =>
+                {
+                    var cmd = e.GetProperty("input").Deserialize<Input>(Wire.Json)!;
+                    if (cmd.Data.HasValue) throw new InvalidDataException("Custom payloads cannot be included");
+                    return new Event(e.GetProperty("issued").GetInt64(), e.GetProperty("at").GetInt64(), Check.Id(cmd.Action), cmd.X, cmd.Z);
+                }).ToArray();
+        }
+        var packet = new Packet(1, project.Id, project.Contract, project.Hz, project.Design.Navigation, session.Game.Tick, session.Game.Hash(), inputs);
+        if (a[1] == "preview") return new { packet, saved = false, sent = false };
+        string file = Path.Combine(state, "reports", Guid.NewGuid().ToString("N") + ".json");
+        var data = JsonSerializer.SerializeToUtf8Bytes(packet, Strict);
+        Wire.Atomic(file, data);
+        return new { file, bytes = data.Length, hasInputs = inputs != null, saved = true, sent = false };
+    }
+    static object Replay(Project project, string file)
+    {
+        using var stream = File.OpenRead(file);
+        if (stream.Length > 8 * 1024 * 1024) throw new InvalidDataException("Diagnostic packet exceeds 8 MiB");
+        var packet = JsonSerializer.Deserialize<Packet>(stream, Strict) ?? throw new InvalidDataException("Empty packet");
+        if (packet.Schema != 1 || project.Id != packet.Project || project.Contract != packet.Contract || packet.Hz != project.Hz)
+            throw new InvalidDataException("Expected matching project, runtime and content revision");
+        if (packet.Inputs == null) throw new InvalidDataException("Input journal was not included");
+        if (packet.Navigation != project.Design.Navigation) throw new InvalidDataException("Select the recorded navigation algorithm");
+        using var test = new Session(project.Create, project.Contract, "repro", project.Hz, project.Seed);
+        foreach (var cmd in packet.Inputs)
+        {
+            if (cmd.Issued < test.Game.Tick || cmd.Issued > packet.Tick || cmd.At < cmd.Issued ||
+                !test.Game.Actions.Any(a => a.Id == cmd.Action && (a.TakesCell || cmd.X == 0 && cmd.Z == 0)))
+                throw new InvalidDataException("Invalid input time or action");
+            test.Advance(cmd.Issued - test.Game.Tick);
+            test.Submit(new Input(cmd.Action, cmd.X, cmd.Z), at: cmd.At);
+        }
+        test.Advance(packet.Tick - test.Game.Tick);
+        var hash = test.Game.Hash();
+        if (hash != packet.Hash) throw new InvalidDataException($"Playback mismatch at recorded tick {packet.Tick}");
+        return new { matches = true, hash, tick = test.Game.Tick, inputs = packet.Inputs.Length, sent = false };
+    }
+}
+#endif

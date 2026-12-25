@@ -8,9 +8,9 @@ namespace Forge;
 internal sealed class View
 {
     [DllImport("forge_renderer")] static extern unsafe int forge_render_lit(uint w, uint h, Vertex* v, uint count, float* camera, byte* pixels, uint* ids, float* depth, float* light);
-    static readonly float[] Neutral=[1,1,1,1,1,1,1,1];
-    internal StudioDesign? Design {get;set;}
-    public int Lod {get;private set;}
+    static readonly float[] Neutral = [1, 1, 1, 1, 1, 1, 1, 1];
+    internal StudioDesign? Design { get; set; }
+    public int Lod { get; private set; }
     [DllImport("forge_renderer")] static extern IntPtr forge_renderer_info();
     [DllImport("forge_renderer")] static extern IntPtr forge_renderer_error();
     [DllImport("forge_renderer")] static extern double forge_gpu_ms();
@@ -37,13 +37,13 @@ internal sealed class View
         Matrix = Matrix4x4.CreateLookAt(shot.Focus + offset, shot.Focus, Vector3.UnitY) * Matrix4x4.CreateOrthographic(w, w * height / width, 0.1f, 150f);
         var mat = Matrix;
         Lod = zoom < .82f ? 1 : 0;
-        Vertex[] vertices = game.Triangles(selected,Lod);
+        Vertex[] vertices = game.Triangles(selected, Lod);
         Triangles = vertices.Length / 3;
         fixed (Vertex* v = vertices) fixed (byte* px = Bgra) fixed (uint* map = Ids) fixed (float* z = Depth)
         {
-            fixed(float* light = Design?.Lighting ?? Neutral)
-            if (forge_render_lit((uint)width, (uint)height, v, (uint)vertices.Length, (float*)&mat, px, ids ? map : null, depth ? z : null,light) != 0)
-                throw new InvalidOperationException(Marshal.PtrToStringUTF8(forge_renderer_error()));
+            fixed (float* light = Design?.Lighting ?? Neutral)
+                if (forge_render_lit((uint)width, (uint)height, v, (uint)vertices.Length, (float*)&mat, px, ids ? map : null, depth ? z : null, light) != 0)
+                    throw new InvalidOperationException(Marshal.PtrToStringUTF8(forge_renderer_error()));
         }
     }
     public unsafe void Draw(Graphics g, Rectangle dest)
@@ -70,9 +70,9 @@ internal sealed class View
 internal record Layout(string Name, int X, int Y, int Width, int Height);
 internal static class Frames
 {
-    public static object Capture(Session s, string root, int w, int h, StudioDesign design,float angle = 0, float zoom = 1, uint selected = 0)
+    public static object Capture(Session s, string root, int w, int h, StudioDesign design, float angle = 0, float zoom = 1, uint selected = 0)
     {
-        View view = new(){Design=design};
+        View view = new() { Design = design };
         view.Render(s.Game, w, h, selected, angle, zoom);
         return Store(s, root, s.Game, view, angle, zoom, selected, null, new(0, 0, w, h), []);
     }
@@ -88,12 +88,12 @@ internal static class Frames
         else canvas.Save(png, ImageFormat.Png);
         // A covered object is not selectable. Never return a sample location
         // that resolves to the comparison panel or a toolbar button.
-        var visible=ui.Length==0?view.Ids:(uint[])view.Ids.Clone();
-        foreach(var b in ui)
+        var visible = ui.Length == 0 ? view.Ids : (uint[])view.Ids.Clone();
+        foreach (var b in ui)
         {
-            var covered=Rectangle.Intersect(viewport,new Rectangle(b.X,b.Y,b.Width,b.Height));
-            for(int y=covered.Top;y<covered.Bottom;y++)
-                Array.Clear(visible,(y-viewport.Top)*w+covered.Left-viewport.Left,covered.Width);
+            var covered = Rectangle.Intersect(viewport, new Rectangle(b.X, b.Y, b.Width, b.Height));
+            for (int y = covered.Top; y < covered.Bottom; y++)
+                Array.Clear(visible, (y - viewport.Top) * w + covered.Left - viewport.Left, covered.Width);
         }
         var objects = new Dictionary<uint, object>(); var counts = new Dictionary<uint, (int n, long x, long y)>();
         for (int i = 0; i < visible.Length; i++)
@@ -107,7 +107,7 @@ internal static class Frames
         foreach (var (key, a) in counts)
         {
             int x = (int)(a.x / a.n), y = (int)(a.y / a.n);
-            if (visible[y*w+x] != key) { int i = Array.IndexOf(visible, key); x = i % w; y = i / w; }
+            if (visible[y * w + x] != key) { int i = Array.IndexOf(visible, key); x = i % w; y = i / w; }
             try { objects[key] = game.Inspect(key); } catch (ArgumentException) { objects[key] = new { id = key, kind = "unknown" }; }
             pixels[key] = new { x = x + viewport.Left, y = y + viewport.Top, count = a.n };
         }
@@ -132,9 +132,9 @@ internal static class Frames
             ui,
             selected,
             worldHash = game.Hash(),
-            contract=s.Contract,
-            design=view.Design?.Report,
-            lod=view.Lod,
+            contract = s.Contract,
+            design = view.Design?.Report,
+            lod = view.Lod,
             png,
             device = View.Device,
             gpuMs = View.GPU,

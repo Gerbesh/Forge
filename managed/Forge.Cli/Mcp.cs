@@ -89,7 +89,7 @@ internal sealed class Mcp(IReadOnlyList<ActionSpec> actions)
                 if (Has("x") != move || Has("z") != move)
                     throw new ArgumentException(move ? "Expected x and z" : "Action takes no coordinates");
             }
-            if (Name == "forge_capture")
+            if (Name is "forge_capture" or "forge_capture_ui")
             {
                 int w = Has("width") ? args.GetProperty("width").GetInt32() : 1920;
                 int h = Has("height") ? args.GetProperty("height").GetInt32() : 1080;
@@ -108,6 +108,11 @@ internal sealed class Mcp(IReadOnlyList<ActionSpec> actions)
             Number("x", 0, 4095, true, true), Number("y", 0, 4095, true, true), Token("frame", true, false, 160), Branch),
         new("forge_capture", "Render an offscreen frame and return its reference for pixel inspection.", ["capture"],
             Number("width", 16, 4096), Number("height", 16, 4096), Branch),
+        new("forge_capture_ui", "Inspect an offscreen game screen including controls.", ["capture","--ui"],
+            Number("width",960,4096), Number("height",540,2160), Branch),
+        new("forge_design","Read the active project revision, light, navigation, locale and focus order.",["design"]),
+        new("forge_compare","Compare two branches without switching, including next differing inputs.",["compare"],
+            Token("left",true,true),Token("right",true,true)),
         new("forge_simulate", "Advance this branch by a fixed number of ticks.", ["simulate"], Number("ticks", 1, MaxTick, true), Branch),
         new("forge_command", "Submit a game action. Optional id deduplicates, expected checks revision, at schedules a tick. " +
             string.Join(", ", actions.Select(a => a.Id + (a.TakesCell ? "(x,z)" : "") + " = " + a.Title)), ["command"],

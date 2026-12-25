@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "id": 32,
+  "key": "cleanup.brush",
+  "related": [
+    "cleanup.robot"
+  ],
+  "links": {
+    "systems": [
+      "code/Arcade.cs#Plan",
+      "code/Arcade.cs#Apply",
+      "code/Arcade.cs#Score"
+    ],
+    "model": [
+      "code/Art.cs#Robot",
+      "code/Art.cs#BuildHall"
+    ],
+    "ui": [
+      "ui/order.json"
+    ],
+    "localization": [
+      "localization/en.json",
+      "localization/ru.json"
+    ],
+    "materials": [
+      "materials/lighting.json"
+    ],
+    "tests": [
+      "code/Arcade.cs#CheckRoute"
+    ]
+  }
+}

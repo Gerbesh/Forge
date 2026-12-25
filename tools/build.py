@@ -44,8 +44,11 @@ def main():
                     if src.name.lower().startswith(('license','third-party-notices')):
                         shutil.copy2(src,notice_dir/(package+'-'+src.name))
             stamp.touch()
-    template=root/'out/cli/templates/depot'
-    sample=root/'samples/depot'
+    for name in ('depot','cleanup'):
+        copy_template(name)
+def copy_template(name):
+    template=root/'out/cli/templates'/name
+    sample=root/'samples'/name
     for folder,dirs,files in os.walk(sample):
         dirs[:]=[d for d in dirs if d not in {'bin','obj','.forge','dist','.git'}]
         for name in files:

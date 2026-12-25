@@ -21,6 +21,7 @@ public interface IGame
     Vertex[] Triangles(uint selected, int lod) => Triangles(selected);
     GameInfo Info { get; }
     IReadOnlyList<ActionSpec> Actions { get; }
+    bool CanApply(string id) => true;
     void Start(int seed);
     long Tick { get; }
     void Step(long tick);

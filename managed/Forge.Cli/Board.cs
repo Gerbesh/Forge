@@ -11,9 +11,9 @@ internal sealed partial class Player
     readonly List<Layout> elements = [];
     void PaintBoard(Graphics g, int w, int h, bool readDepth = false)
     {
-        int accent=Design.Accent;
-        bool dev=host!=null;
-        var actor=JsonSerializer.SerializeToElement(World.Inspect(World.Info.Actor),Wire.Json);
+        int accent = Design.Accent;
+        bool dev = host != null;
+        var actor = JsonSerializer.SerializeToElement(World.Inspect(World.Info.Actor), Wire.Json);
         hits.Clear(); elements.Clear(); g.Clear(Rgb(0x142531));
         scale = Math.Min(w / 1440f, h / 810f); ox = (w - 1440 * scale) / 2; oy = (h - 810 * scale) / 2;
         RectangleF canvas = new(0, 79, 1076, 641);
@@ -25,7 +25,7 @@ internal sealed partial class Player
             refresh = false;
         }
         view.Draw(g, dest);
-        if(dev&&showRoute)Route(g,actor);
+        if (dev && showRoute) Route(g, actor);
         var before = g.Save();
         g.TranslateTransform(ox, oy); g.ScaleTransform(scale, scale);
         g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
@@ -67,9 +67,9 @@ internal sealed partial class Player
             g.FillPolygon(brush, glyph);
         }
         TextAt("FORGE", 69, 18, 21, Ink, true); Panel(166, 22, 1, 25, Line, 0);
-        TextAt(World.Info.Name, 190, 17, 20, Ink, true,160);
-        Button(Design.Locale=="ru"?"EN":"RU",1009,16,56,36,CycleLocale);
-        Button(T("sound")+"  M",884,16,114,36,ToggleSound,audio.Enabled?Slate:Line,audio.Enabled?Ink:Quiet,14);
+        TextAt(World.Info.Name, 190, 17, 20, Ink, true, 160);
+        Button(Design.Locale == "ru" ? "EN" : "RU", 1009, 16, 56, 36, CycleLocale);
+        Button(T("sound") + "  M", 884, 16, 114, 36, ToggleSound, audio.Enabled ? Slate : Line, audio.Enabled ? Ink : Quiet, 14);
         if (dev)
         {
             TextAt(T("branch"), 360, 20, 12, Quiet, true);
@@ -110,81 +110,87 @@ internal sealed partial class Player
         if (dev)
         {
             string target = Field("target");
-            string details = obstacle != "" ? T("obstacle")+"  ·  ID " + obstacle : target != "" ? T("target")+"  ·  ID " + target : T("object")+"  ·  ID " + selected;
+            string details = obstacle != "" ? T("obstacle") + "  ·  ID " + obstacle : target != "" ? T("target") + "  ·  ID " + target : T("object") + "  ·  ID " + selected;
             TextAt(details, 1102, 397, 14, Ink, true, 285, 22);
             string source = Field("source");
             TextAt(source, 1102, 420, 13, Quiet, false, 292, 23);
         }
         Panel(1102, 457, 296, 1, Line, 0);
         TextAt(T("delivered"), 1102, 468, 16, Quiet); TextAt(World.Score.ToString("D2"), 1350, 465, 22, Ink, true, 46, 34, true);
-        int row=0;
-        var card=Design.Card;
-        foreach(var actionId in VisibleActions)
+        int row = 0;
+        var card = Design.Card;
+        foreach (var actionId in VisibleActions)
         {
-            var a=World.Actions.Single(action=>action.Id==actionId);
-            bool primary=World.Waiting?a.Id==card.Waiting:a.Id==card.Primary;
-            float y=514+row*(card.ActionHeight+card.ActionGap);
-            if(focused>=0&&FocusOrder[focused]==a.Id)
-                Panel(1098,y-4,304,card.ActionHeight+8,Sun,10);
-            Button(a.Title+"    "+a.Key,1102,y,296,card.ActionHeight,()=>Act(new(a.Id)),primary?accent:Slate,primary?Deep:Ink,card.ActionSize);
+            var a = World.Actions.Single(action => action.Id == actionId);
+            bool primary = World.Waiting ? a.Id == card.Waiting : a.Id == card.Primary;
+            float y = 514 + row * (card.ActionHeight + card.ActionGap);
+            if (focused >= 0 && focused < FocusOrder.Length && FocusOrder[focused] == a.Id)
+                Panel(1098, y - 4, 304, card.ActionHeight + 8, Sun, 10);
+            if (World.CanApply(a.Id)) Button(a.Title + "    " + a.Key, 1102, y, 296, card.ActionHeight, () => Act(new(a.Id)), primary ? accent : Slate, primary ? Deep : Ink, card.ActionSize);
+            else
+            {
+                Panel(1102, y, 296, card.ActionHeight, 0x152934, 8);
+                TextAt(a.Title + "    " + a.Key, 1102, y - 1, card.ActionSize, Quiet, false, 296, card.ActionHeight, true);
+                BoundsOf("disabled." + a.Id, 1102, y, 296, card.ActionHeight);
+            }
             row++;
         }
-        if(dev)
+        if (dev)
         {
-            Button(T(Design.Light)+"   L",22,83,115,35,CycleLight,Slate,Ink,14);
-            Button((Design.Navigation=="bfs"?"BFS":"A*")+"   N",146,83,93,35,CycleNavigation,Slate,Ink,14);
-            Button(T("route")+"   T",248,83,143,35,()=>{showRoute=!showRoute;Invalidate();},showRoute?accent:Slate,showRoute?Deep:Ink,14);
-            Button(T("compare")+"   V",400,83,143,35,()=>{showComparison=!showComparison;Invalidate();},showComparison?accent:Slate,showComparison?Deep:Ink,14);
-            Button(T("reload")+"   F5",552,83,142,35,()=>UpdateProject(new(),false,true),Slate,Ink,14);
-            if(actor.TryGetProperty("search",out var search)&&search.TryGetProperty("expanded",out var expanded))
-                TextAt(expanded.GetInt32()+"  ·  "+T("visited"),707,84,13,Quiet,false,254,32);
-            if(showComparison)
+            Button(T(Design.Light) + "   L", 22, 83, 115, 35, CycleLight, Slate, Ink, 14);
+            Button((Design.Navigation == "bfs" ? "BFS" : "A*") + "   N", 146, 83, 93, 35, CycleNavigation, Slate, Ink, 14);
+            Button(T("route") + "   T", 248, 83, 143, 35, () => { showRoute = !showRoute; Invalidate(); }, showRoute ? accent : Slate, showRoute ? Deep : Ink, 14);
+            Button(T("compare") + "   V", 400, 83, 143, 35, () => { showComparison = !showComparison; Invalidate(); }, showComparison ? accent : Slate, showComparison ? Deep : Ink, 14);
+            Button(T("reload") + "   F5", 552, 83, 142, 35, () => UpdateProject(new(), false, true), Slate, Ink, 14);
+            if (actor.TryGetProperty("search", out var search) && search.TryGetProperty("expanded", out var expanded))
+                TextAt(expanded.GetInt32() + "  ·  " + T("visited"), 707, 84, 13, Quiet, false, 254, 32);
+            if (showComparison)
             {
-                Panel(20,568,1037,138,Deep,13);
-                BoundsOf("comparison",20,568,1037,138);
-                TextAt(T("comparison"),40,576,12,accent,true,420);
-                var branches=session.List().EnumerateArray().Select(e=>e.GetProperty("branch").GetString()!).ToArray();
-                var current=session.Branch;
-                var peer=branches.FirstOrDefault(b=>b!=current);
-                if(peer==null)TextAt(T("noBranch"),40,650,15,Quiet);
-                int y=610;
-                foreach(var name in new[]{current,peer})
+                Panel(20, 568, 1037, 138, Deep, 13);
+                BoundsOf("comparison", 20, 568, 1037, 138);
+                TextAt(T("comparison"), 40, 576, 12, accent, true, 420);
+                var branches = session.List().EnumerateArray().Select(e => e.GetProperty("branch").GetString()!).ToArray();
+                var current = session.Branch;
+                var peer = branches.FirstOrDefault(b => b != current);
+                if (peer == null) TextAt(T("noBranch"), 40, 650, 15, Quiet);
+                int y = 610;
+                foreach (var name in new[] { current, peer })
                 {
-                    if(name==null)continue;
-                    var game=name==current?World:session.Read(name);
-                    Panel(39,y,34,32,name==current?accent:Slate,7);
-                    TextAt(name,39,y,14,name==current?Deep:Ink,true,34,32,true);
-                    TextAt(T("step")+" "+game.Tick,85,y,13,Quiet,true,87);
-                    TextAt(game.Status,179,y,15,game.Waiting?Sun:Ink,true,214);
-                    TextAt(T("delivered")+"  "+game.Score,396,y,14,Quiet,false,148);
-                    y+=41;
+                    if (name == null) continue;
+                    var game = name == current ? World : session.Read(name);
+                    Panel(39, y, 34, 32, name == current ? accent : Slate, 7);
+                    TextAt(name, 39, y, 14, name == current ? Deep : Ink, true, 34, 32, true);
+                    TextAt(T("step") + " " + game.Tick, 85, y, 13, Quiet, true, 87);
+                    TextAt(game.Status, 179, y, 15, game.Waiting ? Sun : Ink, true, 214);
+                    TextAt(T("delivered") + "  " + game.Score, 389, y, 14, Quiet, false, 154);
+                    y += 41;
                 }
-                Panel(548,583,1,105,Line,0);
-                TextAt(T("review"),571,576,12,accent,true,405);
-                if(actor.TryGetProperty("history",out var history))
+                Panel(548, 583, 1, 105, Line, 0);
+                TextAt(T("review"), 571, 576, 12, accent, true, 405);
+                if (actor.TryGetProperty("history", out var history))
                 {
-                    y=604;
-                    foreach(var evt in history.EnumerateArray().TakeLast(3))
+                    y = 604;
+                    foreach (var evt in history.EnumerateArray().TakeLast(3))
                     {
-                        string key=evt.GetProperty("action").GetString()!;
-                        TextAt(evt.GetProperty("tick").ToString(),571,y,14,Quiet,true,73);
-                        TextAt(T(key),647,y,14,Ink,false,385);y+=29;
+                        string key = evt.GetProperty("action").GetString()!;
+                        TextAt(evt.GetProperty("tick").ToString(), 571, y, 14, Quiet, true, 73);
+                        TextAt(T(key), 647, y, 14, Ink, false, 385); y += 29;
                     }
                 }
             }
         }
-        else Button(T(Design.Light)+"   L",22,83,115,35,CycleLight,Slate,Ink,14);
+        else Button(T(Design.Light) + "   L", 22, 83, 115, 35, CycleLight, Slate, Ink, 14);
         if (note != "")
         {
             Panel(120, 126, 830, 46, Deep, 10); TextAt(note, 133, 130, 16, Sun, true, 804, 38, true);
         }
-        else if(!dev)TextAt(T("camera"),155,87,14,Quiet,false,780,26);
+        else if (!dev) TextAt(T("camera"), 155, 87, 14, Quiet, false, 780, 26);
         Panel(19, 720, 1403, 73, Deep, 14);
         Button(paused ? T("play") : T("pause"), 34, 734, 93, 45, Toggle, accent, Deep, 16);
         Button(speed + "×", 136, 734, 57, 45, () => { speed = speed == 1 ? 2 : speed == 2 ? 4 : 1; Invalidate(); });
         string time = TimeSpan.FromSeconds((double)World.Tick / session.Hz).ToString(@"hh\:mm\:ss\.ff");
         TextAt(time, 211, 730, 18, Ink, true, 152);
-        TextAt(T("step")+"  " + World.Tick, 212, 755, 12, Quiet, true);
+        TextAt(T("step") + "  " + World.Tick, 212, 755, 12, Quiet, true);
         if (dev)
         {
             scrub = new(376, 728, 682, 55);
@@ -195,14 +201,14 @@ internal sealed partial class Player
                     Dot(376 + 682 * snap.GetProperty("tick").GetInt64() / (float)Math.Max(1L, session.Game.Tick), 756, 4, Sun);
             Dot(pos, 756, 8, Ink);
             TextAt(seek.HasValue ? T("history") : T("timeline"), 375, 727, 12, Quiet, false, 510, 21);
-            Button(seek.HasValue ? T("live") : T("snapshot")+"    S", 1081, 734, 149, 45, () => { if (seek.HasValue) { ToLive(); Changed(); } else Snapshot(); });
-            Button(T("newBranch")+"   F", 1240, 734, 163, 45, Fork);
+            Button(seek.HasValue ? T("live") : T("snapshot") + "    S", 1081, 734, 149, 45, () => { if (seek.HasValue) { ToLive(); Changed(); } else Snapshot(); });
+            Button(T("newBranch") + "   F", 1240, 734, 163, 45, Fork);
         }
         else
         {
             TextAt(T("controls"), 388, 740, 16, Quiet, false, 850);
         }
-        if(dev && focused>=0) TextAt(T("focus"),812,726,12,Quiet,false,240,24);
+        if (dev && focused >= 0) TextAt(T("focus"), 812, 726, 12, Quiet, false, 240, 24);
         if (dev) BoundsOf("timeline", scrub.X, scrub.Y, scrub.Width, scrub.Height);
         BoundsOf("toolbar", 0, 0, 1440, 69);
         BoundsOf("inspector", 1078, 85, 344, 619);

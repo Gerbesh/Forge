@@ -108,7 +108,7 @@ def main():
     catalog = {tool["name"] for tool in first["catalog"]["result"]["tools"]}
     assert catalog == {"forge_" + name for name in (
         "inspect_world", "inspect_entity", "inspect_pixel", "capture", "simulate", "command",
-        "snapshot", "fork", "branches", "switch", "replay", "context",
+        "snapshot", "fork", "branches", "switch", "replay", "context", "capture_ui", "design", "compare",
     )}, catalog
     assert value(first, "start")["session"] == session
     for key in invalid:
@@ -142,6 +142,9 @@ def main():
         "before": call("inspect_world"),
         "clear": call("command", action="clear", id="unblock"),
         "finish": call("simulate", ticks=56),
+        "pair": call("compare",left="A",right="B"),
+        "design": call("design"),
+        "board": call("capture_ui",width=1920,height=1080),
         "old courier": pixel(7), "old crate": pixel(18),
         "outside frame": call("inspect_pixel", frame=frame["frame"], x=SIZE[0], y=0),
         "unknown": call("inspect_pixel", frame="expired", x=1, y=1),
@@ -160,6 +163,10 @@ def main():
     finished = value(second, "finish")
     assert finished["branch"] == "B" and finished["tick"] == 96
     assert finished["world"]["state"] == "Delivered" and finished["world"]["delivered"] == 1
+    pair=value(second,"pair")
+    assert pair["left"]["score"]==0 and pair["right"]["score"]==1 and pair["commonInputs"]==1
+    assert value(second,"design")["hash"]==finished["hash"]
+    assert len(value(second,"board")["ui"])>=10
     for name, entity in (("old courier", 7), ("old crate", 18)):
         hit = value(second, name)
         assert hit["branch"] == "A" and hit["tick"] == 40 and hit["id"] == entity

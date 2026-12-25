@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "locale": "ru",
+  "navigation": "astar",
+  "light": "day",
+  "accent": "#FFC568",
+  "actionHeight": 47,
+  "actionGap": 9,
+  "actionSize": 16,
+  "primary": "call",
+  "waiting": "exit",
+  "actions": [
+    "call",
+    "exit",
+    "cafe"
+  ],
+  "focus": [
+    "call",
+    "exit",
+    "cafe"
+  ]
+}

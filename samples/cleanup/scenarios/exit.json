@@ -1,0 +1,17 @@
+{
+  "ticks": 320,
+  "commands": [
+    {
+      "at": 0,
+      "input": {
+        "action": "call"
+      }
+    },
+    {
+      "at": 56,
+      "input": {
+        "action": "exit"
+      }
+    }
+  ]
+}

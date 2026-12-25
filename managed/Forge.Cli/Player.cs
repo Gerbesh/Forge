@@ -9,11 +9,11 @@ internal sealed partial class Player : Form
     readonly Session session;
     readonly Host? host;
     Project project;
-    readonly GameAudio audio=new();
-    StudioDesign Design=>project.Design;
-    string T(string key)=>Design.Text(key);
+    readonly GameAudio audio = new();
+    StudioDesign Design => project.Design;
+    string T(string key) => Design.Text(key);
     bool showRoute, showComparison;
-    int focused=-1;
+    int focused = -1;
     readonly View view = new();
     readonly System.Windows.Forms.Timer clock = new() { Interval = 12 };
     readonly Stopwatch watch = Stopwatch.StartNew();
@@ -36,11 +36,13 @@ internal sealed partial class Player : Form
 #if !PLAYER
     IDisposable? channel;
 #endif
-    internal Player(Session s, Host? dev,Project version)
+    internal Player(Session s, Host? dev, Project version, bool compare = false, bool route = false)
     {
-        project=version;view.Design=version.Design;
+        showComparison = dev != null && compare;
+        showRoute = dev != null && route;
+        project = version; view.Design = version.Design;
         session = s; host = dev; selected = World.Info.Actor;
-        audio.Observe(World,s.Branch,false);
+        audio.Observe(World, s.Branch, false);
         Text = World.Info.Name + "  /  Forge"; StartPosition = FormStartPosition.CenterScreen;
         KeyPreview = true; DoubleBuffered = true; AutoScaleMode = AutoScaleMode.None;
         BackColor = Rgb(0x142531); ClientSize = new(1600, 900);
@@ -60,15 +62,15 @@ internal sealed partial class Player : Form
 #if !PLAYER
         if (host != null) channel = new Bridge(host.Root, session.Name, this, a =>
         {
-            if(a.Op=="reload")
+            if (a.Op == "reload")
             {
-                if(a.Has("branch"))throw new ArgumentException("Reload applies to the whole session");
-                return UpdateProject(Preferences.From(a),a.Has("undo"),true);
+                if (a.Has("branch")) throw new ArgumentException("Reload applies to the whole session");
+                return UpdateProject(Preferences.From(a), a.Has("undo"), true);
             }
             if (a.Op == "capture" && a.Get("branch") is null && !a.Has("camera") && !a.Has("width") && !a.Has("height"))
             {
                 if (a.Has("ui")) return CaptureBoard(host, ClientSize.Width, ClientSize.Height);
-                var current = new View(){Design=Design};
+                var current = new View() { Design = Design };
                 current.Render(World, 1920, 1080, selected, angle, zoom);
                 return Frames.Store(session, host.State, World, current, angle, zoom, selected, null, new(0, 0, 1920, 1080), []);
             }
@@ -121,19 +123,22 @@ internal sealed partial class Player : Form
         }
         else
         {
-            session.Advance(n);
-            audio.Observe(World,session.Branch,true);
-            if (!World.Active && session.Head().GetProperty("pending").GetInt32() == 0) { paused = true; host?.Save(); }
+            for (int i = 0; i < n; i++)
+            {
+                session.Advance(1);
+                if (!World.Active && session.Head().GetProperty("pending").GetInt32() == 0) { paused = true; host?.Save(); break; }
+            }
+            audio.Observe(World, session.Branch, true);
         }
         Changed();
     }
-    void ToLive() { seek = null; historical = null; elapsed = 0; audio.Observe(World,session.Branch,false); }
+    void ToLive() { seek = null; historical = null; elapsed = 0; audio.Observe(World, session.Branch, false); }
     void Seek(long tick, bool stop = true)
     {
         if (stop) paused = true;
         tick = Math.Clamp(tick, 0, session.Game.Tick);
         if (tick == session.Game.Tick) ToLive();
-        else { historical = session.Read(session.Branch, tick); seek = tick; audio.Observe(World,session.Branch,false); }
+        else { historical = session.Read(session.Branch, tick); seek = tick; audio.Observe(World, session.Branch, false); }
         Changed();
     }
     string Unique(bool branch)
@@ -151,20 +156,19 @@ internal sealed partial class Player : Form
     void Fork()
     {
         session.Fork(Unique(true), seek); ToLive(); paused = true; host?.Save();
-        Notice(T("newBranch")+" " + session.Branch); Changed();
+        Notice(T("newBranch") + " " + session.Branch); Changed();
     }
     void Switch(string name) { session.Switch(name); ToLive(); paused = true; host?.Save(); Changed(); }
     void Snapshot()
     {
         if (seek.HasValue) Fork();
-        var name = Unique(false); session.Snapshot(name); host?.Save(); Notice(T("snapshot")+" " + name); Invalidate();
+        var name = Unique(false); session.Snapshot(name); host?.Save(); Notice(T("snapshot") + " " + name); Invalidate();
     }
     void Act(Input command)
     {
         if (seek.HasValue) Fork();
-        if(command.Action=="dispatch" && (World.Active||World.Waiting)){Notice(T("busy"));return;}
-        session.Submit(command); selected = World.Info.Actor; paused = !World.Active;
-        audio.Observe(World,session.Branch,true);
+        session.Submit(command); focused = -1; selected = World.Info.Actor; paused = !World.Active;
+        audio.Observe(World, session.Branch, true);
         watch.Restart(); elapsed = 0; host?.Save(); note = ""; Changed();
     }
     void Toggle() { paused = !paused; watch.Restart(); Invalidate(); }
@@ -183,7 +187,7 @@ internal sealed partial class Player : Form
         {
             Seek((long)Math.Round((p.X - scrub.Left) / scrub.Width * session.Game.Tick)); return;
         }
-        if(elements.Any(b=>new Rectangle(b.X,b.Y,b.Width,b.Height).Contains(point)))return;
+        if (elements.Any(b => new Rectangle(b.X, b.Y, b.Width, b.Height).Contains(point))) return;
         if (!viewport.Contains(point)) return;
         uint id = view.Pick(point.X - viewport.Left, point.Y - viewport.Top);
         if (id == 0) { selected = World.Info.Actor; Changed(); return; }
@@ -220,19 +224,19 @@ internal sealed partial class Player : Form
                 case Keys.Space: Toggle(); return;
                 case Keys.Home: Camera(); return;
                 case Keys.R: Restart(); return;
-                case Keys.Escape: selected = World.Info.Actor; focused=-1; showComparison=false; ToLive(); Changed(); return;
+                case Keys.Escape: selected = World.Info.Actor; focused = -1; showComparison = false; ToLive(); Changed(); return;
                 case Keys.Tab:
-                    int count=FocusOrder.Length;
-                    if(count>0)focused=focused<0?(e.Shift?count-1:0):(focused+count+(e.Shift?-1:1))%count;
-                    Invalidate();return;
-                case Keys.F2:CycleLocale();return;
-                case Keys.M:ToggleSound();return;
-                case Keys.L:CycleLight();return;
-                case Keys.N when host!=null:CycleNavigation();return;
-                case Keys.T when host!=null:showRoute=!showRoute;Invalidate();return;
-                case Keys.V when host!=null:showComparison=!showComparison;Invalidate();return;
-                case Keys.F5 when host!=null:UpdateProject(new(),false,true);return;
-                case Keys.Z when host!=null && e.Control:UpdateProject(new(),true,true);return;
+                    int count = FocusOrder.Length;
+                    if (count > 0) focused = focused < 0 ? (e.Shift ? count - 1 : 0) : (focused + count + (e.Shift ? -1 : 1)) % count;
+                    Invalidate(); return;
+                case Keys.F2: CycleLocale(); return;
+                case Keys.M: ToggleSound(); return;
+                case Keys.L: CycleLight(); return;
+                case Keys.N when host != null: CycleNavigation(); return;
+                case Keys.T when host != null: showRoute = !showRoute; Invalidate(); return;
+                case Keys.V when host != null: showComparison = !showComparison; Invalidate(); return;
+                case Keys.F5 when host != null: UpdateProject(new(), false, true); return;
+                case Keys.Z when host != null && e.Control: UpdateProject(new(), true, true); return;
                 case Keys.Q: angle -= .14f; Changed(); return;
                 case Keys.E: angle += .14f; Changed(); return;
                 case Keys.Oemplus: case Keys.Add: Wheel(1); return;
@@ -242,7 +246,7 @@ internal sealed partial class Player : Form
                 case Keys.F when host != null: Fork(); return;
                 case Keys.S when host != null: Snapshot(); return;
                 case Keys.Enter:
-                    if(FocusOrder.Length>0) Act(new(FocusOrder[focused<0?0:focused])); return;
+                    if (FocusOrder.Length > 0) Act(new(FocusOrder[Math.Clamp(focused, 0, FocusOrder.Length - 1)])); return;
             }
             foreach (var a in World.Actions) if (e.KeyCode.ToString() == a.Key) { Act(new(a.Id)); break; }
         });
@@ -253,12 +257,15 @@ internal sealed partial class Player : Form
         if (ClientSize.Width < 32 || ClientSize.Height < 32) return;
         PaintBoard(e.Graphics, ClientSize.Width, ClientSize.Height);
     }
-    internal static object Preview(Session s, Host h, int w, int height,Args a)
+    internal static object Preview(Session s, Host h, int w, int height, Args a)
     {
         if (w is < 960 or > 4096 || height is < 540 or > 2160) throw new ArgumentException("Unsupported preview size");
-        using var player = new Player(s, h,h.Project){
-            angle=a.Int("angle",0)*MathF.PI/180,zoom=Math.Clamp(a.Int("zoom",100),30,400)/100f,
-            showRoute=a.Has("route"),showComparison=a.Has("compare")
+        using var player = new Player(s, h, h.Project)
+        {
+            angle = a.Int("angle", 0) * MathF.PI / 180,
+            zoom = Math.Clamp(a.Int("zoom", 100), 30, 400) / 100f,
+            showRoute = a.Has("route"),
+            showComparison = a.Has("compare")
         };
         return player.CaptureBoard(h, w, height);
     }
