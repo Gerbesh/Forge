@@ -102,8 +102,23 @@ def main():
     lines=(exports/'SHA256SUMS.txt').read_text('ascii').splitlines()
     sums={line.split()[1]:line.split()[0] for line in lines}
     assert len(lines)==4 and set(sums)=={f'Forge-{VERSION}-{kind}.zip' for kind in ('Demo','Full','Playtest','aurora')}
-    for filename,expected in sums.items():
-        assert digest(exports/filename)==expected, filename
+    for kind in ('Demo','Full','Playtest','aurora'):
+        filename=f'Forge-{VERSION}-{kind}.zip'
+        assert digest(exports/filename)==sums[filename], filename
+        with zipfile.ZipFile(exports/filename) as z:
+            data=z.read(kind+'/manifest.json')
+            assert hashlib.sha256(data).hexdigest()==editions['manifests'][kind], filename
+            manifest=json.loads(data)
+            for name,player in manifest['players'].items():
+                if kind=='aurora':
+                    assert manifest['dlcVersion']==read(ROOT/'samples/editions/aurora.json')['version']
+                    assert manifest['baseContract']==summary['games']['depot']['contract']
+                    assert player['contract']!=manifest['baseContract']
+                else:
+                    assert player['contract']==summary['games'][name.lower()]['contract']
+                for path,entry in player['files'].items():
+                    with z.open(f'{kind}/players/{name}/{path}') as stream:
+                        assert hashlib.file_digest(stream,'sha256').hexdigest()==entry['sha256'], (filename,path)
     support=read(REVIEW/'triage.json')
     passed=support['outcomes']['reproduced']
     assert support['synthetic'] and passed['unique']==support['distinct']==6
