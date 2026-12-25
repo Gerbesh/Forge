@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "locale": "ru",
+  "navigation": "bfs",
+  "light": "day",
+  "accent": "#5DE4D1",
+  "actionHeight": 47,
+  "actionGap": 9,
+  "actionSize": 16,
+  "primary": "dispatch",
+  "waiting": "clear",
+  "actions": [
+    "dispatch",
+    "clear",
+    "block"
+  ],
+  "focus": [
+    "dispatch",
+    "clear",
+    "block"
+  ]
+}

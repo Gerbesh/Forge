@@ -32,7 +32,7 @@ internal sealed class Bridge : IDisposable
                         string text = await reader.ReadLineAsync(budget.Token) ?? throw new IOException();
                         if (text.Length > 16384) throw new InvalidDataException("Request too large");
                         var a = new Args(JsonSerializer.Deserialize<string[]>(text)!);
-                        if (a.Op is not ("inspect" or "actions" or "context" or "command" or "capture" or "snapshot" or "simulate" or "fork" or "switch" or "branches" or "replay")) throw new ArgumentException("Command unavailable for live control");
+                        if (a.Op is not ("inspect" or "actions" or "context" or "command" or "capture" or "snapshot" or "simulate" or "fork" or "switch" or "branches" or "replay" or "design" or "reload" or "compare")) throw new ArgumentException("Command unavailable for live control");
                         object result = await ui.InvokeAsync(() => run(a), budget.Token);
                         reply = Wire.Text(new { data = result });
                     }

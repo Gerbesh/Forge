@@ -1,0 +1,144 @@
+"""Change code, lighting, language and navigation in one isolated Windows session."""
+import json
+import hashlib
+from pathlib import Path
+import tempfile
+import time
+from contextlib import ExitStack
+from concurrent.futures import ThreadPoolExecutor
+
+from integration import CLI, REVIEW, ROOT, invoke
+from isolated_player import Desktop, require
+
+
+def digest(frame, name="color.png"):
+    return hashlib.sha256(Path(frame["png"]).with_name(name).read_bytes()).hexdigest()
+
+
+def main():
+    if not __debug__:
+        raise RuntimeError("Run without -O")
+    REVIEW.mkdir(parents=True,exist_ok=True)
+    (ROOT/".work").mkdir(exist_ok=True)
+    evidence={}
+    with tempfile.TemporaryDirectory(dir=ROOT/".work",prefix="Hot swap ") as path:
+        root=Path(path)/"depot"
+        invoke("create",root,"--3d")
+        def call(*args,ok=True):
+            return invoke(*args,project=root,ok=ok)
+
+        # A fresh project's module must only be compiled once, with both readers succeeding.
+        with ThreadPoolExecutor(2) as pool:
+            jobs=list(pool.map(lambda name:call("design","--session",name), ["main","second"]))
+            assert jobs[0]["contract"]==jobs[1]["contract"]
+        call("command","dispatch")
+        call("command","clear","--at",48)
+        carried=call("simulate","--ticks",23)
+        assert carried["world"]["carrying"]
+        call("snapshot","held")
+        evidence["initialHash"]=carried["hash"]
+        with ExitStack() as cleanup:
+            desktop=Desktop(cleanup,"1920x1080")
+            def live(*args,ok=True):
+                return call(*args,"--live",ok=ok)
+            def stable():
+                status=live("design")
+                assert status["tick"]==23 and status["hash"]==carried["hash"]
+                return status
+            with desktop.process([CLI,"run","--project",root]) as (player,output):
+                window=None
+                try:
+                    for _ in range(300):
+                        if desktop.finished(player,100):
+                            raise RuntimeError(desktop.result(player,output))
+                        window=desktop.window(player)
+                        if window:
+                            break
+                    assert window and desktop.size(window)==(1920,1080)
+                    assert stable()["contract"]==jobs[0]["contract"]
+                    def key(vk):
+                        require(desktop.post(window,0x100,vk,1))
+                        require(desktop.post(window,0x101,vk,0xC0000001))
+                        time.sleep(.15)
+                    key(0x71)  # F2
+                    assert stable()["design"]["locale"]=="en"
+                    key(ord("N"))
+                    assert stable()["design"]["navigation"]=="astar"
+                    assert live("inspect","entity",7)["search"]["algorithm"]=="astar"
+                    key(ord("T"))
+                    key(ord("V"))
+                    before=live("capture","--ui")
+                    assert "comparison" in [item["name"] for item in before["ui"]]
+                    key(ord("L"))
+                    assert stable()["design"]["light"]=="dusk"
+                    sunset=live("capture","--ui")
+                    assert digest(before)!=digest(sunset)
+                    assert digest(before,"maps.br")==digest(sunset,"maps.br")
+                    evidence["switches"]=["locale","navigation","route","comparison","light"]
+
+                    # Invalid visual edits must never reach the live renderer.
+                    for name,field,value,error in [
+                        ("ui/order.json","focus",["clear","clear","block"],"focus"),
+                        ("localization/en.json","dispatch","Dispatch "*28,"overflow"),
+                        ("materials/lighting.json","day",[1,1,1,1,1,1,1,-1],"preset"),
+                    ]:
+                        file=root/name
+                        original=file.read_bytes()
+                        obj=json.loads(original)
+                        obj[field]=value
+                        file.write_text(json.dumps(obj),encoding="utf-8")
+                        fail=live("reload",ok=False)
+                        assert error in fail["error"],fail
+                        assert stable()["design"]["light"]=="dusk"
+                        assert digest(live("capture","--ui"))==digest(sunset)
+                        file.write_bytes(original)
+
+                    # A compatible C# edit should change what the pending command does, not
+                    # the current pose, parcel ownership or the command queue.
+                    world=root/"code/World.cs"
+                    source=world.read_bytes()
+                    edit=source.replace(b"Parking = new(-3, -3)",b"Parking = new(-2, -3)")
+                    assert source!=edit
+                    world.write_bytes(edit)
+                    result=live("reload","--navigation","astar","--locale","en","--light","night")
+                    assert result["changed"] and result["contract"]!=jobs[0]["contract"]
+                    archive=Path(result["backup"]).parents[3]
+                    assert invoke("replay",project=archive)["hash"]==carried["hash"]
+                    assert stable()["contract"]==result["contract"]
+                    evidence["newModule"]=result["contract"]
+                    assert live("reload","--undo")["contract"]==jobs[0]["contract"]
+                    assert stable()["design"]["light"]=="dusk"
+                    assert live("reload","--undo")["contract"]==result["contract"]
+
+                    source_file=root/"code/Warehouse.cs"
+                    saved=source_file.read_bytes()
+                    bad=saved.replace(b"world.Hash()",b'"incompatible"')
+                    assert bad!=saved
+                    source_file.write_bytes(bad)
+                    assert "mismatch" in live("reload",ok=False)["error"]
+                    assert stable()["contract"]==result["contract"]
+                    source_file.write_bytes(saved)
+                    evidence["rejected"]=["focus","overflow","light","incompatible world"]
+                    assert live("inspect","world")["world"]["carrying"]
+                    old=live("inspect","pixel",before["pixels"]["7"]["x"],before["pixels"]["7"]["y"],
+                             "--frame",before["frame"])
+                    assert old["id"]==7 and old["observation"]["carrying"]
+                    final=live("simulate","--ticks",81)
+                    assert final["world"]["boxX"]==-2 and final["world"]["delivered"]==1
+                    evidence["finalHash"]=final["hash"]
+                    evidence["deliveredAt"]=final["tick"]
+                    assert live("replay")["matchesHead"]
+                finally:
+                    if window and desktop.window(player)==window and not desktop.finished(player,0):
+                        desktop.send(player,window)
+                        assert desktop.finished(player,8000)
+                desktop.result(player,output)
+        assert call("replay")["hash"]==evidence["finalHash"]
+        assert call("inspect","world")["world"]["delivered"]==1
+    evidence["ok"]=True
+    (REVIEW/"reload.json").write_text(json.dumps(evidence,indent=2),encoding="utf-8")
+    print(json.dumps(evidence))
+
+
+if __name__=="__main__":
+    main()

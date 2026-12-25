@@ -27,7 +27,7 @@ def main():
         a,b=[Path(temp)/name for name in ['depot_a','depot_b']]
         for path in a,b:
             assert Path(invoke('create',path,'--3d')['project'])==path
-            assert invoke('validate',project=path)['entities']==4
+            assert invoke('validate',project=path)['entities']==5
             assert 'exists' in invoke('create',path,'--3d',ok=False)['error']
         def do(*args,ok=True):return invoke(*args,project=a,ok=ok)
         file=b/'game.toml'

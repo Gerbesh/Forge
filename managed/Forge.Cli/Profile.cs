@@ -25,7 +25,7 @@ internal static class Profile
         int frameLimit = a.Int("frames", 0);
         if (frameLimit < 0 || frameLimit > 10_000_000) throw new ArgumentOutOfRangeException("frames");
         long tick = scenario != null ? 0 : source.Game.Tick;
-        View v = new();
+        View v = new(){ Design=p.Design };
         bool inspect = a.Has("inspect");
         Session? history = null;
         IGame game = null!;
@@ -91,6 +91,7 @@ internal static class Profile
             return new
             {
                 project = p.Id,
+                design = p.Design.Report,
                 contract = p.Contract,
                 mode = render ? "render" : "headless",
                 inspect,

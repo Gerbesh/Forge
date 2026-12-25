@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "id": 197,
+  "key": "depot.rack",
+  "related": ["depot.courier", "depot.crate"],
+  "links": {
+    "systems": ["code/SimulationNavigation.cs#IsRack", "code/SimulationNavigation.cs#CanPlace"],
+    "model": ["assets/rack/manifest.json", "assets/rack/geometry.bin", "code/SceneWarehouse.cs#Rack"],
+    "materials": ["materials/lighting.json"],
+    "ui": ["ui/order.json", "code/Warehouse.cs#Label"],
+    "localization": ["localization/ru.json", "localization/en.json"],
+    "tests": ["code/SimulationChecks.cs#Run"]
+  }
+}

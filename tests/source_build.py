@@ -49,7 +49,7 @@ def main():
             def command(*args):
                 return json.loads(run(exe,*args,'--project',project))
             valid=command('validate')
-            if valid['entities']!=4 or command('inspect','world')['world']['state']!='Idle':
+            if valid['entities']!=5 or command('inspect','world')['world']['state']!='Idle':
                 raise RuntimeError('Fresh project failed validation')
             command('command','dispatch')
             state=command('simulate','--ticks','40')

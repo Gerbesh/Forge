@@ -2,7 +2,7 @@
   "schema": 1,
   "key": "depot.courier",
   "id": 7,
-  "related": ["depot.pickup", "depot.desk", "depot.crate"],
+  "related": ["depot.pickup", "depot.desk", "depot.crate", "depot.rack"],
   "links": {
     "systems": [
       "code/World.cs#Command", "code/World.cs#Step", "code/World.cs#Arrive",
@@ -13,6 +13,8 @@
     "animation": ["code/SceneActors.cs#Courier"],
     "ui": ["code/Warehouse.cs#Label", "code/Warehouse.cs#Status", "code/Warehouse.cs#Hint", "code/SceneActors.cs#Guidance"],
     "saves": ["code/SimulationDiagnostics.cs#Snapshot", "code/SimulationDiagnostics.cs#Save", "code/SimulationDiagnostics.cs#Restore"],
+    "localization": ["localization/ru.json", "localization/en.json"],
+    "screen": ["ui/order.json"],
     "tests": ["code/SimulationChecks.cs#Run"]
   }
 }

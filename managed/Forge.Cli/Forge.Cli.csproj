@@ -18,6 +18,9 @@
     <DefineConstants>$(DefineConstants);PLAYER</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="../../samples/depot/localization/*.json;../../samples/depot/ui/order.json;../../samples/depot/materials/lighting.json">
+      <LogicalName>Forge.Default.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
     <ProjectReference Include="../Forge.SDK/Forge.SDK.csproj" />
     <None Include="../../native/core/target/release/forge_core.dll;../../native/renderer/target/release/forge_renderer.dll" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

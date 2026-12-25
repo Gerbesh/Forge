@@ -1,4 +1,3 @@
-using System.Numerics;
 using Forge;
 namespace Depot;
 
@@ -6,12 +5,23 @@ public sealed class Warehouse : IGame
 {
     World world = World.Create();
     string navigation = "bfs";
+    StaticMesh? rack;
+    GameContent? content;
     public Warehouse() {}
     public Warehouse(string navigation) { this.navigation = navigation; }
-    public GameInfo Info { get; } = new("Депо 07",7,18,2,new(new(0,.6f,0),new(8,16,24),21.1f),"Передайте посылку на выдачу 02");
-    public IReadOnlyList<ActionSpec> Actions { get; } = [
-        new("dispatch","Отправить курьера","D"), new("clear","Освободить проход","C"),
-        new("block","Перекрыть проход","B"), new("move","Переставить ящик","",true)];
+    string T(string key, string fallback) => content?.Text(key) ?? fallback;
+    public void Configure(GameContent data)
+    {
+        content = data;
+        navigation = data.Navigation;
+        rack = data.Resource("assets/rack", StaticMesh.Load);
+        if (rack.Size.X > 1 || rack.Size.Z > 1 || rack.LevelCount < 2)
+            throw new InvalidDataException("Rack exceeds the grid or has no far LOD");
+    }
+    public GameInfo Info => new(T("title","Депо 07"),7,18,2,new(new(0,.6f,0),new(8,16,24),21.1f),T("goal","Передайте посылку на выдачу 02"));
+    public IReadOnlyList<ActionSpec> Actions => [
+        new("dispatch",T("dispatch","Отправить курьера"),"D"), new("clear",T("clear","Освободить проход"),"C"),
+        new("block",T("block","Перекрыть проход"),"B"), new("move",T("move","Переставить ящик"),"",true)];
     public long Tick=>world.Tick;
     public void Start(int seed)=>world=World.Create(seed,navigation);
     public void Step(long tick)=>world.Step(tick);
@@ -19,22 +29,41 @@ public sealed class Warehouse : IGame
     public byte[] Save()=>world.Save();
     public void Restore(byte[] snapshot)=>world=World.Restore(snapshot,navigation);
     public string Hash()=>world.Hash();
-    public object Inspect(uint id)=>PickCell(id) is Cell c ? new {id,kind="floor",position=new[]{c.X,0,c.Z},free=world.CanPlace(c.X,c.Z)} :
-        id>=2000 ? new {id,kind="scenery"} : world.Inspect(id);
-    public Vertex[] Triangles(uint selected)=>Scene.Build(world,selected);
+    public object Inspect(uint id)
+    {
+        if(PickCell(id) is Cell c) return new {id,kind="floor",position=new[]{c.X,0,c.Z},free=world.CanPlace(c.X,c.Z)};
+        if(id>=2000) return new {id,kind="scenery"};
+        if(rack!=null && id is >=100 and <=252)
+        {
+            foreach(var wall in world.Walls)
+            {
+                if(World.WallId(wall.X,wall.Z)!=id)continue;
+                var access=rack.InteractionPoints.Select(k=>{
+                    int x=wall.X+(int)MathF.Round(k.Value.X), z=wall.Z+(int)MathF.Round(k.Value.Z);
+                    return new {name=k.Key,x,z,free=world.CanPlace(x,z)};
+                });
+                return new { id,kind="rack",position=new[]{wall.X,0,wall.Z},source="code/SimulationNavigation.cs#IsRack", access,
+                    model=new { rack.Source, rack.SourceSha256,rack.GeometrySha256, rack.ReviewStatus, rack.LevelCount,
+                        size = new[]{rack.Size.X,rack.Size.Y,rack.Size.Z}, triangles = new[]{rack.TrianglesAt(0),rack.TrianglesAt(1)} } };
+            }
+        }
+        return world.Inspect(id);
+    }
+    public Vertex[] Triangles(uint selected)=>Triangles(selected,0);
+    public Vertex[] Triangles(uint selected,int lod)=>Scene.Build(world,selected,rack,lod);
     public Cell? PickCell(uint id)=>id is >=1000 and <1153 ? new((int)(id-1000)%17-8,(int)(id-1000)/17-4):null;
     public Input? Place(Cell c)=>world.CanPlace(c.X,c.Z) ? new("move",c.X,c.Z):null;
     public string Label(uint id)=>id switch {
-        0=>"Склад",1=>"Приёмка 01",2=>"Выдача 02",7=>"Курьер №7",18=>"Ящик №18",
-        >=100 and <=252=>"Стеллаж",>=1000 and <1153=>"Клетка пола",_=>"Оборудование"};
+        0=>T("world","Склад"),1=>T("pickup","Приёмка 01"),2=>T("desk","Выдача 02"),7=>T("actor","Курьер №7"),18=>T("cargo","Ящик №18"),
+        >=100 and <=252=>T("rack","Стеллаж"),>=1000 and <1153=>T("floor","Клетка пола"),_=>T("scenery","Оборудование")};
     public string Status=>world.State switch {
-        "Idle"=>"Ждёт заказа", "Blocked"=>"Путь перекрыт", "Delivered"=>"Доставлено",
-        _=>world.Carrying?"Несёт посылку":"Идёт за посылкой" };
+        "Idle"=>T("idle","Ждёт заказа"), "Blocked"=>T("blocked","Путь перекрыт"), "Delivered"=>T("delivered","Доставлено"),
+        _=>world.Carrying?T("carrying","Несёт посылку"):T("collect","Идёт за посылкой") };
     public string Hint=>world.State switch {
-        "Idle"=>"Отправьте курьера от приёмки к выдаче.",
-        "Blocked"=>"Уберите ящик №18. Выберите его и укажите свободную клетку.",
-        "Delivered"=>"Заказ на выдаче. Можно начать следующую доставку.",
-        _=>"Выберите курьера, чтобы увидеть его цель."};
+        "Idle"=>T("tip.idle","Отправьте курьера от приёмки к выдаче."),
+        "Blocked"=>T("tip.blocked","Уберите ящик №18."),
+        "Delivered"=>T("tip.delivered","Заказ на выдаче. Можно начать следующую доставку."),
+        _=>T("tip.walk","Выберите курьера, чтобы увидеть его цель.")};
     public int Score=>world.Delivered;
     public bool Active=>world.Moving;
     public bool Waiting=>world.State=="Blocked";

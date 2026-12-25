@@ -16,7 +16,7 @@ internal sealed class Args
         {
             string key = input[i];
             if (!key.StartsWith("--", StringComparison.Ordinal)) { args.Add(key); continue; }
-            if (key is "--3d" or "--dev" or "--release" or "--live" or "--ui" or "--render" or "--inspect" or "--record" or "--help") flags.Add(key, "1");
+            if (key is "--3d" or "--dev" or "--release" or "--live" or "--ui" or "--render" or "--inspect" or "--record" or "--help" or "--undo" or "--route" or "--compare") flags.Add(key, "1");
             else if (++i < input.Length && !input[i].StartsWith("--")) flags.Add(key, input[i]);
             else throw new ArgumentException("Expected value for " + key);
         }
@@ -41,21 +41,21 @@ internal static class Program
             using var s=new Session(p.Create,p.Contract,"play",p.Hz,p.Seed);
             if(args.Length==1 && args[0]=="--smoke")
             {
-                var v=new View();v.Render(s.Game,1920,1080);s.Advance(1);
+                var v=new View(){Design=p.Design};v.Render(s.Game,1920,1080);s.Advance(1);
                 return v.Triangles>0?0:1;
             }
             ApplicationConfiguration.Initialize();
-            using var player=new Player(s,null);
+            using var player=new Player(s,null,p);
             Application.Run(player);
             return 0;
 #else
             Console.OutputEncoding = new UTF8Encoding(false);
             Console.InputEncoding = new UTF8Encoding(false);
             var cfg = new Args(args);
-            if (cfg.Op == "help") return Print(new { engine = "Forge", commands = Commands });
+            if (cfg.Op == "help") return Print(new { engine = "Forge", commands = Commands.Concat(["ui-check","design","reload --live [--undo]","compare A B","capture --ui [--route] [--compare]"]),options=new[]{"--project PATH","--session NAME","--locale ru|en","--light day|dusk|night","--navigation bfs|astar"} });
             if (cfg.Op == "doctor") return Print(new
             {
-                engine = "0.1.0",
+                engine = "0.2.0",
                 kernel = Kernel.Abi,
                 managed = Environment.Version.ToString(),
                 architecture = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture.ToString(),
@@ -67,10 +67,14 @@ internal static class Program
             string name = Check.Id(cfg.Get("session") ?? "main");
             string root = Path.GetFullPath(cfg.Get("project") ?? Project.Default);
             if (cfg.Has("live")) return Bridge.Client(root, name, args, cfg.Op == "mcp");
-            var p = new Project(root);
+            var p = new Project(root,Preferences.From(cfg));
+            if(cfg.Op=="validate") {p.Design.Validate(p.Create());return Print(ProjectGraph.Validate(root));}
+            if(cfg.Op=="ui-check") {p.Design.Validate(p.Create());return Print(new {ok=true,locales=new[]{"ru","en"},screen="order",design=p.Design.Report});}
             if (cfg.Op == "build")
             {
                 if (cfg[1] != "windows") throw new NotSupportedException("Only windows-x64 available");
+                p.Design.Validate(p.Create());
+                if (Directory.Exists(Path.Combine(root,"entities"))) ProjectGraph.Validate(root);
                 return Print(p.Package(cfg.Has("dev")));
             }
             string state = Path.Combine(p.Root, ".forge", "sessions", name);
@@ -84,7 +88,8 @@ internal static class Program
             if (cfg.Op == "run")
             {
                 ApplicationConfiguration.Initialize();
-                using var player = new Player(s, host);
+                host.PrepareInteractive();
+                using var player = new Player(s, host,p);
                 Application.Run(player); host.Save(); return 0;
             }
             return Print(host.Execute(cfg));
@@ -104,9 +109,10 @@ internal static class Program
     internal static int Print(object obj) { Console.WriteLine(Wire.Text(obj)); return 0; }
 }
 
-internal sealed class Host(Project p, Session s, string state, string file)
+internal sealed partial class Host(Project p, Session s, string state, string file)
 {
-    internal string Root => p.Root;
+    internal Project Project => p;
+    internal string Root {get;} = p.Root;
     internal void Save() => s.Save(file);
     internal string State => state;
     public object Execute(Args a)
@@ -139,6 +145,8 @@ internal sealed class Host(Project p, Session s, string state, string file)
                     _ => throw new ArgumentException("Expected world, entity or pixel")
                 };
             case "actions": return s.Game.Actions;
+            case "design": return new {contract=p.Contract,design=p.Design.Report,branch=s.Branch,tick=s.Game.Tick,hash=s.Game.Hash()};
+            case "compare": return Compare(a[1],a[2]);
             case "command":
                 var spec = s.Game.Actions.FirstOrDefault(c => c.Id == a[1]) ?? throw new ArgumentException("Unknown game action");
                 if (a.Has("x") != spec.TakesCell || a.Has("z") != spec.TakesCell)
@@ -160,8 +168,8 @@ internal sealed class Host(Project p, Session s, string state, string file)
                 return new { branch = s.Branch, tick = game.Tick, hash = game.Hash(), matchesHead = game.Tick == s.Game.Tick && game.Hash() == s.Game.Hash(), world = game.Inspect(0) };
             case "capture":
                 if (a.Get("camera") is not (null or "overview")) throw new ArgumentException("Unknown camera");
-                if (a.Has("ui")) return Player.Preview(s, this, w, h);
-                return Frames.Capture(s, state, w, h, a.Int("angle", 0) * MathF.PI / 180, Math.Clamp(a.Int("zoom", 100), 30, 400) / 100f);
+                if (a.Has("ui")) return Player.Preview(s, this, w, h, a);
+                return Frames.Capture(s, state, w, h, p.Design, a.Int("angle", 0) * MathF.PI / 180, Math.Clamp(a.Int("zoom", 100), 30, 400) / 100f);
             case "context": return ProjectGraph.Context(p.Root, s.Game, s.Branch, a[1]);
             case "validate": return ProjectGraph.Validate(p.Root);
             case "profile": case "benchmark": return Profile.Run(p, s, a);

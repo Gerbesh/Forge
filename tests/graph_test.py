@@ -43,7 +43,7 @@ def main():
         os.utime(asset,ns=(stamp,stamp))
         b=do('context','7')
         assert both_ok(a,b) and a['coverage']['version']!=b['coverage']['version']
-        assert do('validate')['entities']==4
+        assert do('validate')['entities']==5
         obj['links']['model']=['../outside.mesh']
         changed.write_text(json.dumps(obj),encoding='utf-8')
         assert 'invalid project-local path' in do('validate',ok=False)['error']
