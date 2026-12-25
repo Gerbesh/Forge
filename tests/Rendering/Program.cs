@@ -186,6 +186,17 @@ try
         renderer.SetScene(ground,center,.4f);
         try { renderer.Grade = new string('é',8193); throw new Exception("Accepted oversized grade"); }
         catch (ArgumentOutOfRangeException) { }
+        renderer.SetImmutableSceneParts([ground],center,.4f);
+        renderer.Draw(w,h,camera);
+        renderer.SetImmutableSceneParts([actor,ground],center,.4f);
+        renderer.Draw(w,h,camera);
+        if(renderer.IdAt((int)projected.X,(int)projected.Y)!=77 || renderer.Triangles!=3)
+            throw new Exception("Appended immutable batch was not visible");
+        renderer.SetImmutableSceneParts([ground],center,.4f);
+        renderer.Draw(w,h,camera,picking:false);
+        renderer.ReadPicking();
+        if(renderer.IdAt((int)projected.X,(int)projected.Y)!=5 || renderer.Triangles!=2)
+            throw new Exception("Hidden immutable batch leaked into deferred picking");
         renderer.Grade="grade_alpha=.5; return vec3f(0.);";
         renderer.Submit(w,h,camera);
         var hud=new byte[w*h*4];

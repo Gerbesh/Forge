@@ -122,6 +122,21 @@ int32_t forge_render_camera(uint32_t width, uint32_t height,
                          uint32_t fixed_count, uint64_t revision, const float *grade_parameters,
                          uint32_t tex_width, uint32_t tex_height, const uint8_t *rgba, uint64_t texture_revision,
                          const ForgeRigidTransform *transforms, uint32_t transform_count, const float *lens);
+/* Like forge_render_camera. Each optional (first,count) pair selects whole
+   triangles from the static prefix for both geometry and shadow passes.
+   Up to 4096 ranges and six million visible vertices including dynamic data.
+   With nonempty ranges a revision may grow by appending immutable vertices. */
+int32_t forge_render_ranges(uint32_t width, uint32_t height,
+                         const ForgeVertex *vertices, uint32_t vertex_count,
+                         const float *view_projection, uint8_t *bgra,
+                         uint32_t *ids, float *depth, const float *lighting,
+                         uint32_t flags, const uint8_t *grade, uint32_t grade_len,
+                         const float *origin_scale, const float *sun,
+                         const float *points, uint32_t point_count,
+                         uint32_t fixed_count, uint64_t revision, const float *grade_parameters,
+                         uint32_t tex_width, uint32_t tex_height, const uint8_t *rgba, uint64_t texture_revision,
+                         const ForgeRigidTransform *transforms, uint32_t transform_count, const float *lens,
+                         const uint32_t (*ranges)[2], uint32_t range_count);
 /* Set flag 4096 and pass null bgra, ids and depth to defer display to present.
    Centre, full across and down vectors are clip-space XY with grade alpha Z.
    Centre.w selects the shader mode. A through D are shader parameters. */

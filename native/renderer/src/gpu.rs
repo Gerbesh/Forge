@@ -64,6 +64,7 @@ fn bin_lights(data: &mut [f32; UNIFORM_FLOATS], count: usize, vp: Mat4, width: u
 }
 pub const MAX_TRANSFORMS: u32 = 65536;
 pub struct Geometry<'a> {
+    pub ranges: &'a [[u32; 2]],
     pub transforms: &'a [u8],
     pub bytes: &'a [u8],
     pub fixed_count: u32,
@@ -729,6 +730,7 @@ impl Gpu {
         w: u32,
         h: u32,
         Geometry {
+            ranges,
             transforms,
             bytes,
             fixed_count,
@@ -829,7 +831,16 @@ impl Gpu {
             }
             let (buf, key, n) = self.fixed.as_mut().unwrap();
             if revision == 0 || revision != *key || fixed_count != *n {
-                self.queue.write_buffer(buf, 0, prefix);
+                let skip = if !ranges.is_empty()
+                    && revision != 0
+                    && *key == revision
+                    && *n < fixed_count
+                {
+                    *n as usize * std::mem::size_of::<crate::Vertex>()
+                } else {
+                    0
+                };
+                self.queue.write_buffer(buf, skip as u64, &prefix[skip..]);
                 *key = revision;
                 *n = fixed_count;
             }
@@ -908,7 +919,13 @@ impl Gpu {
                     pass.set_bind_group(0, &self.shadow.group, &[]);
                     if fixed_count > 0 {
                         pass.set_vertex_buffer(0, self.fixed.as_ref().unwrap().0.slice(..));
-                        pass.draw(0..fixed_count, 0..1);
+                        if ranges.is_empty() {
+                            pass.draw(0..fixed_count, 0..1);
+                        } else {
+                            for &[start, len] in ranges {
+                                pass.draw(start..start + len, 0..1);
+                            }
+                        }
                     }
                     pass.set_vertex_buffer(0, self.vertices.slice(..));
                     pass.draw(0..count, 0..1);
@@ -937,7 +954,13 @@ impl Gpu {
                     pass.set_bind_group(0, &geometry.group, &[]);
                     if fixed_count > 0 {
                         pass.set_vertex_buffer(0, self.fixed.as_ref().unwrap().0.slice(..));
-                        pass.draw(0..fixed_count, 0..1);
+                        if ranges.is_empty() {
+                            pass.draw(0..fixed_count, 0..1);
+                        } else {
+                            for &[start, len] in ranges {
+                                pass.draw(start..start + len, 0..1);
+                            }
+                        }
                     }
                     pass.set_vertex_buffer(0, self.vertices.slice(..));
                     pass.draw(0..count, 0..1);

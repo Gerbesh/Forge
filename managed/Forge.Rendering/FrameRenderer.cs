@@ -22,11 +22,12 @@ public readonly record struct DepthOfField(float NearLimit, float NearTransition
 /// Returned pixel buffers are valid until Draw is called again. Pixel coordinates start at the top left.</summary>
 public sealed partial class FrameRenderer
 {
-    [DllImport("forge_renderer")] static extern unsafe int forge_render_camera(uint w, uint h,
+    [DllImport("forge_renderer")] static extern unsafe int forge_render_ranges(uint w, uint h,
         Vertex* v, uint count, float* camera, byte* pixels, uint* ids, float* depth,
         float* light, uint flags, byte* grade, uint gradeLength, float* originScale,
         float* sun, PointLight* lamps, uint lampCount,uint fixedCount,ulong revision,Vector4* parameters,
-        uint texWidth, uint texHeight, byte* rgba, ulong textureRevision, RigidTransform* transforms, uint transformCount, DepthOfField* lens);
+        uint texWidth, uint texHeight, byte* rgba, ulong textureRevision, RigidTransform* transforms, uint transformCount, DepthOfField* lens,
+        DrawRange* ranges,uint rangeCount);
     [DllImport("forge_renderer")] static extern IntPtr forge_renderer_info();
     [DllImport("forge_renderer")] static extern IntPtr forge_renderer_error();
     [DllImport("forge_renderer")] static extern double forge_gpu_ms();
@@ -139,6 +140,7 @@ public sealed partial class FrameRenderer
     {
         Validate(vertices.Length);
         SetRenderSpace(worldOrigin,renderScale);
+        ForgetParts();
         staticCount = vertices.Length;
         Ensure(staticCount);
         Copy(vertices, 0);
@@ -157,6 +159,7 @@ public sealed partial class FrameRenderer
         Validate(count);
         SetRenderSpace(worldOrigin,renderScale);
         Ensure(count);
+        ForgetParts();
         staticCount = 0;
         foreach (var part in parts)
         {
@@ -225,8 +228,10 @@ public sealed partial class FrameRenderer
     void DrawFrame(int width, int height, Matrix4x4 world, Matrix4x4 vp,
         ReadOnlySpan<Vertex> dynamicVertices, bool picking, bool direct = false)
     {
-        int count = checked(staticCount + dynamicVertices.Length);
-        Validate(count);
+        int visible=checked((ranges.Count==0 ? staticCount : shown)+dynamicVertices.Length);
+        Validate(visible);
+        if(staticCount+dynamicVertices.Length>MaxVertices) CompactParts();
+        int count=staticCount+dynamicVertices.Length;
         if (!Matrix4x4.Invert(world, out var inv) || !float.IsFinite(inv.GetDeterminant()))
             throw new ArgumentException("Singular camera", nameof(world));
 
@@ -236,7 +241,8 @@ public sealed partial class FrameRenderer
         Rasterize(width, height, count, vp, picking, direct);
         Width = width;
         Height = height;
-        Triangles = count / 3;
+        lastCount = count;
+        Triangles = visible / 3;
         projection = world;
         inverse = inv;
         lastCamera = vp;
@@ -248,7 +254,7 @@ public sealed partial class FrameRenderer
     public void ReadPicking()
     {
         if (!canReplay) throw new InvalidOperationException("Draw the current scene before requesting picks");
-        if (!readable) Rasterize(Width, Height, Triangles * 3, lastCamera, true);
+        if (!readable) Rasterize(Width, Height, lastCount, lastCamera, true);
     }
 
     unsafe void Rasterize(int width, int height, int count, Matrix4x4 vp, bool picking, bool direct=false)
@@ -269,13 +275,14 @@ public sealed partial class FrameRenderer
         fixed (float* z = depth) fixed (float* light = Lighting)
         fixed (byte* grade = gradeBytes) fixed (PointLight* lamps = points)
         fixed (byte* rgba=texture)
+        fixed (DrawRange* runs=CollectionsMarshal.AsSpan(ranges))
         fixed (RigidTransform* transform=transforms)
-            if (forge_render_camera((uint)width, (uint)height, v, (uint)count, (float*)&vp, direct ? null : px,
+            if (forge_render_ranges((uint)width, (uint)height, v, (uint)count, (float*)&vp, direct ? null : px,
                     picking ? map : null, picking ? z : null, light,
                     (direct ? 4096u : 0u) | (Bloom ? 512u : 0u) | (UseShadowFlags ? 1024u : 0u) | ((uint)GradeMode << 16), grade,
                     (uint)gradeBytes.Length, (float*)&normalization, (float*)&sun, lamps, (uint)points.Length,
                     (uint)staticCount, revision, &parameters, texWidth, texHeight, rgba, textureRevision,
-                    transform, (uint)transforms.Length, &lens) != 0)
+                    transform, (uint)transforms.Length, &lens,runs,(uint)ranges.Count) != 0)
                 throw new InvalidOperationException(Marshal.PtrToStringUTF8(forge_renderer_error()));
         onGpu = direct;
         readable = picking;

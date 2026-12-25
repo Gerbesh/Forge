@@ -456,6 +456,74 @@ pub unsafe extern "C" fn forge_render_camera(
     transform_count: u32,
     lens: *const f32,
 ) -> i32 {
+    unsafe {
+        forge_render_ranges(
+            width,
+            height,
+            vertices,
+            count,
+            view_projection,
+            bgra,
+            ids,
+            depth,
+            lighting,
+            flags,
+            grade,
+            grade_len,
+            origin_scale,
+            sun,
+            points,
+            point_count,
+            fixed_count,
+            revision,
+            grade_parameters,
+            tex_width,
+            tex_height,
+            rgba,
+            texture_revision,
+            transforms,
+            transform_count,
+            lens,
+            std::ptr::null(),
+            0,
+        )
+    }
+}
+
+/// # Safety
+/// Same requirements as forge_render_camera. Ranges, if present, must point to
+/// range_count pairs of vertex offsets and lengths within the static prefix.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn forge_render_ranges(
+    width: u32,
+    height: u32,
+    vertices: *const Vertex,
+    count: u32,
+    view_projection: *const f32,
+    bgra: *mut u8,
+    ids: *mut u32,
+    depth: *mut f32,
+    lighting: *const f32,
+    flags: u32,
+    grade: *const u8,
+    grade_len: u32,
+    origin_scale: *const f32,
+    sun: *const f32,
+    points: *const f32,
+    point_count: u32,
+    fixed_count: u32,
+    revision: u64,
+    grade_parameters: *const f32,
+    tex_width: u32,
+    tex_height: u32,
+    rgba: *const u8,
+    texture_revision: u64,
+    transforms: *const u8,
+    transform_count: u32,
+    lens: *const f32,
+    ranges: *const [u32; 2],
+    range_count: u32,
+) -> i32 {
     PROFILE.set(graph::NO_TIMES);
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
         let lens = if lens.is_null() {
@@ -488,6 +556,27 @@ pub unsafe extern "C" fn forge_render_camera(
         {
             return Err("Invalid grade texture".into());
         }
+        let ranges = if range_count == 0 {
+            &[][..]
+        } else {
+            if ranges.is_null() || range_count > 4096 {
+                return Err("Invalid mesh ranges".into());
+            }
+            let slices = unsafe { std::slice::from_raw_parts(ranges, range_count as usize) };
+            let mut shown = u64::from(count.saturating_sub(fixed_count));
+            for &[start, len] in slices {
+                shown += u64::from(len);
+                if shown > 6_000_000
+                    || start > fixed_count
+                    || len > fixed_count - start
+                    || !start.is_multiple_of(3)
+                    || !len.is_multiple_of(3)
+                {
+                    return Err("Invalid mesh range".into());
+                }
+            }
+            slices
+        };
         if fixed_count > count || !fixed_count.is_multiple_of(3) {
             return Err("Invalid static triangle prefix".into());
         }
@@ -599,6 +688,7 @@ pub unsafe extern "C" fn forge_render_camera(
             width,
             height,
             gpu::Geometry {
+                ranges,
                 transforms,
                 bytes,
                 fixed_count,
