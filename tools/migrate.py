@@ -70,12 +70,14 @@ def executable(project, given):
 
 
 class Studio:
-    def __init__(self, exe, project, name):
+    def __init__(self, exe, project, name, navigation=None):
         self.exe, self.project, self.name = exe, project, name
+        self.navigation=navigation
         self.session = project / ".forge/sessions" / name / "session.json"
 
     def invoke(self, op, text=""):
-        result = subprocess.run([self.exe, op, "--project", self.project, "--session", self.name],
+        options=["--navigation",self.navigation] if self.navigation else []
+        result = subprocess.run([self.exe, op, "--project", self.project, "--session", self.name,*options],
                                 cwd=self.project, input=text, capture_output=True, timeout=120,
                                 text=True, encoding="utf-8", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                                 env=dict(os.environ, DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_NOLOGO="1"))
