@@ -1,4 +1,12 @@
 use super::*;
+#[path = "window_filter.rs"]
+mod window_filter;
+use window_filter::Effect;
+struct Filter<'a> {
+    code: &'a str,
+    front: &'a [u8],
+    params: &'a [u8],
+}
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -13,6 +21,7 @@ struct Swap {
     surface: wgpu::Surface<'static>,
 }
 pub(super) struct Screen {
+    effect: Option<Effect>,
     world: RenderPipeline,
     decals: RenderPipeline,
     hud: Pass,
@@ -25,7 +34,7 @@ pub(super) struct Screen {
     capacity: usize,
     swap: Option<Swap>,
     shader: String,
-    result: Image,
+    pub(super) result: Image,
 }
 
 #[repr(C)]
@@ -144,9 +153,7 @@ impl Screen {
         }
     }
 
-    fn new(gpu: &Gpu, f: &Frame, shader: &str) -> Result<Self, String> {
-        let device = &gpu.device;
-        let (w, h) = (f.width, f.height);
+    fn validate_body(shader: &str) -> Result<(), String> {
         let mut depth = 0;
         for line in shader.lines() {
             let code = line.split("//").next().unwrap();
@@ -168,6 +175,12 @@ impl Screen {
         if depth != 0 {
             return Err("Invalid pixel function scope".into());
         }
+        Ok(())
+    }
+    fn new(gpu: &Gpu, f: &Frame, shader: &str) -> Result<Self, String> {
+        let device = &gpu.device;
+        let (w, h) = (f.width, f.height);
+        Self::validate_body(shader)?;
         let mut source = include_str!("window.wgsl").to_owned();
         if !shader.is_empty() {
             source = source.replace("return a; // FORGE_PIXEL", shader);
@@ -238,6 +251,7 @@ impl Screen {
             TextureUsages::COPY_SRC | TextureUsages::TEXTURE_BINDING,
         );
         Ok(Self {
+            effect: None,
             world,
             decals,
             hud,
@@ -350,7 +364,7 @@ impl Screen {
 }
 
 impl Gpu {
-    unsafe fn present(&mut self, f: &Frame) -> Result<(), String> {
+    unsafe fn present(&mut self, f: &Frame, filter: Option<Filter<'_>>) -> Result<(), String> {
         let s = self.surface.as_ref().ok_or("Missing frame")?;
         if !self.submitted
             || (s.output.texture.width(), s.output.texture.height()) != (f.width, f.height)
@@ -385,6 +399,17 @@ impl Gpu {
             self.screen = Some(Screen::new(self, f, shader)?);
         }
         let screen = self.screen.as_mut().unwrap();
+        if let Some(ref effect) = filter
+            && screen.effect.as_ref().is_none_or(|e| e.code != effect.code)
+        {
+            screen.effect = Some(Effect::new(
+                &self.device,
+                &s.filter,
+                f.width,
+                f.height,
+                effect.code,
+            )?);
+        }
         screen.attach(
             &self.instance,
             &self.adapter,
@@ -437,11 +462,16 @@ impl Gpu {
                 BindingResource::Sampler(&s.filter),
             ],
         );
+        let output = if filter.is_some() {
+            &screen.effect.as_ref().unwrap().under
+        } else {
+            &screen.result
+        };
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some("Screen composite"),
-                color_attachments: &[screen.result.attachment(Color::BLACK)],
+                color_attachments: &[output.attachment(Color::BLACK)],
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
@@ -459,6 +489,15 @@ impl Gpu {
                 pass.set_bind_group(0, &screen.hud.group, &[]);
                 pass.draw(0..3, 0..1);
             }
+        }
+        if let Some(effect) = filter {
+            screen.effect.as_ref().unwrap().resolve(
+                &self.queue,
+                &mut encoder,
+                &screen.result,
+                effect.front,
+                effect.params,
+            );
         }
         let swap = if let Some(window) = &screen.swap {
             match window.surface.get_current_texture() {
@@ -559,7 +598,7 @@ impl Gpu {
     }
 }
 
-fn call(f: impl FnOnce(&mut Gpu) -> Result<(), String>) -> i32 {
+pub(super) fn call(f: impl FnOnce(&mut Gpu) -> Result<(), String>) -> i32 {
     let result = catch_unwind(AssertUnwindSafe(|| {
         let mut gpu = crate::GPU.lock().unwrap_or_else(|e| e.into_inner());
         f(gpu.as_mut().ok_or("Renderer is not initialized")?)
@@ -584,7 +623,47 @@ fn call(f: impl FnOnce(&mut Gpu) -> Result<(), String>) -> i32 {
 /// alive until forge_renderer_detach or shutdown, as described in forge_renderer.h.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn forge_renderer_present(frame: *const Frame) -> i32 {
-    call(|gpu| unsafe { gpu.present(frame.as_ref().ok_or("Missing presentation inputs")?) })
+    call(|gpu| unsafe { gpu.present(frame.as_ref().ok_or("Missing presentation inputs")?, None) })
+}
+/// # Safety
+/// Same contract as present. Supply code_len readable UTF-8 bytes, 16 floats
+/// and a full-size, tightly packed premultiplied BGRA8 foreground.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn forge_renderer_present_filtered(
+    frame: *const Frame,
+    code: *const u8,
+    code_len: u32,
+    front: *const u8,
+    params: *const f32,
+) -> i32 {
+    call(|gpu| unsafe {
+        let f = frame.as_ref().ok_or("Missing frame")?;
+        if code_len == 0
+            || code_len > 32768
+            || code.is_null()
+            || params.is_null()
+            || front.is_null()
+            || f.width == 0
+            || f.height == 0
+            || f.width > 8192
+            || f.height > 8192
+            || f.width * f.height > 16_777_216
+        {
+            return Err("Invalid filter inputs".into());
+        }
+        let code = std::str::from_utf8(std::slice::from_raw_parts(code, code_len as usize))
+            .map_err(|e| e.to_string())?;
+        let front = std::slice::from_raw_parts(front, (f.width * f.height * 4) as usize);
+        let params = std::slice::from_raw_parts(params.cast::<u8>(), 64);
+        gpu.present(
+            f,
+            Some(Filter {
+                code,
+                front,
+                params,
+            }),
+        )
+    })
 }
 /// # Safety
 /// bgra must be writable for width * height * 4 bytes.

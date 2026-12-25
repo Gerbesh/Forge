@@ -1,3 +1,5 @@
+#[path = "preview.rs"]
+mod preview;
 #[path = "window.rs"]
 mod window;
 pub const DIRECT: u32 = 1 << 12;
@@ -406,6 +408,8 @@ struct Timing {
 }
 
 pub struct Gpu {
+    preview: Option<preview::Preview>,
+    preview_pipeline: RenderPipeline,
     screen: Option<window::Screen>,
     instance: Instance,
     adapter: Adapter,
@@ -589,6 +593,8 @@ impl Gpu {
         });
         Ok(Self {
             screen: None,
+            preview: None,
+            preview_pipeline: preview::make_pipeline(&device),
             instance,
             adapter,
             submitted: false,

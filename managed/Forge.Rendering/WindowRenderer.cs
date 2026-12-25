@@ -24,6 +24,10 @@ public sealed partial class FrameRenderer
         public byte* Hud;
     }
     [DllImport("forge_renderer")] static extern unsafe int forge_renderer_present(WindowFrame* frame);
+    [DllImport("forge_renderer")] static extern unsafe int forge_renderer_present_filtered(WindowFrame* frame,
+        byte* filter,int length,byte* foreground,Vector4* parameters);
+    string filterSource="";
+    byte[] filterBytes=[];
     [DllImport("forge_renderer")] static extern unsafe int forge_renderer_capture(byte* pixels,int w,int h);
     [DllImport("forge_renderer")] static extern void forge_renderer_detach();
     bool onGpu;
@@ -49,7 +53,8 @@ public sealed partial class FrameRenderer
     /// The optional atlas is straight RGBA8. Use a unique revision for immutable bytes.</summary>
     public unsafe void Present(nint handle, bool sync=false, ReadOnlySpan<byte> hud=default,
         ReadOnlySpan<OverlayQuad> quads=default, string pixelShader="",
-        ReadOnlySpan<byte> atlas=default, int atlasWidth=0,int atlasHeight=0,ulong atlasRevision=0)
+        ReadOnlySpan<byte> atlas=default, int atlasWidth=0,int atlasHeight=0,ulong atlasRevision=0,
+        string filterShader="",ReadOnlySpan<byte> foreground=default,ReadOnlySpan<Vector4> parameters=default)
     {
         if (!onGpu) throw new InvalidOperationException("Submit a world frame first");
         if (!hud.IsEmpty && hud.Length!=Width*Height*4) throw new ArgumentException("Expected a complete overlay",nameof(hud));
@@ -61,13 +66,24 @@ public sealed partial class FrameRenderer
             pixelBytes=Encoding.UTF8.GetBytes(pixelShader);
             pixelSource=pixelShader;
         }
-        fixed (byte* overlay=hud, code=pixelBytes, texels=atlas)
+        bool filtered=filterShader.Length!=0;
+        if (foreground.Length!=(filtered?Width*Height*4:0) || parameters.Length!=(filtered?4:0))
+            throw new ArgumentException("A screen filter requires a full foreground plane and four parameters");
+        if (filtered && filterSource!=filterShader)
+        {
+            if (Encoding.UTF8.GetByteCount(filterShader)>32768) throw new ArgumentOutOfRangeException(nameof(filterShader));
+            filterBytes=Encoding.UTF8.GetBytes(filterShader);
+            filterSource=filterShader;
+        }
+        fixed (byte* overlay=hud, code=pixelBytes, texels=atlas, filter=filterBytes, front=foreground)
+        fixed (Vector4* args=parameters)
         fixed (OverlayQuad* sprites=quads)
         {
             var frame=new WindowFrame { Handle=handle, Width=Width,Height=Height,Sync=sync?1:0,
                 Quads=sprites,Count=quads.Length,Shader=code,ShaderLength=pixelBytes.Length,
                 Atlas=texels,AtlasWidth=atlasWidth,AtlasHeight=atlasHeight,AtlasRevision=atlasRevision,Hud=overlay };
-            CheckWindow(forge_renderer_present(&frame));
+            CheckWindow(filtered ? forge_renderer_present_filtered(&frame,filter,filterBytes.Length,front,args)
+                : forge_renderer_present(&frame));
         }
     }
 
@@ -79,4 +95,23 @@ public sealed partial class FrameRenderer
     }
 
     public static void DetachWindow()=>forge_renderer_detach();
+    [DllImport("forge_renderer")] static extern int forge_renderer_queue_preview(int w,int h);
+    [DllImport("forge_renderer")] static extern unsafe int forge_renderer_poll_preview(byte* rgba,int w,int h,out uint ready);
+
+    /// <summary>Reduce the last composed frame on the GPU. A new request
+    /// supersedes any previous uncollected preview on this device.</summary>
+    public static void QueuePreview(int width,int height)=>CheckWindow(forge_renderer_queue_preview(width,height));
+
+    /// <summary>Poll once without waiting. The destination contains packed
+    /// RGBA8 (opaque display colour) only when this method returns true.</summary>
+    public static unsafe bool TryReadPreview(int width,int height,Span<byte> rgba)
+    {
+        if(width is <=0 or >8192 || height is <=0 or >8192 || rgba.Length!=width*height*4)
+            throw new ArgumentException("Expected a complete preview plane");
+        fixed(byte* ptr=rgba)
+        {
+            CheckWindow(forge_renderer_poll_preview(ptr,width,height,out uint ready));
+            return ready!=0;
+        }
+    }
 }

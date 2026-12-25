@@ -156,8 +156,18 @@ typedef struct {
    window owned by the caller until detach. Optional UTF-8 WGSL function body,
    tightly packed straight RGBA8 atlas and full-size premultiplied BGRA8 HUD. */
 int32_t forge_renderer_present(const ForgeWindowFrame *frame);
+/* Filter the composed scene and HUD before blending the foreground.
+   The UTF-8 WGSL function body receives four vec4f parameters.
+   Foreground is another full-sized, premultiplied BGRA8 plane. */
+int32_t forge_renderer_present_filtered(const ForgeWindowFrame *frame,
+        const uint8_t *code, uint32_t length, const uint8_t *foreground, const float params[16]);
 int32_t forge_renderer_capture(uint8_t *bgra, uint32_t width, uint32_t height);
 void forge_renderer_detach(void);
+/* One outstanding RGBA8 preview per device. A newer request supersedes it.
+   Poll with the same dimensions and width*height*4 writable bytes.
+   On success, *ready is 0 while pending or 1 when the pixels were copied. */
+int32_t forge_renderer_queue_preview(uint32_t width, uint32_t height);
+int32_t forge_renderer_poll_preview(uint8_t *rgba, uint32_t width, uint32_t height, uint32_t *ready);
 /* Copy these thread-local strings before the next render or shutdown. */
 const char *forge_renderer_info(void);
 const char *forge_renderer_error(void);

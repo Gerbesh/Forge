@@ -229,6 +229,29 @@ try
         renderer.Capture(captured);
         if(captured[1]!=0 || captured[mid]!=255 || captured[^2]!=255 || captured[mid+2]!=0)
             throw new Exception("Stale HUD pixels after sparse updates");
+        renderer.Submit(w,h,camera);
+        var foreground=new byte[hud.Length];
+        foreground[2]=foreground[3]=255;
+        Array.Clear(hud);
+        renderer.Present(0,hud:hud,filterShader:"return a.rgb;",foreground:foreground,
+            parameters:[new(0,1,0,1),default,default,default]);
+        renderer.Capture(captured);
+        if(captured[2]!=255 || captured[1]!=0 || captured[mid+1]!=255 || captured[mid+2]!=0)
+            throw new Exception("Sharp foreground or screen filter missing");
+        FrameRenderer.QueuePreview(319,179);
+        var preview=new byte[319*179*4];
+        renderer.Submit(w,h,camera);
+        renderer.Present(0);
+        renderer.Capture(captured);
+        if(captured[mid+1]!=0 || captured[2]!=0)throw new Exception("Stale filter on subsequent frame");
+        var wait=System.Diagnostics.Stopwatch.StartNew();
+        while(!FrameRenderer.TryReadPreview(319,179,preview))
+        {
+            if(wait.ElapsedMilliseconds>3000)throw new Exception("Preview timed out");
+            Thread.Sleep(1);
+        }
+        if(preview[^3]!=255 || preview[^1]!=255 || preview[4*319+1]!=255)
+            throw new Exception("Preview lost filter state, row stride or opacity");
         renderer.Grade="";
         FrameRenderer.DetachWindow();
         Console.WriteLine($"{w}x{h} projection, picking, direct composition and resize passed on {FrameRenderer.Device}");
