@@ -1,9 +1,11 @@
 """Cross-check a local Forge 0.4.0 build, journals, visual evidence and timing reports."""
+import argparse
 import hashlib
 import json
 from pathlib import Path
 import statistics
 import struct
+import subprocess
 import sys
 import zipfile
 
@@ -22,6 +24,36 @@ def read(path):
 def digest(path):
     with path.open('rb') as stream:
         return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def compare_tree(archive, build):
+    # Enumerate the local tree first. Never construct file paths from ZIP entries.
+    paths={p.relative_to(build.parent).as_posix():p for p in build.rglob('*') if p.is_file()}
+    assert len(archive.infolist())==len(paths) and set(archive.namelist())==set(paths), 'Archive inventory differs'
+    verified={}
+    for name,path in paths.items():
+        assert path.resolve().is_relative_to(build.resolve()) and not path.is_symlink(), name
+        with archive.open(name) as stream:
+            checksum=hashlib.file_digest(stream,'sha256').hexdigest()
+        assert checksum==digest(path), name
+        verified[path.relative_to(build).as_posix()]=checksum
+    return verified
+
+
+def verify_clip(name, info):
+    assert info['file']==name+'.mp4'
+    path=REVIEW/info['file']
+    cmd=['ffprobe','-v','error','-count_frames','-of','json','-show_entries',
+         'stream=codec_name,codec_type,width,height,nb_frames,nb_read_frames,avg_frame_rate',path]
+    check=subprocess.run(cmd,capture_output=True,check=True,timeout=90)
+    assert not check.stderr, check.stderr[:300]
+    stream,=json.loads(check.stdout)['streams']
+    assert stream.pop('codec_name')=='h264'
+    assert stream.pop('nb_read_frames')==stream['nb_frames']
+    assert stream['nb_frames']==dict(depot='120',cleanup='320',orbit='240',line='301')[name]
+    assert (stream['width'],stream['height'],stream['avg_frame_rate'])==(1920,1080,'20/1')
+    assert stream['codec_type']=='video' and dict(file=path.name,**stream)==info
+    return digest(path)
 
 
 def measure(data, contract, binaries, baseline):
@@ -52,6 +84,9 @@ def measure(data, contract, binaries, baseline):
 def main():
     if not __debug__:
         raise RuntimeError('Assertions required')
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--reference',type=Path,help='Compare ZIPs and videos to a trusted checksum list')
+    args=parser.parse_args()
     build = OUT / ('Forge-' + VERSION)
     archive = build.with_name(build.name+'.zip')
     sha = digest(archive)
@@ -76,11 +111,10 @@ def main():
     summary = dict(version=VERSION, sha256=sha, archiveBytes=archive.stat().st_size,
                    sourceTest=source['revision'], windows=len(portable['runs']), games={}, performance={})
     with zipfile.ZipFile(archive) as z:
+        tree=compare_tree(z,build)
+        summary['verifiedFiles']=len(tree)
         def packed(relative):
-            path = build/relative
-            binary = z.read(build.name+'/'+relative)
-            assert binary==path.read_bytes(), relative
-            return hashlib.sha256(binary).hexdigest()
+            return tree[relative]
 
         binaries={key:packed('Studio/'+key) for key in
                   ['forge.dll','Forge.SDK.dll','forge_core.dll','forge_renderer.dll','forge_modules.dll']}
@@ -111,9 +145,9 @@ def main():
                     header=f.read(24)
                 assert header.startswith(b'\x89PNG\r\n\x1a\n')
                 assert struct.unpack('>II',header[16:])==(capture['width'],capture['height'])
-            video=REVIEW/data['clip']['file']
+            clip_sha=verify_clip(name,data['clip'])
             summary['games'][name]=dict(contract=contract,module=game,captures=len(data['captures']),
-                                        clip=video.name,clipSha256=digest(video))
+                                        clip=data['clip']['file'],clipSha256=clip_sha)
             for scenario in (['delivery'] if name=='depot' else ['orbit'] if name=='orbit' else ['ferry'] if name=='line' else ['exit','cafe']):
                 result = read(REVIEW/f'benchmark-{scenario}.json')
                 assert result['project']==name and result['scenario']==scenario
@@ -195,6 +229,10 @@ def main():
     assert all(mods[k]['rejected'] for k in ('loop','badABI','badSolver','import'))
     assert read(REVIEW/'reload.json')['shaderRollback']
     summary.update(editions=sums,triage=passed,modules={k:v['score'] for k,v in mods.items() if 'score' in v})
+    artifacts={archive.name:sha,**sums,**{v['clip']:v['clipSha256'] for v in summary['games'].values()}}
+    if args.reference:
+        items=[line.split() for line in args.reference.read_text('ascii').splitlines()]
+        assert len(items)==len(artifacts) and {name:value for value,name in items}==artifacts, 'Release checksum mismatch'
     target=REVIEW/'release-0.4.0.json'
     target.write_text(json.dumps(summary,indent=2),encoding='utf-8')
     print(target)
