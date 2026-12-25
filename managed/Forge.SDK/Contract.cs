@@ -11,7 +11,7 @@ public readonly record struct Vertex(Vector3 Position, Vector3 Normal, Vector3 C
 public readonly record struct Cell(int X, int Z);
 public record Shot(Vector3 Focus, Vector3 Offset, float Span);
 public record GameInfo(string Name, uint Actor, uint Cargo, uint Target, Shot Camera, string Goal);
-public record ActionSpec(string Id, string Title, string Key);
+public record ActionSpec(string Id, string Title, string Key, bool TakesCell = false);
 public record Input(string Action, int X = 0, int Z = 0, JsonElement? Data = null);
 
 // Instances must be independent. No graphics device is required to replay a game.
@@ -35,4 +35,5 @@ public interface IGame
     string Hint { get; }
     int Score { get; }
     bool Active { get; }
+    bool Waiting => false;
 }

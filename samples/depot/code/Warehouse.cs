@@ -8,7 +8,7 @@ public sealed class Warehouse : IGame
     public GameInfo Info { get; } = new("Депо 07",7,18,2,new(new(0,.6f,0),new(8,16,24),21.1f),"Передайте посылку на выдачу 02");
     public IReadOnlyList<ActionSpec> Actions { get; } = [
         new("dispatch","Отправить курьера","D"), new("clear","Освободить проход","C"),
-        new("block","Перекрыть проход","B")];
+        new("block","Перекрыть проход","B"), new("move","Переставить ящик","",true)];
     public long Tick=>world.Tick;
     public void Start(int seed)=>world=World.Create(seed);
     public void Step(long tick)=>world.Step(tick);
@@ -34,4 +34,5 @@ public sealed class Warehouse : IGame
         _=>"Выберите курьера, чтобы увидеть его цель."};
     public int Score=>world.Delivered;
     public bool Active=>world.Moving;
+    public bool Waiting=>world.State=="Blocked";
 }

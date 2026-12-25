@@ -49,9 +49,9 @@ public sealed partial class World
         {
             case "dispatch":
                 if (_leg != Leg.None)
-                    throw new InvalidOperationException("The courier already has an active order.");
+                    throw new InvalidOperationException("У курьера уже есть заказ. Дождитесь доставки.");
                 if (Delivered == int.MaxValue)
-                    throw new InvalidOperationException("Order numbers exhausted.");
+                    throw new InvalidOperationException("Закончились номера заказов.");
                 _leg = _from == Pickup ? Leg.Deliver : Leg.Collect;
                 Record("Dispatched", Carrying ? "Parcel collected at pickup." : "Returning to collect a new parcel.");
                 Plan();
@@ -67,7 +67,7 @@ public sealed partial class World
     {
         if (_box == destination) return;
         if (!CanPlace(destination.X, destination.Z))
-            throw new ArgumentException("Place the crate on an unoccupied floor cell.");
+            throw new ArgumentException("Выберите свободную клетку пола для ящика.");
         _box = destination;
         Record("CrateMoved", _box == Gate ? "Crate placed in the only gate." : "Crate moved to a free cell.");
         if (_leg != Leg.None) Plan();

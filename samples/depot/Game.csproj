@@ -4,7 +4,10 @@
     <AssemblyName>Game</AssemblyName>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <!-- A published game under dist/ contains an older SDK. Do not let MSBuild
+         discover it as a candidate assembly before resolving the explicit SDK. -->
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <DefaultItemExcludes>$(DefaultItemExcludes);dist/**;.forge/**</DefaultItemExcludes>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="code/**/*.cs" />
