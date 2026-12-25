@@ -4,6 +4,8 @@ struct Scene {
     world: mat4x4f,
     sun: vec4f,
     eye: vec4f,
+    sun_rgb_intensity: vec4f,
+    ambient_rgb_exposure: vec4f,
 };
 @group(0) @binding(0) var<uniform> scene: Scene;
 @group(0) @binding(1) var color: texture_2d<f32>;

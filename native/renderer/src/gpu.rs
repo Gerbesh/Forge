@@ -8,7 +8,8 @@ const COLOR: TextureFormat = TextureFormat::Rgba16Float;
 const ID: TextureFormat = TextureFormat::R32Uint;
 const NORMAL: TextureFormat = TextureFormat::Rgba8Unorm;
 const OUTPUT: TextureFormat = TextureFormat::Bgra8UnormSrgb;
-const UNIFORM_BYTES: u64 = 224;
+// Three matrices and four vec4s; matches Scene in both WGSL modules.
+const UNIFORM_FLOATS: usize = 3 * 16 + 4 * 4;
 const ATTRS: [VertexAttribute; 4] = vertex_attr_array![
     0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Uint32];
 
@@ -307,8 +308,8 @@ impl Gpu {
             });
         let uniform = buffer(
             &device,
-            "cameras",
-            UNIFORM_BYTES,
+            "cameras and lighting",
+            std::mem::size_of::<[f32; UNIFORM_FLOATS]>() as u64,
             BufferUsages::UNIFORM | BufferUsages::COPY_DST,
         );
         let vertices = buffer(
@@ -391,6 +392,7 @@ impl Gpu {
         h: u32,
         triangles: &[u8],
         vp: Mat4,
+        lighting: [f32; 8],
         outputs: [*mut u8; 3],
     ) -> Result<[f64; 4], String> {
         let len = triangles.len() as u64;
@@ -411,12 +413,13 @@ impl Gpu {
         let sun = Vec3::new(-0.56, 1., 0.37).normalize();
         let light = Mat4::orthographic_rh(-14., 14., -14., 14., 0.1, 50.)
             * Mat4::look_at_rh(sun * 25., Vec3::ZERO, Vec3::Y);
-        let mut data = [0f32; 56];
+        let mut data = [0f32; UNIFORM_FLOATS];
         data[..16].copy_from_slice(&vp.to_cols_array());
         data[16..32].copy_from_slice(&light.to_cols_array());
         data[32..48].copy_from_slice(&inv.to_cols_array());
         data[48..51].copy_from_slice(&sun.to_array());
         data[52..55].copy_from_slice(&eye.to_array());
+        data[56..].copy_from_slice(&lighting);
         self.queue
             .write_buffer(&self.uniform, 0, bytemuck::cast_slice(&data));
         if len > 0 {

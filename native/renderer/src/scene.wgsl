@@ -4,6 +4,8 @@ struct Scene {
     world: mat4x4f,
     sun: vec4f,
     eye: vec4f,
+    sun_rgb_intensity: vec4f,
+    ambient_rgb_exposure: vec4f,
 };
 @group(0) @binding(0) var<uniform> scene: Scene;
 @group(0) @binding(1) var shadow_map: texture_depth_2d;
@@ -82,10 +84,14 @@ struct Targets {
     // Cool reflected sky on the far side of the silhouette, warm key light.
     let edge = pow(clamp(1. - abs(dot(n, scene.eye.xyz)),0.,1.), 4.);
     let sky = hemi + vec3f(0.09,0.115,0.15) * max(dot(n,-sun),0.);
-    let diffuse = sky + vec3f(0.82,0.745,0.61) * ndl * vis;
+    // Multipliers affect radiance only. A light switched off keeps its direction.
+    let direct = scene.sun_rgb_intensity.rgb * scene.sun_rgb_intensity.w;
+    let ambient = scene.ambient_rgb_exposure.rgb;
+    let diffuse = sky * ambient + vec3f(0.82,0.745,0.61) * ndl * vis * direct;
     let half_vec = normalize(sun + scene.eye.xyz + vec3f(0.,1.e-6,0.));
     let spec = pow(max(dot(n,half_vec),0.), 18.) * vis * ndl;
-    let lit = base * diffuse + vec3f(0.025 * spec) + edge * vec3f(0.011,0.015,0.02);
+    let lit = (base * diffuse + vec3f(0.025 * spec) * direct
+        + edge * vec3f(0.011,0.015,0.02) * ambient) * scene.ambient_rgb_exposure.w;
     // A soft shoulder preserves detail in bright painted surfaces.
     let rolled = vec3f(1.) - 0.25 * exp(-4. * max(lit - 0.75, vec3f(0.)));
     out.color = vec4f(select(lit, rolled, lit > vec3f(0.75)), 1.);

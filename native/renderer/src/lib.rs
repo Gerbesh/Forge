@@ -68,6 +68,36 @@ pub unsafe extern "C" fn forge_render(
     ids: *mut u32,
     depth: *mut f32,
 ) -> i32 {
+    unsafe {
+        forge_render_lit(
+            width,
+            height,
+            vertices,
+            count,
+            view_projection,
+            bgra,
+            ids,
+            depth,
+            [1.; 8].as_ptr(),
+        )
+    }
+}
+
+/// # Safety
+/// Same requirements as [`forge_render`]. A non-null lighting pointer must
+/// point to eight readable floats for the duration of this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn forge_render_lit(
+    width: u32,
+    height: u32,
+    vertices: *const Vertex,
+    count: u32,
+    view_projection: *const f32,
+    bgra: *mut u8,
+    ids: *mut u32,
+    depth: *mut f32,
+    lighting: *const f32,
+) -> i32 {
     PROFILE.set([-1.; 4]);
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
         if width == 0 || height == 0 || width > 8192 || height > 8192 || width * height > 16_777_216
@@ -79,6 +109,13 @@ pub unsafe extern "C" fn forge_render(
         }
         if bgra.is_null() || view_projection.is_null() || (count != 0 && vertices.is_null()) {
             return Err("A required buffer pointer is null".into());
+        }
+        if lighting.is_null() {
+            return Err("Lighting requires eight multipliers".into());
+        }
+        let lighting = unsafe { lighting.cast::<[f32; 8]>().read_unaligned() };
+        if let Some(i) = lighting.iter().position(|v| !(0.0..=16.0).contains(v)) {
+            return Err(format!("Lighting[{i}] must be finite and in [0,16]"));
         }
         let matrix =
             Mat4::from_cols_array(&unsafe { view_projection.cast::<[f32; 16]>().read_unaligned() });
@@ -105,6 +142,7 @@ pub unsafe extern "C" fn forge_render(
             height,
             bytes,
             matrix,
+            lighting,
             [bgra, ids.cast(), depth.cast()],
         )?;
         INFO.set(message(&gpu.info));

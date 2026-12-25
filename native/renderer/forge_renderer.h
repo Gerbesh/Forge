@@ -22,6 +22,15 @@ int32_t forge_render(uint32_t width, uint32_t height,
                      const float *view_projection, uint8_t *bgra,
                      uint32_t *ids, float *depth);
 
+/* Same buffers as forge_render. lighting must point to 8 finite linear
+   multipliers in [0,16]: sun R/G/B, intensity, ambient R/G/B, exposure.
+   Eight ones reproduce forge_render. Only lit surfaces are affected.
+   An invalid lighting value returns nonzero before writing any output. */
+int32_t forge_render_lit(uint32_t width, uint32_t height,
+                         const ForgeVertex *vertices, uint32_t vertex_count,
+                         const float *view_projection, uint8_t *bgra,
+                         uint32_t *ids, float *depth, const float *lighting);
+
 /* Copy these thread-local strings before the next render or shutdown. */
 const char *forge_renderer_info(void);
 const char *forge_renderer_error(void);
