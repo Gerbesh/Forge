@@ -1,3 +1,4 @@
+use crate::graph::{FrameGraph, NO_TIMES, PASS_COUNT, Profile, Stage};
 use glam::{Mat4, Vec3};
 use std::sync::mpsc;
 use wgpu::*;
@@ -82,6 +83,14 @@ fn bind(
     pipeline: &RenderPipeline,
     resources: &[BindingResource<'_>],
 ) -> BindGroup {
+    bind_layout(device, &pipeline.get_bind_group_layout(0), resources)
+}
+
+fn bind_layout(
+    device: &Device,
+    layout: &BindGroupLayout,
+    resources: &[BindingResource<'_>],
+) -> BindGroup {
     let entries: Vec<_> = resources
         .iter()
         .enumerate()
@@ -92,7 +101,7 @@ fn bind(
         .collect();
     device.create_bind_group(&BindGroupDescriptor {
         label: Some("forge pass resources"),
-        layout: &pipeline.get_bind_group_layout(0),
+        layout,
         entries: &entries,
     })
 }
@@ -151,6 +160,66 @@ fn pipeline(
     })
 }
 
+fn composites(device: &Device, shader: &ShaderModule) -> [RenderPipeline; 2] {
+    ["resolve", "resolve_bloom"]
+        .map(|entry| pipeline(device, shader, "vertex", Some(entry), &[OUTPUT], false))
+}
+
+struct BloomTargets {
+    groups: [BindGroup; 3],
+    composite: BindGroup,
+    dispatch: [u32; 2],
+}
+
+impl BloomTargets {
+    fn new(gpu: &Gpu, surface: &Surface) -> Self {
+        let w = surface.color.texture.width().div_ceil(4);
+        let h = surface.color.texture.height().div_ceil(4);
+        let image = |label| {
+            Image::new(
+                &gpu.device,
+                label,
+                w,
+                h,
+                COLOR,
+                TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
+            )
+        };
+        let a = image("highlights / vertical blur");
+        let b = image("horizontal blur");
+        // The bind groups retain both images. Once horizontal blur has consumed
+        // the extracted highlights, vertical blur can reuse their storage.
+        let io = [(&surface.color, &a), (&a, &b), (&b, &a)];
+        let groups = std::array::from_fn(|i| {
+            bind_layout(
+                &gpu.device,
+                &gpu.bloom[i].get_bind_group_layout(0),
+                &[
+                    BindingResource::TextureView(&io[i].0.view),
+                    BindingResource::TextureView(&io[i].1.view),
+                ],
+            )
+        });
+        let composite = bind(
+            &gpu.device,
+            &gpu.composite[1],
+            &[
+                gpu.uniform.as_entire_binding(),
+                BindingResource::TextureView(&surface.color.view),
+                BindingResource::TextureView(&surface.depth.view),
+                BindingResource::TextureView(&surface.normals.view),
+                BindingResource::Sampler(&surface.filter),
+                BindingResource::TextureView(&a.view),
+            ],
+        );
+        Self {
+            groups,
+            composite,
+            dispatch: [w.div_ceil(8), h.div_ceil(8)],
+        }
+    }
+}
+
 struct Surface {
     color: Image,
     ids: Image,
@@ -158,6 +227,8 @@ struct Surface {
     depth: Image,
     output: Image,
     group: BindGroup,
+    filter: Sampler,
+    bloom: Option<BloomTargets>,
     readback: Buffer,
     pitch: u32,
     plane: u64,
@@ -198,7 +269,7 @@ impl Surface {
         });
         let group = bind(
             device,
-            &gpu.composite,
+            &gpu.composite[0],
             &[
                 gpu.uniform.as_entire_binding(),
                 BindingResource::TextureView(&color.view),
@@ -212,7 +283,7 @@ impl Surface {
         let readback = buffer(
             device,
             "frame staging",
-            plane * 3 + 48,
+            plane * 3 + (16 * PASS_COUNT) as u64,
             BufferUsages::COPY_DST | BufferUsages::MAP_READ,
         );
         Self {
@@ -222,6 +293,8 @@ impl Surface {
             depth,
             output,
             group,
+            filter,
+            bloom: None,
             readback,
             pitch,
             plane,
@@ -259,7 +332,8 @@ pub struct Gpu {
     flat: Pass,
     flags: u32,
     grade: String,
-    composite: RenderPipeline,
+    composite: [RenderPipeline; 2],
+    bloom: [ComputePipeline; 3],
     surface: Option<Surface>,
     timing: Option<Timing>,
     pub info: String,
@@ -300,7 +374,7 @@ impl Gpu {
                 query: device.create_query_set(&QuerySetDescriptor {
                     label: Some("GPU ticks"),
                     ty: QueryType::Timestamp,
-                    count: 6,
+                    count: (PASS_COUNT * 2) as u32,
                 }),
                 resolve: buffer(
                     &device,
@@ -355,7 +429,18 @@ impl Gpu {
             &[COLOR, ID, NORMAL],
             true,
         );
-        let composite = pipeline(&device, &post, "vertex", Some("resolve"), &[OUTPUT], false);
+        let composite = composites(&device, &post);
+        let blur = device.create_shader_module(include_wgsl!("bloom.wgsl"));
+        let bloom = ["extract", "horizontal", "vertical"].map(|entry| {
+            device.create_compute_pipeline(&ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: None,
+                module: &blur,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        });
         if let Some(e) = pollster::block_on(device.pop_error_scope()) {
             return Err(e.to_string());
         }
@@ -391,6 +476,7 @@ impl Gpu {
             flags: 0,
             grade: String::new(),
             composite,
+            bloom,
             surface: None,
             timing,
             info,
@@ -421,14 +507,7 @@ impl Gpu {
                 return Err(format!("grade.wgsl: {e}"));
             }
             self.device.push_error_scope(ErrorFilter::Validation);
-            let next = pipeline(
-                &self.device,
-                &shader,
-                "vertex",
-                Some("resolve"),
-                &[OUTPUT],
-                false,
-            );
+            let next = composites(&self.device, &shader);
             if let Some(e) = pollster::block_on(self.device.pop_error_scope()) {
                 return Err(format!("grade.wgsl: {e}"));
             }
@@ -455,7 +534,7 @@ impl Gpu {
         vp: Mat4,
         lighting: [f32; 8],
         outputs: [*mut u8; 3],
-    ) -> Result<[f64; 4], String> {
+    ) -> Result<Profile, String> {
         let len = triangles.len() as u64;
         if self.vertices.size() < len {
             self.vertices = buffer(
@@ -481,7 +560,7 @@ impl Gpu {
         data[48..51].copy_from_slice(&sun.to_array());
         data[52..55].copy_from_slice(&eye.to_array());
         data[55] = (self.flags & 255) as f32;
-        let flat = self.flags & 0x100 != 0;
+        let graph = FrameGraph::compile(self.flags);
         data[56..].copy_from_slice(&lighting);
         self.queue
             .write_buffer(&self.uniform, 0, bytemuck::cast_slice(&data));
@@ -495,57 +574,94 @@ impl Gpu {
         {
             self.surface = Some(Surface::new(self, w, h));
         }
+        if graph.bloom && self.surface.as_ref().unwrap().bloom.is_none() {
+            let bloom = BloomTargets::new(self, self.surface.as_ref().unwrap());
+            self.surface.as_mut().unwrap().bloom = Some(bloom);
+        }
         let s = self.surface.as_ref().unwrap();
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        if !flat {
-            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-                label: Some("Directional shadow"),
-                color_attachments: &[],
-                depth_stencil_attachment: Some(self.shadow_map.depth()),
-                timestamp_writes: self.timestamp(0),
-                occlusion_query_set: None,
-            });
-            pass.set_pipeline(&self.shadow.pipeline);
-            pass.set_bind_group(0, &self.shadow.group, &[]);
-            pass.set_vertex_buffer(0, self.vertices.slice(..));
-            pass.draw(0..count, 0..1);
-        }
-        {
-            // Clear color is the linear-light equivalent of #142531.
-            let sky = Color {
-                r: 0.00699541,
-                g: 0.01850022,
-                b: 0.03071344,
-                a: 1.,
-            };
-            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-                label: Some("Light and object ID"),
-                color_attachments: &[
-                    s.color.attachment(sky),
-                    s.ids.attachment(Color::TRANSPARENT),
-                    s.normals.attachment(Color::TRANSPARENT),
-                ],
-                depth_stencil_attachment: Some(s.depth.depth()),
-                timestamp_writes: self.timestamp(1),
-                occlusion_query_set: None,
-            });
-            let geometry = if flat { &self.flat } else { &self.scene };
-            pass.set_pipeline(&geometry.pipeline);
-            pass.set_bind_group(0, &geometry.group, &[]);
-            pass.set_vertex_buffer(0, self.vertices.slice(..));
-            pass.draw(0..count, 0..1);
-        }
-        {
-            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-                label: Some("Contact shading and edge resolve"),
-                color_attachments: &[s.output.attachment(Color::BLACK)],
-                depth_stencil_attachment: None,
-                timestamp_writes: self.timestamp(2),
-                occlusion_query_set: None,
-            });
-            pass.set_pipeline(&self.composite);
-            pass.set_bind_group(0, &s.group, &[]);
-            pass.draw(0..3, 0..1);
+        for (index, &stage) in graph.stages().iter().enumerate() {
+            let index = index as u32;
+            match stage {
+                Stage::Shadow => {
+                    let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                        label: Some("Directional shadow"),
+                        color_attachments: &[],
+                        depth_stencil_attachment: Some(self.shadow_map.depth()),
+                        timestamp_writes: self.timestamp(index),
+                        occlusion_query_set: None,
+                    });
+                    pass.set_pipeline(&self.shadow.pipeline);
+                    pass.set_bind_group(0, &self.shadow.group, &[]);
+                    pass.set_vertex_buffer(0, self.vertices.slice(..));
+                    pass.draw(0..count, 0..1);
+                }
+                Stage::Geometry => {
+                    // Clear color is the linear-light equivalent of #142531.
+                    let sky = Color {
+                        r: 0.00699541,
+                        g: 0.01850022,
+                        b: 0.03071344,
+                        a: 1.,
+                    };
+                    let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                        label: Some("Light and object ID"),
+                        color_attachments: &[
+                            s.color.attachment(sky),
+                            s.ids.attachment(Color::TRANSPARENT),
+                            s.normals.attachment(Color::TRANSPARENT),
+                        ],
+                        depth_stencil_attachment: Some(s.depth.depth()),
+                        timestamp_writes: self.timestamp(index),
+                        occlusion_query_set: None,
+                    });
+                    let geometry = if graph.flat { &self.flat } else { &self.scene };
+                    pass.set_pipeline(&geometry.pipeline);
+                    pass.set_bind_group(0, &geometry.group, &[]);
+                    pass.set_vertex_buffer(0, self.vertices.slice(..));
+                    pass.draw(0..count, 0..1);
+                }
+                Stage::Extract | Stage::Horizontal | Stage::Vertical => {
+                    let bloom = s.bloom.as_ref().unwrap();
+                    let i = stage as usize - Stage::Extract as usize;
+                    let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
+                        label: Some(
+                            [
+                                "Bright-pass downsample",
+                                "Horizontal bloom",
+                                "Vertical bloom",
+                            ][i],
+                        ),
+                        timestamp_writes: self.timing.as_ref().map(|t| {
+                            ComputePassTimestampWrites {
+                                query_set: &t.query,
+                                beginning_of_pass_write_index: Some(index * 2),
+                                end_of_pass_write_index: Some(index * 2 + 1),
+                            }
+                        }),
+                    });
+                    pass.set_pipeline(&self.bloom[i]);
+                    pass.set_bind_group(0, &bloom.groups[i], &[]);
+                    pass.dispatch_workgroups(bloom.dispatch[0], bloom.dispatch[1], 1);
+                }
+                Stage::Composite => {
+                    let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                        label: Some("Contact shading and edge resolve"),
+                        color_attachments: &[s.output.attachment(Color::BLACK)],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: self.timestamp(index),
+                        occlusion_query_set: None,
+                    });
+                    let group = if graph.bloom {
+                        &s.bloom.as_ref().unwrap().composite
+                    } else {
+                        &s.group
+                    };
+                    pass.set_pipeline(&self.composite[usize::from(graph.bloom)]);
+                    pass.set_bind_group(0, group, &[]);
+                    pass.draw(0..3, 0..1);
+                }
+            }
         }
         // Pack only requested planes. All maps and the timestamp read use one synchronization point.
         let mut used = 0;
@@ -556,21 +672,14 @@ impl Gpu {
             s.copy(&mut encoder, image, used);
             used += s.plane;
         }
+        let mut query_bytes = 0;
         if let Some(t) = &self.timing {
-            let start = if flat { 2 } else { 0 };
-            encoder.resolve_query_set(&t.query, start..6, &t.resolve, 0);
-            encoder.copy_buffer_to_buffer(
-                &t.resolve,
-                0,
-                &s.readback,
-                used + u64::from(start) * 8,
-                48 - u64::from(start) * 8,
-            );
+            query_bytes = graph.query_bytes();
+            encoder.resolve_query_set(&t.query, 0..graph.stages().len() as u32 * 2, &t.resolve, 0);
+            encoder.copy_buffer_to_buffer(&t.resolve, 0, &s.readback, used, query_bytes);
         }
         let idx = self.queue.submit([encoder.finish()]);
-        let slice = s
-            .readback
-            .slice(0..used + if self.timing.is_some() { 48 } else { 0 });
+        let slice = s.readback.slice(0..used + query_bytes);
         let (send, recv) = mpsc::sync_channel(1);
         slice.map_async(MapMode::Read, move |r| {
             let _ = send.send(r);
@@ -600,22 +709,11 @@ impl Gpu {
             }
             offset += s.plane as usize;
         }
-        let mut result = [-1.; 4];
-        if self.timing.is_some() {
-            let ticks = |i: usize| {
-                u64::from_ne_bytes(
-                    mapped[offset + i * 8..offset + i * 8 + 8]
-                        .try_into()
-                        .unwrap(),
-                )
-            };
-            let period = self.queue.get_timestamp_period() as f64 / 1e6;
-            let first = usize::from(flat);
-            result[0] = ticks(5).saturating_sub(ticks(first * 2)) as f64 * period;
-            for i in first..3 {
-                result[1 + i] = ticks(i * 2 + 1).saturating_sub(ticks(i * 2)) as f64 * period;
-            }
-        }
+        let result = if self.timing.is_some() {
+            graph.profile(&mapped[offset..], self.queue.get_timestamp_period())
+        } else {
+            NO_TIMES
+        };
         drop(mapped);
         s.readback.unmap();
         Ok(result)

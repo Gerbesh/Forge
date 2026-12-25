@@ -1,0 +1,117 @@
+//! Frame dependencies. Stable C timer IDs are independent of execution order.
+pub const FLAT: u32 = 1 << 8;
+pub const BLOOM: u32 = 1 << 9;
+pub const PASS_COUNT: usize = 6;
+pub type Profile = [f64; PASS_COUNT + 1];
+pub const NO_TIMES: Profile = [-1.; PASS_COUNT + 1];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(usize)]
+pub enum Stage {
+    Shadow = 0,
+    Geometry = 1,
+    Composite = 2,
+    Extract = 3,
+    Horizontal = 4,
+    Vertical = 5,
+}
+
+use Stage::*;
+
+pub struct FrameGraph {
+    order: [Stage; PASS_COUNT],
+    len: usize,
+    pub flat: bool,
+    pub bloom: bool,
+}
+
+impl FrameGraph {
+    pub fn compile(flags: u32) -> Self {
+        let mut graph = Self {
+            order: [Composite; PASS_COUNT],
+            len: 0,
+            flat: flags & FLAT != 0,
+            bloom: flags & BLOOM != 0 && flags & 0xff == 0,
+        };
+        graph.visit(Composite);
+        graph
+    }
+
+    /// The final output pulls in only the passes that produce its inputs.
+    /// Geometry is shared by the composite and bright-pass paths.
+    fn inputs(&self, stage: Stage) -> &'static [Stage] {
+        match stage {
+            Shadow => &[],
+            Geometry if self.flat => &[],
+            Geometry => &[Shadow],
+            Extract => &[Geometry],
+            Horizontal => &[Extract],
+            Vertical => &[Horizontal],
+            Composite if self.bloom => &[Geometry, Vertical],
+            Composite => &[Geometry],
+        }
+    }
+
+    fn visit(&mut self, stage: Stage) {
+        if self.stages().contains(&stage) {
+            return;
+        }
+        for &input in self.inputs(stage) {
+            self.visit(input);
+        }
+        self.order[self.len] = stage;
+        self.len += 1;
+    }
+
+    pub fn stages(&self) -> &[Stage] {
+        &self.order[..self.len]
+    }
+
+    pub fn query_bytes(&self) -> u64 {
+        (self.len * 16) as u64
+    }
+
+    /// Query pairs are recorded contiguously, so skipped stages never read stale ticks.
+    pub fn profile(&self, timestamps: &[u8], period_ns: f32) -> Profile {
+        let ticks =
+            |i: usize| u64::from_ne_bytes(timestamps[i * 8..(i + 1) * 8].try_into().unwrap());
+        let elapsed =
+            |start, end| ticks(end).saturating_sub(ticks(start)) as f64 * period_ns as f64 / 1e6;
+        let mut result = NO_TIMES;
+        result[0] = elapsed(0, self.len * 2 - 1);
+        for (i, &stage) in self.stages().iter().enumerate() {
+            result[stage as usize + 1] = elapsed(i * 2, i * 2 + 1);
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn schedules_only_dependencies_and_maps_queries_to_abi() {
+        let graph = FrameGraph::compile(BLOOM);
+        assert_eq!(
+            graph.stages(),
+            &[Shadow, Geometry, Extract, Horizontal, Vertical, Composite]
+        );
+        let flat = FrameGraph::compile(BLOOM | FLAT);
+        assert_eq!(
+            flat.stages(),
+            &[Geometry, Extract, Horizontal, Vertical, Composite]
+        );
+        let diagnostic = FrameGraph::compile(BLOOM | FLAT | 4);
+        assert_eq!(diagnostic.stages(), &[Geometry, Composite]);
+        assert_eq!(
+            FrameGraph::compile(0).stages(),
+            &[Shadow, Geometry, Composite]
+        );
+        let pairs = [0u64, 1, 10, 12, 20, 23, 30, 34, 40, 45];
+        assert_eq!(
+            flat.profile(bytemuck::cast_slice(&pairs), 1e6),
+            [45., -1., 1., 5., 2., 3., 4.]
+        );
+    }
+}

@@ -12,6 +12,7 @@ struct Scene {
 @group(0) @binding(2) var depths: texture_depth_2d;
 @group(0) @binding(3) var normals: texture_2d<f32>;
 @group(0) @binding(4) var smooth_sampler: sampler;
+@group(0) @binding(5) var glow: texture_2d<f32>;
 
 @vertex fn vertex(@builtin(vertex_index) ix: u32) -> @builtin(position) vec4f {
     return vec4f(vec2f(f32(ix & 2u), f32((ix << 1u) & 2u)) * 2. - 1., 0., 1.);
@@ -87,4 +88,19 @@ fn grade(rgb: vec3f, uv: vec2f) -> vec3f {
     if (mode == 3u) { return vec4f(vec3f(occlusion), 1.); }
     if (mode == 4u) { return vec4f(rgb, 1.); }
     return vec4f(grade(rgb * occlusion, uv), 1.);
+}
+
+// Separate entry point keeps the ordinary and diagnostic pipelines free of
+// bloom reads. Blend into available channel headroom before the game's grade.
+@fragment fn resolve_bloom(@builtin(position) p: vec4f) -> @location(0) vec4f {
+    let dims = vec2f(textureDimensions(color));
+    let uv = p.xy / dims;
+    let q = vec2i(p.xy);
+    let occlusion = contact(uv,q,dims,textureLoad(normals,q,0));
+    let base = smooth_edges(uv, 1. / dims) * occlusion;
+    let bloom_uv = p.xy / (vec2f(textureDimensions(glow)) * 4.);
+    let halo = textureSampleLevel(glow,smooth_sampler,bloom_uv,0.).rgb;
+    let headroom = max(vec3f(1.) - base, vec3f(0.));
+    let lit = base + headroom * (vec3f(1.) - exp(-0.16 * halo));
+    return vec4f(grade(lit,uv),1.);
 }

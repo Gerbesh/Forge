@@ -32,6 +32,7 @@ int32_t forge_render_lit(uint32_t width, uint32_t height,
                          uint32_t *ids, float *depth, const float *lighting);
 
 /* Low byte: 0 color, 1 normals, 2 depth, 3 AO, 4 lighting. Bit 8: flat XY pass.
+   Bit 9: quarter-resolution bloom (color only).
    grade is an optional UTF-8 WGSL function body, up to 8192 bytes. */
 int32_t forge_render_frame(uint32_t width, uint32_t height,
                          const ForgeVertex *vertices, uint32_t vertex_count,
@@ -42,7 +43,8 @@ int32_t forge_render_frame(uint32_t width, uint32_t height,
 const char *forge_renderer_info(void);
 const char *forge_renderer_error(void);
 /* Last GPU frame and individual pass times in ms. -1 if unavailable.
-   Pass 0: shadow map. Pass 1: lit geometry. Pass 2: final composition. */
+   Pass 0: shadow map. Pass 1: lit geometry. Pass 2: final composition.
+   Passes 3, 4 and 5: bloom extraction, horizontal and vertical filter. */
 double forge_gpu_ms(void);
 double forge_gpu_pass_ms(uint32_t pass);
 void forge_renderer_shutdown(void);

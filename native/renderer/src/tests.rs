@@ -265,3 +265,215 @@ fn occlusion_and_independent_outputs() {
     }
     forge_renderer_shutdown();
 }
+
+struct Capture {
+    pixels: Vec<u8>,
+    ids: Vec<u32>,
+    depth: Vec<f32>,
+}
+
+fn quad(tint: [f32; 3]) -> [Vertex; 6] {
+    let d = 0.2;
+    [[-d, -d], [d, -d], [d, d], [-d, -d], [d, d], [-d, d]].map(|[x, y]| Vertex {
+        position: [x, y, 0.5],
+        normal: [0., 0., 1.],
+        color: tint,
+        id: 0x1234,
+    })
+}
+
+fn capture(w: u32, h: u32, flags: u32, tint: [f32; 3], grade: &str) -> Capture {
+    let n = (w * h) as usize;
+    let mut image = Capture {
+        pixels: vec![0; n * 4],
+        ids: vec![0; n],
+        depth: vec![0.; n],
+    };
+    let result = unsafe {
+        forge_render_frame(
+            w,
+            h,
+            quad(tint).as_ptr(),
+            6,
+            Mat4::IDENTITY.to_cols_array().as_ptr(),
+            image.pixels.as_mut_ptr(),
+            image.ids.as_mut_ptr(),
+            image.depth.as_mut_ptr(),
+            [1.; 8].as_ptr(),
+            flags,
+            grade.as_ptr(),
+            grade.len() as u32,
+        )
+    };
+    assert_eq!(result, 0, "{}", unsafe {
+        CStr::from_ptr(forge_renderer_error()).to_string_lossy()
+    });
+    let timed = forge_gpu_ms() >= 0.;
+    for pass in 0..=6 {
+        let expected = match pass {
+            0 => flags & graph::FLAT == 0,
+            1 | 2 => true,
+            3..=5 => flags & graph::BLOOM != 0 && flags & 0xff == 0,
+            _ => false,
+        };
+        if expected && timed {
+            assert!(forge_gpu_pass_ms(pass) >= 0., "Missing pass {pass}");
+        } else {
+            assert_eq!(forge_gpu_pass_ms(pass), -1.);
+        }
+    }
+    image
+}
+
+#[test]
+fn compute_bloom_softens_only_highlights_without_changing_picking() {
+    let bright = [1.01, 0.86, 0.48];
+    for (w, h) in [(1920u32, 1080u32), (2560, 1440)] {
+        let pixel = |x: u32, y: u32| (w * y + x) as usize;
+        let center = pixel(w / 2, h / 2);
+        for flags in [0, graph::FLAT] {
+            let plain = capture(w, h, flags, bright, "");
+            let bloom = capture(w, h, flags | graph::BLOOM, bright, "");
+            assert!(plain.ids == bloom.ids && plain.depth == bloom.depth);
+            assert_eq!((bloom.ids[center], bloom.depth[center]), (0x1234, 0.5));
+            let rgb = |i: usize| {
+                let p = &bloom.pixels[i * 4..];
+                [p[2], p[1], p[0]]
+            };
+            // Neither axis may be skipped. These samples are outside the FXAA footprint.
+            for sample in [pixel(3 * w / 5 + 10, h / 2), pixel(w / 2, 3 * h / 5 + 10)] {
+                assert_eq!((bloom.ids[sample], bloom.depth[sample]), (0, 1.));
+                assert!(rgb(sample)[0] > plain.pixels[sample * 4 + 2] + 8);
+            }
+            let distances = [8, 16, 24, 64].map(|d| rgb(pixel(3 * w / 5 + d, h / 2))[0]);
+            assert!(
+                distances.windows(2).all(|pair| pair[0] > pair[1]),
+                "{distances:?}"
+            );
+            assert_eq!(distances[3], 20);
+            assert_eq!(rgb(center)[0], 255);
+            assert!(rgb(center)[1] < 245 && rgb(center)[2] < 190);
+            println!(
+                "{w}x{h} flags {flags} halo red {distances:?}, center {:?}; GPU {:.3}ms, extract/H/V {:.3}/{:.3}/{:.3}ms",
+                rgb(center),
+                forge_gpu_ms(),
+                forge_gpu_pass_ms(3),
+                forge_gpu_pass_ms(4),
+                forge_gpu_pass_ms(5)
+            );
+            let off = capture(w, h, flags, bright, "");
+            assert!(off.pixels == plain.pixels);
+            drop(off);
+            let dim = [0.2, 0.3, 0.4];
+            assert!(
+                capture(w, h, flags, dim, "").pixels
+                    == capture(w, h, flags | graph::BLOOM, dim, "").pixels
+            );
+            for diagnostic in 1..=4 {
+                let mode = flags | diagnostic;
+                let a = capture(w, h, mode, bright, "");
+                let b = capture(w, h, mode | graph::BLOOM, bright, "");
+                assert!(a.pixels == b.pixels && a.ids == b.ids && a.depth == b.depth);
+            }
+        }
+    }
+}
+
+#[test]
+fn bloom_grade_reloads_and_rejects_bad_flags_and_invalid_edits() {
+    let bright = [1.01, 0.85, 0.42];
+    let code = "return rgb.bgr;";
+    let flag = graph::BLOOM;
+    let before = capture(1920, 1080, flag, bright, code);
+    assert_eq!(&before.pixels[..4], &[20, 37, 49, 255]);
+    for (flags, body) in [
+        (1024, code),
+        (flag | 5, code),
+        (flag, "return does_not_exist;"),
+    ] {
+        let mut pixels = vec![111; 1920 * 1080 * 4];
+        let result = unsafe {
+            forge_render_frame(
+                1920,
+                1080,
+                null(),
+                0,
+                Mat4::IDENTITY.to_cols_array().as_ptr(),
+                pixels.as_mut_ptr(),
+                null_mut(),
+                null_mut(),
+                [1.; 8].as_ptr(),
+                flags,
+                body.as_ptr(),
+                body.len() as u32,
+            )
+        };
+        assert_ne!(result, 0);
+        assert!(pixels.iter().all(|p| *p == 111));
+        assert_eq!(forge_gpu_ms(), -1.);
+        assert_eq!(forge_gpu_pass_ms(5), -1.);
+        let after = capture(1920, 1080, flag, bright, code);
+        assert!(before.pixels == after.pixels);
+    }
+}
+
+// Run in isolation with --nocapture for a small paired GPU timing report.
+// The machine can be busy, so performance is reported, not used as a pass condition.
+#[test]
+fn bloom_profile_without_optional_readbacks() {
+    let scene = quad([1.01, 0.86, 0.48]);
+    let median = |mut values: Vec<f64>| {
+        values.sort_by(f64::total_cmp);
+        values[values.len() / 2]
+    };
+    for (w, h) in [(1920u32, 1080u32), (2560, 1440)] {
+        let mut pixels = vec![0u8; (w * h * 4) as usize];
+        let mut plain = Vec::new();
+        let mut lit = Vec::new();
+        let mut compute = Vec::new();
+        for i in 0..16 {
+            for flag in [0, graph::BLOOM] {
+                let result = unsafe {
+                    forge_render_frame(
+                        w,
+                        h,
+                        scene.as_ptr(),
+                        scene.len() as u32,
+                        Mat4::IDENTITY.to_cols_array().as_ptr(),
+                        pixels.as_mut_ptr(),
+                        null_mut(),
+                        null_mut(),
+                        [1.; 8].as_ptr(),
+                        flag,
+                        null(),
+                        0,
+                    )
+                };
+                assert_eq!(result, 0);
+                let sample = ((h / 2 * w + 3 * w / 5 + 10) * 4 + 2) as usize;
+                assert_eq!(pixels[sample] > 28, flag != 0);
+                if i < 5 {
+                    continue;
+                }
+                if flag == 0 {
+                    plain.push(forge_gpu_ms());
+                } else {
+                    lit.push(forge_gpu_ms());
+                    let times = [3, 4, 5].map(|index| forge_gpu_pass_ms(index));
+                    compute.push(if times[0] < 0. {
+                        -1.
+                    } else {
+                        times.iter().sum()
+                    });
+                }
+            }
+        }
+        println!(
+            "{w}x{h} {:?} median ms: off {:.4}, on {:.4}, compute {:.4}",
+            unsafe { CStr::from_ptr(forge_renderer_info()) },
+            median(plain),
+            median(lit),
+            median(compute)
+        );
+    }
+}

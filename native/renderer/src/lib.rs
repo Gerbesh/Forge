@@ -1,6 +1,7 @@
 //! Synchronous offscreen C ABI. An instance is shared across calls, while status
 //! and profiling information are local to the thread making the last call.
 mod gpu;
+mod graph;
 use glam::Mat4;
 use std::cell::{Cell, RefCell};
 use std::ffi::{CString, c_char};
@@ -11,7 +12,7 @@ static GPU: Mutex<Option<gpu::Gpu>> = Mutex::new(None);
 thread_local! {
     static ERROR:RefCell<CString>=RefCell::new(CString::default());
     static INFO:RefCell<CString>=RefCell::new(CString::new("Not initialized").unwrap());
-    static PROFILE:Cell<[f64;4]>=const {Cell::new([-1.;4])};
+    static PROFILE:Cell<graph::Profile>=const {Cell::new(graph::NO_TIMES)};
 }
 
 #[repr(C)]
@@ -45,7 +46,7 @@ pub extern "C" fn forge_renderer_shutdown() {
         let mut gpu = GPU.lock().unwrap_or_else(|e| e.into_inner());
         *gpu = None;
         INFO.set(CString::new("Not initialized").unwrap());
-        PROFILE.set([-1.; 4]);
+        PROFILE.set(graph::NO_TIMES);
     });
 }
 
@@ -134,9 +135,9 @@ pub unsafe extern "C" fn forge_render_frame(
     grade: *const u8,
     grade_len: u32,
 ) -> i32 {
-    PROFILE.set([-1.; 4]);
+    PROFILE.set(graph::NO_TIMES);
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
-        if flags & !0x1ff != 0
+        if flags & !(0xff | graph::FLAT | graph::BLOOM) != 0
             || flags & 0xff > 4
             || grade_len > 8192
             || (grade_len != 0 && grade.is_null())
