@@ -25,7 +25,8 @@ public sealed class FrameRenderer
     int staticCount;
     Vector3 origin;
     float scale = 1;
-    Matrix4x4 projection, inverse;
+    Matrix4x4 projection, inverse, lastCamera;
+    bool canReplay;
     byte[] bgra = [];
     uint[] ids = [];
     float[] depth = [];
@@ -47,6 +48,7 @@ public sealed class FrameRenderer
         Validate(vertices.Length);
         if (!float.IsFinite(renderScale) || renderScale <= 0) throw new ArgumentOutOfRangeException(nameof(renderScale));
         if (!float.IsFinite(worldOrigin.LengthSquared())) throw new ArgumentException("Invalid world origin", nameof(worldOrigin));
+        canReplay = false;
         origin = worldOrigin;
         scale = renderScale;
         staticCount = vertices.Length;
@@ -74,7 +76,7 @@ public sealed class FrameRenderer
             target[i] = vertices[i] with { Position = (vertices[i].Position - origin) * scale };
     }
 
-    public unsafe void Draw(int width, int height, Shot camera, ReadOnlySpan<Vertex> dynamicVertices = default,
+    public void Draw(int width, int height, Shot camera, ReadOnlySpan<Vertex> dynamicVertices = default,
         bool picking = true)
     {
         if (width is <= 0 or > 8192 || height is <= 0 or > 8192 || width * height > 16_777_216)
@@ -93,8 +95,29 @@ public sealed class FrameRenderer
         if (!Matrix4x4.Invert(world, out var inv) || !float.IsFinite(inv.GetDeterminant()))
             throw new ArgumentException("Singular camera", nameof(camera));
 
+        canReplay = false;
         Ensure(count);
         Copy(dynamicVertices, staticCount);
+        Rasterize(width, height, count, vp, picking);
+        Width = width;
+        Height = height;
+        Triangles = count / 3;
+        projection = world;
+        inverse = inv;
+        lastCamera = vp;
+        canReplay = true;
+    }
+
+    /// <summary>For click-only hosts, pass picking:false to Draw and request the extra planes
+    /// only on a click. Reuses the last camera and the exact vertex buffer without stepping the game.</summary>
+    public void ReadPicking()
+    {
+        if (!canReplay) throw new InvalidOperationException("Draw the current scene before requesting picks");
+        if (!readable) Rasterize(Width, Height, Triangles * 3, lastCamera, true);
+    }
+
+    unsafe void Rasterize(int width, int height, int count, Matrix4x4 vp, bool picking)
+    {
         int n = width * height;
         readable = false;
         if (bgra.Length != n * 4) bgra = new byte[n * 4];
@@ -104,11 +127,6 @@ public sealed class FrameRenderer
             if (forge_render_frame((uint)width, (uint)height, v, (uint)count, (float*)&vp, px,
                     picking ? map : null, picking ? z : null, light, Bloom ? 512u : 0u, null, 0) != 0)
                 throw new InvalidOperationException(Marshal.PtrToStringUTF8(forge_renderer_error()));
-        Width = width;
-        Height = height;
-        Triangles = count / 3;
-        projection = world;
-        inverse = inv;
         readable = picking;
     }
 

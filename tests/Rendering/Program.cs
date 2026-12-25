@@ -26,6 +26,14 @@ try
         if (renderer.IdAt(x,y) != 5) throw new Exception("Stale actor");
         renderer.Draw(w,h,shot,picking:false);
         if (renderer.IdAt(x,y) != 0 || renderer.Depth.Length > 0) throw new Exception("Stale readback");
+        renderer.ReadPicking();
+        if (renderer.IdAt(x,y) != 5) throw new Exception("Deferred ground pick");
+        renderer.Draw(w,h,shot,actor,picking:false);
+        renderer.ReadPicking();
+        if (renderer.IdAt(x,y) != 77 || renderer.SurfaceAt(x,y) is null) throw new Exception("Deferred actor pick");
+        renderer.SetScene(ground, center, .4f);
+        try { renderer.ReadPicking(); throw new Exception("Stale scene replay"); }
+        catch (InvalidOperationException) { }
         Console.WriteLine($"{w}x{h} projection, picking and resize passed on {FrameRenderer.Device}");
     }
 }
