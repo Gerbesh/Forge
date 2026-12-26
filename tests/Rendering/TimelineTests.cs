@@ -72,12 +72,46 @@ static class TimelineTests
         Check(pending.AttachGpu(1, new DirectTiming() with { World = -1, Screen = .5 }), "retained ticket");
         Check(pending.Report().Slowest[0].Tick == null, "pending tick");
 
+        const string unsafeName = "</script><script>1</script>";
+        var session = new FrameTimeline(["loop", unsafeName], 2);
+        Reject<InvalidOperationException>(session.RestartInterval);
+        session.Start();
+        Reject<InvalidOperationException>(() => session.WriteHtml(TextWriter.Null, "empty"));
+        Task.Run(() => Reject<InvalidOperationException>(session.RestartInterval)).GetAwaiter().GetResult();
+        session.RestartInterval();
+        session.Mark(0);
+        double first = session.Finish(1);
+        GC.KeepAlive(new byte[131072]);
+        Thread.Sleep(35);
+        session.Mark(1);
+        session.RestartInterval();
+        Check(session.AttachGpu(1, new DirectTiming() with { World = 4, Screen = 2 }), "ticket across pause");
+        session.Mark(0);
+        double second = session.Finish(2);
+        var resumed = session.Report();
+        Check(resumed.Frames == 2 && resumed.PhasesMs[unsafeName] == 0 &&
+            Math.Abs(resumed.ElapsedMs - first - second) < 1e-6 &&
+            resumed.Slowest.Single(r => r.Frame == 2).StartMs == first &&
+            resumed.AllocatedBytes == resumed.Slowest.Sum(r => r.AllocatedBytes) &&
+            resumed.Slowest.Single(r => r.Frame == 1).GpuWorldMs == 4, "paused interval");
+        using var buffer = new StringWriter();
+        session.WriteHtml(buffer, unsafeName);
+        string html = buffer.ToString();
+        Check(!html.Contains(unsafeName) && !html.Contains("{{TIMELINES}}"), "escaped content");
+        const string marker = "<script type=\"application/json\" id=\"source\">";
+        int at = html.IndexOf(marker, StringComparison.Ordinal) + marker.Length;
+        using var json = System.Text.Json.JsonDocument.Parse(html[at..html.IndexOf("</script>", at, StringComparison.Ordinal)]);
+        var item = json.RootElement[0];
+        Check(item.GetProperty("name").GetString() == unsafeName &&
+            item.GetProperty("trace").GetProperty("phasesMs").GetProperty(unsafeName).GetDouble() == 0 &&
+            item.GetProperty("trace").GetProperty("frames").GetInt32() == 2, "embedded session");
+
         var hot = new FrameTimeline(["loop"], 1);
         hot.Start();
         for (int i = 0; i < 128; i++) { hot.Mark(0); hot.Finish(i); }
         long bytes = GC.GetAllocatedBytesForCurrentThread();
         for (int i = 0; i < 1000; i++) { hot.Mark(0); hot.Finish(i); }
         Check(GC.GetAllocatedBytesForCurrentThread() == bytes, "per-frame allocation");
-        Console.WriteLine("Frame timeline: phase totals, thresholds, thread affinity, bounded retention, GPU tickets and zero hot-loop allocations passed");
+        Console.WriteLine("Frame timeline: phase totals, thresholds, thread affinity, bounded retention, GPU tickets, resume, embedded HTML and zero hot-loop allocations passed");
     }
 }

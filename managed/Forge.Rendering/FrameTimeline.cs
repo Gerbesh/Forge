@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime;
+using System.Text.Json;
 
 namespace Forge;
 
@@ -42,8 +43,9 @@ public sealed class FrameTimeline
     readonly Entry[] entries;
     readonly double budgetMs;
     int owner, used, shortest;
-    long first, begin, last, frames, overBudget, over33, over50, unmarked;
-    Counts initial, previous;
+    long elapsed, begin, last, frames, overBudget, over33, over50, unmarked;
+    long allocated, paused, jit;
+    Counts previous;
 
     public FrameTimeline(string[] phaseNames, int capacity = 32, double budgetMs = 1000d / 60)
     {
@@ -68,8 +70,18 @@ public sealed class FrameTimeline
     {
         if (owner != 0) throw new InvalidOperationException("Timeline already started");
         owner = Environment.CurrentManagedThreadId;
-        initial = previous = Counts.Read();
-        first = begin = last = Stopwatch.GetTimestamp();
+        RestartInterval();
+    }
+
+    /// <summary>Call once on resume, before marking the first new frame. Discards
+    /// just the unfinished interval (including its runtime counters). Frame numbers,
+    /// completed durations and pending GPU tickets remain valid.</summary>
+    public void RestartInterval()
+    {
+        CheckThread();
+        Array.Clear(phases);
+        previous = Counts.Read();
+        begin = last = Stopwatch.GetTimestamp();
     }
 
     void CheckThread()
@@ -110,7 +122,7 @@ public sealed class FrameTimeline
             int index = used < entries.Length ? used++ : shortest;
             entries[index] = new Entry
             {
-                Frame = frames, Tick = tick, Start = begin - first, Duration = ticks,
+                Frame = frames, Tick = tick, Start = elapsed, Duration = ticks,
                 Before = previous, After = after, Remaining = now - last,
                 Reused = reused, World = gpuWorldMs
             };
@@ -127,6 +139,10 @@ public sealed class FrameTimeline
             totals[i] += phases[i];
             phases[i] = 0;
         }
+        elapsed += ticks;
+        allocated += after.Bytes - previous.Bytes;
+        paused += after.Paused - previous.Paused;
+        jit += after.Jit - previous.Jit;
         begin = last = now;
         previous = after;
         return ms;
@@ -161,6 +177,22 @@ public sealed class FrameTimeline
         return result;
     }
 
+    /// <summary>Write an interactive offline report after measuring. The caller owns
+    /// the destination. No network, player assets or external scripts are needed.</summary>
+    public void WriteHtml(TextWriter output, string name)
+    {
+        ArgumentNullException.ThrowIfNull(output);
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        CheckThread();
+        if (frames == 0) throw new InvalidOperationException("No completed frames");
+        using var source = typeof(FrameTimeline).Assembly.GetManifestResourceStream("Forge.Rendering.timeline.html")
+            ?? throw new InvalidOperationException("Missing timeline template");
+        using var reader = new StreamReader(source);
+        // Keep default HTML escaping for user-defined titles and phase labels.
+        var payload = JsonSerializer.Serialize(new[] { new { name, trace = Report() } }, JsonSerializerOptions.Web);
+        output.Write(reader.ReadToEnd().Replace("{{TIMELINES}}", payload, StringComparison.Ordinal));
+    }
+
     public FrameTimelineReport Report()
     {
         CheckThread();
@@ -174,9 +206,8 @@ public sealed class FrameTimeline
                 Ms(e.Remaining), b.Bytes - a.Bytes, RuntimeMs(b.Paused - a.Paused), b.Gen0 - a.Gen0,
                 b.Gen1 - a.Gen1, b.Gen2 - a.Gen2, RuntimeMs(b.Jit - a.Jit), e.Reused, e.World, e.Screen);
         }
-        return new(frames, Ms(begin - first), budgetMs, overBudget, over33, over50,
-            Breakdown(totals, 0), Ms(unmarked), previous.Bytes - initial.Bytes,
-            RuntimeMs(previous.Paused - initial.Paused), RuntimeMs(previous.Jit - initial.Jit),
+        return new(frames, Ms(elapsed), budgetMs, overBudget, over33, over50,
+            Breakdown(totals, 0), Ms(unmarked), allocated, RuntimeMs(paused), RuntimeMs(jit),
             rows.OrderByDescending(row => row.WallMs).ThenBy(row => row.Frame).ToArray());
     }
 }

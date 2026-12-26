@@ -7,5 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Forge.SDK/Forge.SDK.csproj" />
+    <EmbeddedResource Include="../../tools/timeline.html" LogicalName="Forge.Rendering.timeline.html" />
   </ItemGroup>
 </Project>
