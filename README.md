@@ -330,7 +330,7 @@ $studio = (Resolve-Path .\out\Forge-0.4.0\Studio).Path
 | [tools/delivery.md](tools/delivery.md) | Подготовка плеера, подпись, канал на статическом сайте, загрузка изменений и возврат версии |
 | [tools/stores.md](tools/stores.md) | Подготовка депо Steam и плеера itch.io, сверка адресата и пробная отправка через butler |
 | [tools/editions.md](tools/editions.md) | Состав, проверка и упаковка Demo, Full, Playtest и «Полярной смены» |
-| [tools/trailers.md](tools/trailers.md) | Монтаж трейлера из веток записи, движение камеры, ключевые кадры, MP4 и субтитры RU/EN |
+| [tools/trailers.md](tools/trailers.md) | Монтаж трейлера из веток записи, движение камеры, ключевые кадры, звук игровых действий, MP4 и субтитры RU/EN |
 | [tools/telemetry.md](tools/telemetry.md) | Выбор игровых метрик, отмена сбора, просмотр и подтверждение локальной сводки, анализ на C# |
 | [tools/crashes.md](tools/crashes.md) | Запись сбоя автономного плеера по выбору игрока, локальный минидамп, просмотр и повтор проблемного действия |
 | [tools/triage.md](tools/triage.md) | Приём и воспроизведение повторяющихся обращений локально в SQLite |

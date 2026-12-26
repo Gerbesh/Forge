@@ -36,7 +36,7 @@ internal static class Runner
         if (a.Op=="help") return new {engine="Forge.Runner", commands=Commands, distribution=Delivery.Help, crashes=Diagnostics.CrashHelp, telemetry=TelemetryCommands.Help,
             build="build linux --release --project PATH (Linux x64 with local ForgePlay)",
             play="play --project PATH [--session NAME] [--branch NAME] [--width 1920 --height 1080] [--locale ru|en] [--sound on|off] (SDL2 + SDL2_ttf)",
-            trailer="trailer check|preview|render PLAN [--expect DIGEST] [--captions vtt]",
+            trailer="trailer check|preview|render PLAN [--expect DIGEST] [--captions vtt] [--sound effects|off]",
             usage="scenario NAME --project PATH [--session NAME]", rendering="--shading forward|deferred --view color|normals|depth|ao|light --layers all"};
         if (!Commands.Contains(a.Op) || a.Has("live") || a.Has("ui"))
             throw new ArgumentException("Unsupported Runner command or option. Use help to list commands.");

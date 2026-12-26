@@ -7,7 +7,11 @@ namespace Forge;
 // the timeline or seeking. Playback never owns a world clock or an event subscription.
 internal sealed class GameAudio : IDisposable
 {
-    readonly record struct Cue(long Tick, int Order, string Action, float X, float Z);
+    internal readonly record struct Cue(long Tick, int Order, string Action, float X, float Z)
+    {
+        internal float Pan => Math.Clamp(X / 8f, -1, 1);
+        internal short[] Pcm() => Synthesize(Action, Pan);
+    }
     internal const int Rate = 24000;
     static bool Silent => Environment.GetEnvironmentVariable("FORGE_QA_SILENT") != null;
     readonly Func<string, float, short[], bool> sink;
@@ -78,17 +82,16 @@ internal sealed class GameAudio : IDisposable
         while (overlap > 0 && !last.AsSpan().EndsWith(next.AsSpan(0, overlap))) overlap--;
         foreach (var cue in next.AsSpan(overlap))
         {
-            float pan = Math.Clamp(cue.X / 8f, -1, 1);
-            short[] samples = Synthesize(cue.Action, pan);
+            short[] samples = cue.Pcm();
             if (samples.Length == 0) continue;
             bool ok;
-            try { ok = sink(cue.Action, pan, samples); }
+            try { ok = sink(cue.Action, cue.Pan, samples); }
             catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException) { ok = false; }
             if (!ok) { Enabled = false; return; }
         }
     }
 
-    static Cue[] History(IGame game)
+    internal static Cue[] History(IGame game)
     {
         var world = JsonSerializer.SerializeToElement(game.Inspect(0), Wire.Json);
         if (world.ValueKind != JsonValueKind.Object || !world.TryGetProperty("history", out var history)

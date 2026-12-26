@@ -13,7 +13,7 @@ using System.Text.Json.Serialization;
 namespace Forge;
 
 // Cut a replay without opening a live host or saving a new session.
-internal static class Trailer
+internal static partial class Trailer
 {
     sealed record Camera(float Angle, float Zoom, float X, float Y, float Z)
     {
@@ -176,7 +176,12 @@ internal static class Trailer
     {
         bool render = args[1] == "render";
         if (!render && args[1] is not ("check" or "preview")) throw new ArgumentException("Expected trailer check, preview or render");
-        args.Expect(3, "project", "session", "width", "height", "locale", "light", "bloom", "shading", "expect", "captions");
+        args.Expect(3, "project", "session", "width", "height", "locale", "light", "bloom", "shading", "expect", "captions", "sound");
+        bool effects = args.Get("sound") switch
+        {
+            null or "off" => false, "effects" => true,
+            _ => throw new ArgumentException("Expected --sound effects or off")
+        };
         string captions = args.Get("captions") ?? DefaultCaptions;
         if (captions != "vtt" && captions != DefaultCaptions)
             throw new ArgumentException("Expected --captions vtt, or burn in Windows Studio");
@@ -196,7 +201,7 @@ internal static class Trailer
         });
         int frames = Validate(plan, recording);
         if (args[1] == "check")
-            return new { project.Id, recording.Contract, frames, plan.Fps, width, height, captions,
+            return new { project.Id, recording.Contract, frames, plan.Fps, width, height, captions, audio = effects,
                 shots = plan.Shots.Select(s => new { s.Id, s.Branch, tick = s.Tick(s.Still),
                     hash = recording.Read(s.Branch, s.Tick(s.Still)).Hash() }).ToArray() };
         string? burnLocale = captions == "burn" ? project.Design.Locale : null;
@@ -216,7 +221,12 @@ internal static class Trailer
                 offset += shot.Frames;
             }
             string recordingHash = Wire.Digest(JsonSerializer.SerializeToUtf8Bytes(recording.Dump(), Wire.Json));
-            var proof = new { plan, project.Contract, recordingHash, width, height, captions, design = project.Design.Report, stills };
+            string? wave = effects ? Path.Combine(staging, "effects.wav") : null;
+            var track = wave == null ? null : Soundtrack(plan, recording, frames, wave);
+            // Existing silent storyboards keep their original fingerprints.
+            object proof = track == null
+                ? new { plan, project.Contract, recordingHash, width, height, captions, design = project.Design.Report, stills }
+                : new { plan, project.Contract, recordingHash, width, height, captions, design = project.Design.Report, stills, track };
             string fingerprint = Wire.Digest(JsonSerializer.SerializeToUtf8Bytes(proof, Wire.Json));
             if (args.Get("expect") is string expected && fingerprint != expected)
                 throw new InvalidDataException("Trailer changed. Review the current storyboard");
@@ -243,15 +253,15 @@ internal static class Trailer
                             target.Write(view.Bgra);
                         }
                     }
-                });
+                }, wave);
                 using var input = File.OpenRead(movie);
                 videoHash = Convert.ToHexString(SHA256.HashData(input));
             }
-            var report = new { fingerprint, frames, plan.Fps, width, height, audio = false, rendered = render,
+            var report = new { fingerprint, frames, plan.Fps, width, height, audio = effects, rendered = render,
                 video = render ? "trailer.mp4" : null, videoHash, proof };
             Wire.Atomic(Path.Combine(staging, "trailer.json"), JsonSerializer.SerializeToUtf8Bytes(report, Wire.Json));
             Directory.Move(staging, folder);
-            return new { folder, fingerprint, frames, plan.Fps, width, height, captions, rendered = render,
+            return new { folder, fingerprint, frames, plan.Fps, width, height, captions, audio = effects, track, rendered = render,
                 file = render ? Path.Combine(folder, "trailer.mp4") : null, videoHash, stills };
         }
         catch

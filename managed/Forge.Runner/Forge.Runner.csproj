@@ -21,7 +21,7 @@
     <EmbeddedResource Include="../../samples/depot/ui/panel.json" LogicalName="Forge.Default.panel.json" />
     <ProjectReference Include="../Forge.Telemetry/Forge.Telemetry.csproj" />
     <Compile Include="../Forge.Cli/TelemetryCommands.cs" Link="Common/TelemetryCommands.cs" />
-    <Compile Include="../Forge.Cli/Trailer.cs;../Forge.Cli/MovieEncoder.cs" Link="Common/%(Filename)%(Extension)" />
+    <Compile Include="../Forge.Cli/Trailer.cs;../Forge.Cli/TrailerAudio.cs;../Forge.Cli/MovieEncoder.cs" Link="Common/%(Filename)%(Extension)" />
     <Compile Include="../Forge.Cli/LocalReports.cs" Link="Common/LocalReports.cs" />
     <Compile Include="../Forge.Cli/Crash.cs" Link="Common/Crash.cs" />
     <Compile Include="../Forge.Cli/ReplayCase.cs" Link="Common/ReplayCase.cs" />

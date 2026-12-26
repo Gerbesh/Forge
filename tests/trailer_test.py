@@ -1,5 +1,6 @@
 """Replay both decisions in the depot and compare the approved stills with decoded trailer frames."""
 import argparse
+import array
 import copy
 import hashlib
 import json
@@ -8,6 +9,7 @@ from pathlib import Path
 import struct
 import subprocess
 import tempfile
+import wave
 
 from delivery_test import CLI, ROOT, RUNNER
 
@@ -55,12 +57,56 @@ def check_pixels(path, width, height):
         assert struct.unpack(">II", f.read(8)) == (width, height)
 
 
+def check_track(result):
+    folder = Path(result["folder"])
+    track = result["track"]
+    assert result["audio"] and track["channels"] == 2 and track["rate"] == 24_000
+    assert track["file"] == "effects.wav" and track["samples"] == 273600
+    report = json.loads((folder/"trailer.json").read_bytes())
+    assert report["audio"] and report["proof"]["track"] == track
+    data = folder/track["file"]
+    assert hashlib.sha256(data.read_bytes()).hexdigest().upper() == track["digest"]
+    with wave.open(str(data)) as f:
+        assert (f.getsampwidth(), f.getnchannels(), f.getframerate(), f.getnframes()) == (2, 2, 24000, 273600)
+        pcm = array.array("h", f.readframes(f.getnframes()))
+    marks = [("A", 0, "Dispatched", 0, 95), ("A", 40, "Blocked", 80, 190),
+             ("B", 23, "CrateMoved", 112, 135), ("B", 96, "Delivered", 185, 165)]
+    cursor = 0
+    for cue, (branch, tick, action, frame, ms) in zip(track["events"], marks, strict=True):
+        assert (cue["branch"], cue["tick"], cue["action"], cue["frame"]) == (branch, tick, action, frame)
+        assert cue["sample"] == frame * 1200
+        start = cue["sample"] * 2
+        assert not any(pcm[cursor:start]), "An earlier event leaked into the next cut"
+        cursor = start + ms * 48
+        left, right = [sum(map(abs, pcm[start+c:cursor:2])) for c in range(2)]
+        assert min(left, right) > 0 and (left < right) == (cue["pan"] > 0)
+    assert not any(pcm[cursor:]), "Cue repeated on a still"
+    return pcm
+
+
 def check_movie(result):
     video = Path(result["file"])
     assert hashlib.sha256(video.read_bytes()).hexdigest().upper() == result["videoHash"]
     probe = subprocess.check_output(["ffprobe", "-v", "error", "-of", "json", "-show_entries",
-                                     "stream=codec_type,width,height,nb_frames,avg_frame_rate", video], timeout=30)
-    stream, = json.loads(probe)["streams"]
+                                     "stream=codec_type,codec_name,width,height,nb_frames,avg_frame_rate,channels,sample_rate,duration",
+                                     video], timeout=30)
+    stream, *audio = json.loads(probe)["streams"]
+    if result.get("audio"):
+        side, = audio
+        assert side["codec_name"] == "aac" and side["channels"] == 2 and int(side["sample_rate"]) == 24000
+        assert abs(float(side["duration"]) - result["frames"]/result["fps"]) < .05
+        expected = check_track(result)
+        decoded = array.array("h", subprocess.check_output(["ffmpeg", "-v", "error", "-nostdin", "-i", video,
+                             "-map", "0:a:0", "-f", "s16le", "pipe:1"], timeout=45))
+        assert abs(len(expected) - len(decoded)) <= 2048
+        for event in result["track"]["events"]:
+            start = event["sample"] * 2
+            original, compressed = expected[start:start+4000], decoded[start:start+4000]
+            xy = sum(x*y for x,y in zip(original, compressed, strict=True))
+            energy = sum(x*x for x in original) * sum(y*y for y in compressed)
+            assert xy > .85 * energy**.5, (event, xy, energy)
+    else:
+        assert not audio
     assert stream["codec_type"] == "video" and int(stream["nb_frames"]) == result["frames"]
     assert (stream["width"], stream["height"]) == (result["width"], result["height"])
     assert stream["avg_frame_rate"] == str(result["fps"]) + "/1"
@@ -135,6 +181,7 @@ def check(host, work, preview, video):
         trailer("check", source=scratch, fail=True)
     trailer("check", "--width", "1921", fail=True)
     trailer("check", "--unexpected", "1", fail=True)
+    trailer("check", "--sound", "unknown", fail=True)
     trailer("preview", "--expect", "no", fail=True)
     trailer("check", "--live", fail=True)
     call(host, "trailer", "check", PLAN, "--project", args[1], "--session", "absent", fail=True)
@@ -168,6 +215,19 @@ def check(host, work, preview, video):
         assert first == checked["frames"]
         results[str(w)] = story["fingerprint"]
     assert results["1920"] != results["2560"]
+    voiced = trailer("preview", "--sound", "effects")
+    check_track(voiced)
+    assert voiced["fingerprint"] != results["1920"]
+    assert "storyboard" in trailer("render", "--expect", voiced["fingerprint"], fail=True)["error"]
+    # Tick 23 is skipped visually by the fast cut but still needs exactly one sound.
+    fast = copy.deepcopy(plan)
+    fast["fps"] = 29
+    fast["shots"] = [dict(plan["shots"][4], frames=3, still=2), plan["shots"][-1]]
+    scratch.write_text(json.dumps(fast))
+    track = trailer("preview", "--sound", "effects", source=scratch)["track"]
+    assert track["samples"] == round(46*24000/29)
+    assert [(e["action"],e["frame"],e["sample"]) for e in track["events"]] == [
+        ("CrateMoved",1,round(24000/29)), ("Delivered",3,round(3*24000/29))]
     before = set(exports.iterdir())
     changed = copy.deepcopy(plan)
     changed["shots"][2]["end"]["x"] += 1
@@ -182,6 +242,9 @@ def check(host, work, preview, video):
         movie = trailer("render", *confirm)
         assert movie["fingerprint"] == results["1920"] and movie["rendered"]
         results["maxChannelError"] = check_movie(movie)
+        scored = trailer("render", "--sound", "effects", "--expect", voiced["fingerprint"])
+        assert scored["track"] == voiced["track"] and scored["stills"] == voiced["stills"]
+        results["effectsMaxChannelError"] = check_movie(scored)
         if host == CLI:
             original = call(host, "video", "--ui", "--from", "21", "--to", "23", *args)
             assert original["frames"] == 3 and original["ui"] and save.read_bytes() == data
