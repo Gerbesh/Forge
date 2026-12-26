@@ -256,6 +256,7 @@ $studio = (Resolve-Path .\out\Forge-0.4.0\Studio).Path
 | [samples/line](samples/line) | Расписание трамвая, два яруса набережной, 64 сектора на диске и кеш из семи секторов |
 | [samples/native](samples/native/README.md) | Хост на C17, заголовок и соглашения ABI |
 | [managed/Forge.Server](managed/Forge.Server/README.md) | Локальный сервер склада без графики с переподключением и разными правами игрока и оператора |
+| [Blender → Forge](tools/assets.md#из-blender-в-forge) | Редактируемый стеллаж, экспорт glTF, уровни детализации и проверка размеров, палитры и бюджетов |
 | [tools/Impact](tools/Impact/README.md) | `forge.cmd impact --project samples/depot --file code/CourierPose.cs` показывает затронутые сущности, строки вызовов и кандидатов на проверку через Roslyn |
 | [tools/workspace.md](tools/workspace.md) | Рабочие копии, слияние полей и лимиты CPU и памяти Windows Job Objects |
 | [tools/migration.md](tools/migration.md) | Проверяемый перенос совместимых записей и возврат старой версии |

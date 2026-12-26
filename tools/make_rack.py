@@ -6,7 +6,7 @@ from pathlib import Path
 import struct
 import sys
 
-from assets import canonical, cross, pack, publish, sub
+from assets import canonical, cross, glb_bytes, linear_rgb, pack, publish, sub
 
 
 HEIGHT = .58
@@ -139,10 +139,7 @@ def rack(tier, coarse):
 
 
 def material(name, rgb):
-    def linear(channel):
-        v = channel/255
-        return round(v/12.92 if v <= .04045 else ((v+.055)/1.055)**2.4,8)
-    base = [linear((rgb>>shift)&255) for shift in (16,8,0)]
+    base = linear_rgb(rgb)
     return dict(name=name, pbrMetallicRoughness=dict(baseColorFactor=[*base,1],
                 metallicFactor=.25 if name in ("Steel","Galvanized") else 0, roughnessFactor=.72))
 
@@ -186,11 +183,14 @@ def source():
                 extensionsUsed=["MSFT_lod"], buffers=[dict(byteLength=len(buf))],
                 bufferViews=views, accessors=accessors,
                 materials=[material(name,color) for name,color in PALETTE.items()])
-    def chunk(tag, payload, pad):
-        payload += pad*(-len(payload)%4)
-        return struct.pack("<I4s",len(payload),tag)+payload
-    chunks = chunk(b"JSON",canonical(data).rstrip(),b" ") + chunk(b"BIN\0",bytes(buf),b"\0")
-    return struct.pack("<4sII",b"glTF",2,len(chunks)+12)+chunks
+    return glb_bytes(data, buf)
+
+
+def placement():
+    return dict(expected_size=[.96,1.74,.96], tolerance=.001, pivot="base_center",
+                collisions=[dict(id="rack",min=[-.48,0,-.48],max=[.48,1.74,.48])],
+                interaction_points=[dict(id="left",position=[-1,0,0]),
+                                    dict(id="right",position=[1,0,0])])
 
 
 def make(project):
@@ -199,10 +199,7 @@ def make(project):
     models.mkdir(parents=True,exist_ok=True)
     if not models.resolve().is_relative_to(project):
         raise ValueError("models outside project")
-    options = dict(expected_size=[.96,1.74,.96], tolerance=.001, pivot="base_center",
-                   collisions=[dict(id="rack",min=[-.48,0,-.48],max=[.48,1.74,.48])],
-                   interaction_points=[dict(id="left",position=[-1,0,0]),
-                                       dict(id="right",position=[1,0,0])])
+    options = placement()
     publish(models/"rack.glb", source())
     publish(models/"rack.glb.forge.json", canonical(options))
     return pack(project, Path("models/rack.glb"))

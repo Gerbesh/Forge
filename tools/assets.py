@@ -90,6 +90,22 @@ def parse_glb(raw):
     return data, binary[:size]
 
 
+def linear_rgb(rgb):
+    def linear(channel):
+        v = channel/255
+        return round(v/12.92 if v <= .04045 else ((v+.055)/1.055)**2.4,8)
+    return [linear((rgb>>shift)&255) for shift in (16,8,0)]
+
+
+def glb_bytes(data, binary):
+    """Write a canonical glTF 2.0 document with a single embedded binary buffer."""
+    def chunk(tag, payload, pad):
+        payload += pad*(-len(payload)%4)
+        return struct.pack("<I4s", len(payload), tag) + payload
+    chunks = chunk(b"JSON", canonical(data).rstrip(), b" ") + chunk(b"BIN\0", bytes(binary), b"\0")
+    return struct.pack("<4sII", b"glTF", 2, len(chunks)+12) + chunks
+
+
 def transform(node):
     # glTF stores matrices in column-major order and composes local T * R * S.
     if "matrix" in node:
