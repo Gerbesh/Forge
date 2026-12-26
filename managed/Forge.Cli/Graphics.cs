@@ -197,13 +197,18 @@ internal static class Frames
         Wire.Atomic(Path.Combine(path, "frame.json"), JsonSerializer.SerializeToUtf8Bytes(new { metadata = common, view.Matrix, objects }, Wire.Json));
         return common;
     }
-    public static object Pixel(string root, string frame, int x, int y)
+    public static object Pixel(string root, Args request)
     {
-        Check.Id(frame, 160);
+        string frame = Check.Id(request.Get("frame") ?? throw new ArgumentException("Missing --frame"), 160);
+        int x = int.Parse(request[2]), y = int.Parse(request[3]);
         string path = Path.Combine(root, "frames", frame);
         if (!File.Exists(Path.Combine(path, "frame.json"))) throw new FileNotFoundException("Frame unavailable in this session");
         var doc = JsonSerializer.Deserialize<JsonElement>(File.ReadAllBytes(Path.Combine(path, "frame.json")));
         var meta = doc.GetProperty("metadata");
+        if (meta.GetProperty("frame").GetString() != frame ||
+            meta.GetProperty("session").GetString() != Path.GetFileName(root) ||
+            (request.Get("branch") is string branch && meta.GetProperty("branch").GetString() != Check.Id(branch)))
+            throw new InvalidDataException("Frame does not belong to the requested session or branch");
         int w = meta.GetProperty("width").GetInt32(), h = meta.GetProperty("height").GetInt32();
         if (x < 0 || y < 0 || x >= w || y >= h || w > 4096 || h > 4096) throw new ArgumentOutOfRangeException("pixel");
         var viewport = meta.TryGetProperty("viewport", out var vp) ? vp.Deserialize<Layout>(Wire.Json)! : new Layout("scene", 0, 0, w, h);

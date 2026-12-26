@@ -115,6 +115,21 @@ def exercise(root,render):
                 check_png(alt['layers'][key],w,h,4)
             captures.append(dict(device=shot['device'],width=w,height=h,triangles=shot['triangles'],
                                  forward=shot['passesMs'],deferred=alt['passesMs']))
+        # A detached archive contains neither a project nor a compatible simulation.
+        # Only immutable frame inspection should work, without creating a writer lock.
+        archive=root/'archive'
+        for item,expected in ((shot,pixel),(alt,again)):
+            path=Path(item['png']).parent
+            copy=archive/path.relative_to(root/'line')
+            shutil.copytree(path,copy)
+            args=['inspect','pixel',xy['x'],xy['y'],'--frame',item['frame'],'--session','ferry','--project',archive]
+            assert call(*args)==expected
+            assert 'branch' in call(*args,'--branch','A',ok=False)['error']
+            assert not (copy.parent.parent/'writer.lock').exists()
+            if item['layers']:
+                (copy/'layers.zip').write_bytes(b'truncated')
+                call(*args,ok=False)
+        call('inspect','world','--project',archive,'--session','ferry',ok=False)
     return dict(platform=doctor['platform'],worlds=cases,branches=[26,19],tools=len(names),captures=captures)
 
 

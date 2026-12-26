@@ -34,7 +34,7 @@ internal static class Runner
     static object Execute(Args a)
     {
         if (a.Op=="help") return new {engine="Forge.Runner", commands=Commands,
-            usage="scenario NAME --project PATH [--session NAME]", rendering="--shading forward|deferred --view color|normals|depth|ao|light"};
+            usage="scenario NAME --project PATH [--session NAME]", rendering="--shading forward|deferred --view color|normals|depth|ao|light --layers all"};
         if (!Commands.Contains(a.Op) || a.Has("live") || a.Has("ui"))
             throw new ArgumentException("Unsupported Runner command or option. Use help to list headless commands.");
         if (a.Op=="doctor") return new {engine="0.4.0",platform=RuntimeInformation.RuntimeIdentifier,
@@ -46,6 +46,8 @@ internal static class Runner
                 throw new ArgumentException("Sample and dimension do not match");
             return Project.Scaffold(a[1],sample);
         }
+        if (a.InspectPixel)
+            return Frames.Pixel(SessionRoot(Path.GetFullPath(a.Get("project") ?? Project.Default), a), a);
         using var project = Open(a);
         if (a.Op=="support" && a[1]=="verify") return Diagnostics.Verify(project,a[2]);
         if (a.Op=="support" && a[1]=="batch") return Diagnostics.Batch(project,Console.OpenStandardInput());
@@ -72,11 +74,14 @@ internal static class Runner
         });
     }
 
+    // OS-specific binaries are part of the recording contract. Keep Studio saves separate.
+    static string SessionRoot(string project, Args a) =>
+        Path.Combine(project, ".forge", "runner", RuntimeInformation.RuntimeIdentifier, Check.Id(a.Get("session") ?? "main"));
+
     static T WithSession<T>(Project p, Args a, Func<Session,Host,T> body)
     {
-        var name=Check.Id(a.Get("session")??"main");
-        // OS-specific binaries are part of the recording contract. Keep Studio saves separate.
-        var root=Path.Combine(p.Root,".forge","runner",RuntimeInformation.RuntimeIdentifier,name);
+        var root=SessionRoot(p.Root,a);
+        var name=Path.GetFileName(root);
         Directory.CreateDirectory(root);
         using var writer=new FileStream(Path.Combine(root,"writer.lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
         string file=Path.Combine(root,"session.json");

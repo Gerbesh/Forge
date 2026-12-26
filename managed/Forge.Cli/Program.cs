@@ -10,6 +10,7 @@ internal sealed class Args
     readonly List<string> args = new();
     public string this[int n] => args.Count > n ? args[n] : throw new ArgumentException("Missing argument " + n);
     public string Op => args.Count == 0 ? "help" : args[0];
+    public bool InspectPixel => Op == "inspect" && this[1] == "pixel";
     public Args(params string[] input)
     {
         for (int i = 0; i < input.Length; i++)
@@ -78,6 +79,8 @@ internal static class Program
             string name = Check.Id(cfg.Get("session") ?? "main");
             string root = Path.GetFullPath(cfg.Get("project") ?? Project.Default);
             if (cfg.Has("live")) return Bridge.Client(root, name, args, cfg.Op == "mcp");
+            string state = Path.Combine(root, ".forge", "sessions", name);
+            if (cfg.InspectPixel) return Print(Frames.Pixel(state, cfg));
             var p = new Project(root, Preferences.From(cfg));
             if (cfg.Op=="support" && cfg[1]=="verify") return Print(Diagnostics.Verify(p,cfg[2]));
             if (cfg.Op == "validate") { p.Design.Validate(p.Create()); return Print(ProjectGraph.Validate(root)); }
@@ -89,7 +92,6 @@ internal static class Program
                 if (Directory.Exists(Path.Combine(root, "entities"))) ProjectGraph.Validate(root);
                 return Print(p.Package(cfg.Has("dev")));
             }
-            string state = Path.Combine(p.Root, ".forge", "sessions", name);
             Directory.CreateDirectory(state);
             using var writer = new FileStream(Path.Combine(state, "writer.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             string file = Path.Combine(state, "session.json");
@@ -130,6 +132,8 @@ internal sealed partial class Host(Project p, Session s, string state, string fi
     internal string State => state;
     public object Execute(Args a)
     {
+        // Pixel queries are immutable reads, including through an already open MCP session.
+        if (a.InspectPixel) return Frames.Pixel(state, a);
         string start = s.Branch;
         bool temporary = a.Get("branch") is string requested && requested != start;
         try
@@ -154,7 +158,6 @@ internal sealed partial class Host(Project p, Session s, string state, string fi
                 {
                     "world" => s.Report(),
                     "entity" => s.Game.Inspect(uint.Parse(a[2])),
-                    "pixel" => Frames.Pixel(state, a.Get("frame") ?? throw new ArgumentException("Missing --frame"), int.Parse(a[2]), int.Parse(a[3])),
                     _ => throw new ArgumentException("Expected world, entity or pixel")
                 };
 #if !PLAYER

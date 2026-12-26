@@ -46,7 +46,7 @@ def exchange(session, requests, *, modern=False):
     result = subprocess.run(
         [CLI, "mcp", "--project", DEPOT, "--session", session],
         cwd=ROOT, input="\n".join(lines) + "\n", text=True, encoding="utf-8",
-        env={**os.environ, "HEALIT_QA_RESOLUTION": "1920x1080"},
+        env={**os.environ, "FORGE_QA_RESOLUTION": f"{SIZE[0]}x{SIZE[1]}"},
         capture_output=True, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     assert result.returncode == 0, (result.stderr[-2000:], result.stdout[-800:])
@@ -192,7 +192,10 @@ def main():
     actor = board["pixels"]["7"]
     def on_board(point):
         return call("inspect_pixel", frame=board["frame"], x=point["x"], y=point["y"])
-    ui = exchange(session, {"toolbar": on_board(toolbar), "actor": on_board(actor)})
+    ui = exchange(session, {"toolbar": on_board(toolbar), "actor": on_board(actor),
+                            "wrong branch": call("inspect_pixel", frame=board["frame"],
+                                                 x=actor["x"], y=actor["y"], branch="A")})
+    assert ui["wrong branch"]["result"]["isError"]
     assert value(ui,"toolbar")["observation"]["kind"] == "ui" and "surface" not in value(ui,"toolbar")
     board_actor = value(ui,"actor")
     assert board_actor["id"] == 7 and board_actor["surface"] and board_actor["tick"] == 96
