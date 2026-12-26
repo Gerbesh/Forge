@@ -831,8 +831,16 @@ impl Gpu {
         } else {
             Vec3::Y
         };
-        let light = Mat4::orthographic_rh(-14., 14., -14., 14., 0.1, 50.)
+        let mut light = Mat4::orthographic_rh(-14., 14., -14., 14., 0.1, 50.)
             * Mat4::look_at_rh(sun * 25., Vec3::ZERO, up);
+        // Keep the light's texel lattice fixed in world space while the
+        // camera-relative origin moves. Never quantize camera motion or Z.
+        let texels = f64::from(SHADOW) * 0.5;
+        let anchor = -Vec3::from_slice(&origin_scale).as_dvec3() * f64::from(origin_scale[3]);
+        let xy = light.as_dmat4().transform_point3(anchor).truncate() * texels;
+        let shift = ((xy.round() - xy) / texels).as_vec2();
+        light.w_axis.x += shift.x;
+        light.w_axis.y += shift.y;
         let mut data = [0f32; UNIFORM_FLOATS];
         data[..16].copy_from_slice(&vp.to_cols_array());
         data[16..32].copy_from_slice(&light.to_cols_array());

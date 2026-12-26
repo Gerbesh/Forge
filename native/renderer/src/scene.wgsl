@@ -83,17 +83,30 @@ fn light_visibility(pt: vec3f, normal: vec3f, ndl: f32) -> f32 {
     if (p.z <= 0. || p.z >= 1. || any(uv <= vec2f(0.)) || any(uv >= vec2f(1.))) {
         return 1.;
     }
-    let texel = 1. / f32(textureDimensions(shadow_map).x);
+    // Five weights [1,3,4,3,1] per axis. Interpolate between adjacent
+    // kernels, then combine pairs of texels into a single bilinear lookup.
+    // The footprint moves continuously and still costs nine comparisons.
+    let size = f32(textureDimensions(shadow_map).x);
+    let st = uv * size - .5;
+    let f = fract(st);
+    let base = floor(st) + .5;
+    let lo = 4. - 3.*f;
+    let hi = 1. + 3.*f;
+    let left = base - 2. + (3. - 2.*f) / lo;
+    let mid = base + (3. + f) / 7.;
+    let right = base + 2. + f / hi;
+    let xs = vec3f(left.x, mid.x, right.x) / size;
+    let ys = vec3f(left.y, mid.y, right.y) / size;
+    let wx = vec3f(lo.x, 7., hi.x);
+    let wy = vec3f(lo.y, 7., hi.y);
     var amount = 0.;
-    // Each tap performs a bilinear comparison. Weights form a separable tent.
-    for (var y = -1; y <= 1; y++) {
-        for (var x = -1; x <= 1; x++) {
-            let weight = f32((2 - abs(x)) * (2 - abs(y)));
-            amount += weight * textureSampleCompareLevel(shadow_map, shadow_sampler,
-                uv + vec2f(f32(x), f32(y)) * (texel * 1.36), p.z - 0.00023);
+    for (var y = 0; y < 3; y++) {
+        for (var x = 0; x < 3; x++) {
+            amount += wx[x]*wy[y]*textureSampleCompareLevel(shadow_map, shadow_sampler,
+                vec2f(xs[x], ys[y]), p.z - 0.00023);
         }
     }
-    return amount / 16.;
+    return amount / 144.;
 }
 
 struct Targets {

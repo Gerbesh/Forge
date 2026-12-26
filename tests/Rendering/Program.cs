@@ -129,6 +129,21 @@ try
         renderer.Grade = "return vec3f(clamp(2.*textureLoad(normals,vec2i(uv*vec2f(textureDimensions(color))),0).w-1.,0.,1.));";
         renderer.Draw(w,h,camera,caster);
         if (renderer.Pixels[floorPixel+2] > 45) throw new Exception("Missing direct shadow visibility");
+        // Panning the render origin a fraction of a light texel must not
+        // change which parts of a stationary caster cover the receiver.
+        var originalShadow=renderer.Pixels.ToArray();
+        renderer.SetRenderSpace(center+new Vector3(.012f,0,-.013f),.4f);
+        renderer.Draw(w,h,camera,caster);
+        int shimmer=0;
+        for(int row=h/3;row<2*h/3;row++)
+        for(int col=w/3;col<2*w/3;col++)
+        {
+            int offset=4*(row*w+col);
+            if(Math.Abs(originalShadow[offset]-renderer.Pixels[offset])>8)shimmer++;
+        }
+        Console.WriteLine($"{w}x{h} shadow changes after render-space pan: {shimmer}");
+        if(shimmer>32)throw new Exception("Shadow swims under render-space pan");
+        renderer.SetRenderSpace(center,.4f);
         renderer.Draw(w,h,camera);
         if (renderer.Pixels[floorPixel+2] < 250) throw new Exception("False shadow after removing caster");
         renderer.Grade = savedGrade;
