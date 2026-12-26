@@ -86,6 +86,7 @@ internal sealed partial class Player : Form
         if (disposing)
         {
             clock.Dispose();
+            orderPanel.Dispose();
             audio.Dispose();
 #if !PLAYER
             channel?.Dispose();
@@ -216,7 +217,7 @@ internal sealed partial class Player : Form
     protected override void OnMouseUp(MouseEventArgs e) { if (e.Button == MouseButtons.Right) { dragging = false; Capture = false; } base.OnMouseUp(e); }
     protected override void OnMouseWheel(MouseEventArgs e) { Wheel(Math.Sign(e.Delta)); base.OnMouseWheel(e); }
     protected override bool IsInputKey(Keys keyData) =>
-        (keyData & Keys.KeyCode) is Keys.Tab or Keys.Left or Keys.Right or Keys.Enter || base.IsInputKey(keyData);
+        (keyData & Keys.KeyCode) is Keys.Tab or Keys.Up or Keys.Down or Keys.Left or Keys.Right or Keys.Enter || base.IsInputKey(keyData);
     protected override void OnKeyDown(KeyEventArgs e)
     {
         Guard(() =>
@@ -227,9 +228,14 @@ internal sealed partial class Player : Form
                 case Keys.Home: Camera(); return;
                 case Keys.R: Restart(); return;
                 case Keys.Escape: selected = World.Info.Actor; focused = -1; showComparison = false; ToLive(); Changed(); return;
+                case Keys.Up:
+                case Keys.Down:
                 case Keys.Tab:
+                    bool back = e.KeyCode == Keys.Up || (e.KeyCode == Keys.Tab && e.Shift);
                     int count = FocusOrder.Length;
-                    if (count > 0) focused = focused < 0 ? (e.Shift ? count - 1 : 0) : (focused + count + (e.Shift ? -1 : 1)) % count;
+                    focused = count==0 ? -1 : focused<0 ? back ? count-1 : 0 :
+                        (focused+count+(back?-1:1))%count;
+                    e.SuppressKeyPress=true;
                     Invalidate(); return;
                 case Keys.F2: CycleLocale(); return;
                 case Keys.F3 when host != null && !World.Flat: CycleView(); return;
@@ -274,6 +280,11 @@ internal sealed partial class Player : Form
             showPose = a.Has("pose"),
             showComparison = a.Has("compare")
         };
+        if (a.Get("focus") is string action)
+        {
+            player.focused=Array.IndexOf(player.FocusOrder,action);
+            if (player.focused<0) throw new InvalidDataException("Unavailable action focus: "+action);
+        }
         return player.CaptureBoard(h, w, height, a.Layers);
     }
     object CaptureBoard(Host h, int w, int height, bool layers)

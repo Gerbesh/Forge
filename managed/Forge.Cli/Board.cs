@@ -9,6 +9,29 @@ internal sealed partial class Player
     const int Ink = 0xEAF3F6, Quiet = 0xA7BEC9, Sun = 0xFFB05D, Deep = 0x0C1922, Line = 0x28414E, Slate = 0x1D3442;
     static Color Rgb(int n) => Color.FromArgb(n >> 16, n >> 8 & 255, n & 255);
     readonly List<Layout> elements = [];
+    readonly OrderPanel orderPanel = new();
+    void DrawOrder(Graphics g,bool developer,JsonElement actor,bool strict)
+    {
+        var state=PanelState.From(World,Design,selected,developer,actor);
+        string? focus=focused>=0 ? FocusOrder.ElementAtOrDefault(focused) : null;
+        var layer=orderPanel.Paint(Design,state,scale,focus,World.Actions,strict);
+        int x=(int)Math.Round(ox+OrderPanel.X*scale),y=(int)Math.Round(oy+OrderPanel.Y*scale);
+        var before=g.Save();
+        g.ResetTransform();
+        // The layer already has GPU coverage. A second edge filter changes the top and left pixels.
+        g.SmoothingMode=SmoothingMode.None;
+        g.DrawImageUnscaled(layer,x,y);
+        g.Restore(before);
+        foreach (var e in orderPanel.Layout.Elements)
+        {
+            if (e.Node.Action is not string action) continue;
+            var b=e.Bounds;
+            elements.Add(new(e.Node.Enabled?e.Text!:"disabled."+action,x+b.X,y+b.Y,b.Width,b.Height));
+            if (e.Node.Enabled)
+                hits.Add((new((x+b.X-ox)/scale,(y+b.Y-oy)/scale,b.Width/scale,b.Height/scale),()=>Act(new(action))));
+        }
+    }
+
     void PaintBoard(Graphics g, int w, int h, bool readDepth = false, bool layers = false)
     {
         int accent = Design.Accent;
@@ -108,12 +131,6 @@ internal sealed partial class Player
         Button(T("reset"), 1222, 16, 124, 36, Camera, Slate, Ink, 14);
         Button(T("restart"), 1354, 16, 68, 36, Restart, Slate, Ink, 14);
 
-        Panel(1078, 85, 344, 619, Deep, 16);
-        TextAt(T("task"), 1102, 100, 12, accent, true);
-        TextAt(World.Info.Goal, 1102, 131, 21, Ink, true, 292, 60);
-        Panel(1102, 206, 296, 1, Line, 0);
-        TextAt(T("selected"), 1102, 218, 12, Quiet, true);
-        TextAt(World.Label(selected), 1102, 246, 24, Ink, true, 270, 36);
         string Field(string name)
         {
             try
@@ -124,37 +141,48 @@ internal sealed partial class Player
             catch (ArgumentException) { }
             return "";
         }
-        string obstacle = Field("blockedBy");
-        int statusColor = World.Waiting ? Sun : accent;
-        Dot(1109, 308, 5, statusColor); TextAt(World.Status, 1123, 292, 17, statusColor, true, 270);
-        TextAt(selected == World.Info.Cargo ? T("tip.cargo") : World.Hint, 1102, 327, 16, Quiet, false, 292, 66);
-        if (dev)
+        if (Design.Panel != null)
+            DrawOrder(g,dev,actor,readDepth);
+        else
         {
-            string target = Field("target");
-            string details = obstacle != "" ? T("obstacle") + "  ·  ID " + obstacle : target != "" ? T("target") + "  ·  ID " + target : T("object") + "  ·  ID " + selected;
-            TextAt(details, 1102, 397, 14, Ink, true, 285, 22);
-            string source = Field("source");
-            TextAt(source, 1102, 420, 13, Quiet, false, 292, 23);
-        }
-        Panel(1102, 457, 296, 1, Line, 0);
-        TextAt(T("delivered"), 1102, 468, 16, Quiet); TextAt(World.Score.ToString("D2"), 1350, 465, 22, Ink, true, 46, 34, true);
-        int row = 0;
-        var card = Design.Card;
-        foreach (var actionId in VisibleActions)
-        {
-            var a = World.Actions.Single(action => action.Id == actionId);
-            bool primary = World.Waiting ? a.Id == card.Waiting : a.Id == card.Primary;
-            float y = 514 + row * (card.ActionHeight + card.ActionGap);
-            if (focused >= 0 && focused < FocusOrder.Length && FocusOrder[focused] == a.Id)
-                Panel(1098, y - 4, 304, card.ActionHeight + 8, Sun, 10);
-            if (World.CanApply(a.Id)) Button(a.Title + "    " + a.Key, 1102, y, 296, card.ActionHeight, () => Act(new(a.Id)), primary ? accent : Slate, primary ? Deep : Ink, card.ActionSize);
-            else
+            Panel(1078, 85, 344, 619, Deep, 16);
+            TextAt(T("task"), 1102, 100, 12, accent, true);
+            TextAt(World.Info.Goal, 1102, 131, 21, Ink, true, 292, 60);
+            Panel(1102, 206, 296, 1, Line, 0);
+            TextAt(T("selected"), 1102, 218, 12, Quiet, true);
+            TextAt(World.Label(selected), 1102, 246, 24, Ink, true, 270, 36);
+            string obstacle = Field("blockedBy");
+            int statusColor = World.Waiting ? Sun : accent;
+            Dot(1109, 308, 5, statusColor); TextAt(World.Status, 1123, 292, 17, statusColor, true, 270);
+            TextAt(selected == World.Info.Cargo ? T("tip.cargo") : World.Hint, 1102, 327, 16, Quiet, false, 292, 66);
+            if (dev)
             {
-                Panel(1102, y, 296, card.ActionHeight, 0x152934, 8);
-                TextAt(a.Title + "    " + a.Key, 1102, y - 1, card.ActionSize, Quiet, false, 296, card.ActionHeight, true);
-                BoundsOf("disabled." + a.Id, 1102, y, 296, card.ActionHeight);
+                string target = Field("target");
+                string details = obstacle != "" ? T("obstacle") + "  ·  ID " + obstacle : target != "" ? T("target") + "  ·  ID " + target : T("object") + "  ·  ID " + selected;
+                TextAt(details, 1102, 397, 14, Ink, true, 285, 22);
+                string source = Field("source");
+                TextAt(source, 1102, 420, 13, Quiet, false, 292, 23);
             }
-            row++;
+            Panel(1102, 457, 296, 1, Line, 0);
+            TextAt(T("delivered"), 1102, 468, 16, Quiet); TextAt(World.Score.ToString("D2"), 1350, 465, 22, Ink, true, 46, 34, true);
+            int row = 0;
+            var card = Design.Card;
+            foreach (var actionId in VisibleActions)
+            {
+                var a = World.Actions.Single(action => action.Id == actionId);
+                bool primary = World.Waiting ? a.Id == card.Waiting : a.Id == card.Primary;
+                float y = 514 + row * (card.ActionHeight + card.ActionGap);
+                if (focused >= 0 && focused < FocusOrder.Length && FocusOrder[focused] == a.Id)
+                    Panel(1098, y - 4, 304, card.ActionHeight + 8, Sun, 10);
+                if (World.CanApply(a.Id)) Button(a.Title + "    " + a.Key, 1102, y, 296, card.ActionHeight, () => Act(new(a.Id)), primary ? accent : Slate, primary ? Deep : Ink, card.ActionSize);
+                else
+                {
+                    Panel(1102, y, 296, card.ActionHeight, 0x152934, 8);
+                    TextAt(a.Title + "    " + a.Key, 1102, y - 1, card.ActionSize, Quiet, false, 296, card.ActionHeight, true);
+                    BoundsOf("disabled." + a.Id, 1102, y, 296, card.ActionHeight);
+                }
+                row++;
+            }
         }
         if (dev)
         {

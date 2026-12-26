@@ -1,5 +1,6 @@
 {
   "schema": 1,
+  "panel": { "$resource": "ui/panel.json" },
   "locale": "ru",
   "navigation": "bfs",
   "light": "day",

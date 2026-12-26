@@ -58,7 +58,7 @@ internal static class Program
             Console.OutputEncoding = new UTF8Encoding(false);
             Console.InputEncoding = new UTF8Encoding(false);
             var cfg = new Args(args);
-            if (cfg.Op == "help") return Print(new { engine = "Forge", commands = Commands.Concat(["ui-check", "video [--ui] [--from N --to N]", "support preview | save | replay FILE [--inputs]", "support review | export --confirm DIGEST [--inputs] [--edition-step N] | verify FILE", "design", "reload --live [--undo]", "compare A B", "capture --ui [--route] [--compare]"]), options = new[] { "--project PATH", "--session NAME", "--locale ru|en", "--light day|dusk|night", "--view color|normals|depth|ao|light", "--layers all", "--bloom on|off", "--shading forward|deferred", "--navigation bfs|astar" } });
+            if (cfg.Op == "help") return Print(new { engine = "Forge", commands = Commands.Concat(["ui-check", "ui-preview [--data FILE --state ID --focus ACTION --output FILE]", "video [--ui] [--from N --to N]", "support preview | save | replay FILE [--inputs]", "support review | export --confirm DIGEST [--inputs] [--edition-step N] | verify FILE", "design", "reload --live [--undo]", "compare A B", "capture --ui [--route] [--compare]"]), options = new[] { "--project PATH", "--session NAME", "--locale ru|en", "--light day|dusk|night", "--view color|normals|depth|ao|light", "--layers all", "--bloom on|off", "--shading forward|deferred", "--navigation bfs|astar" } });
             if (cfg.Op == "doctor") return Print(new
             {
                 engine = "0.4.0",
@@ -78,6 +78,7 @@ internal static class Program
             }
             string name = Check.Id(cfg.Get("session") ?? "main");
             string root = Path.GetFullPath(cfg.Get("project") ?? Project.Default);
+            if (cfg.Op=="ui-preview") return Print(OrderPanel.Preview(root,cfg));
             if (cfg.Has("live")) return Bridge.Client(root, name, args, cfg.Op == "mcp");
             string state = Path.Combine(root, ".forge", "sessions", name);
             if (cfg.InspectPixel) return Print(Frames.Pixel(state, cfg));

@@ -1,0 +1,21 @@
+{
+  "keys": {"dispatch":"D","clear":"C","block":"B"},
+  "states": {
+    "idle": {
+      "label":"actor","status":"idle","hint":"tip.idle","delivered":0,
+      "disabled":[],"waiting":false,"detail":"object","id":7,"source":"code/World.cs#Command"
+    },
+    "blocked": {
+      "label":"actor","status":"blocked","hint":"tip.blocked","delivered":0,
+      "disabled":["dispatch"],"waiting":true,"detail":"obstacle","id":18,"source":"code/SimulationNavigation.cs#Plan"
+    },
+    "carrying": {
+      "label":"actor","status":"carrying","hint":"tip.walk","delivered":0,
+      "disabled":["dispatch"],"waiting":false,"detail":"target","id":2,"source":"code/SimulationNavigation.cs#Plan"
+    },
+    "delivered": {
+      "label":"actor","status":"delivered","hint":"tip.delivered","delivered":1,
+      "disabled":[],"waiting":false,"detail":"object","id":7,"source":"code/World.cs#Command"
+    }
+  }
+}

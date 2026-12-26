@@ -96,13 +96,15 @@ def main():
                         ("animations/courier.json","footLift",1,"footLift"),
                         ("materials/courier.json","trim","#XYZ","trim"),
                         ("ui/order.json","focus",["clear","clear","block"],"focus"),
+                        ("ui/panel.json","root.gap",40,"overflow"),
                         ("localization/en.json","dispatch","Dispatch "*28,"overflow"),
                         ("materials/lighting.json","day",[1,1,1,1,1,1,1,-1],"preset"),
                     ]:
                         file=root/name
                         original=file.read_bytes()
                         obj=json.loads(original)
-                        obj[field]=value
+                        if field=="root.gap": obj["root"]["gap"]=value
+                        else: obj[field]=value
                         file.write_text(json.dumps(obj),encoding="utf-8")
                         fail=live("reload",ok=False)
                         assert error in fail["error"],fail
@@ -112,6 +114,32 @@ def main():
                         assert active["coverage"]["workspace"]=="modified" and active["testSelection"]=="runFullSuite"
                         assert digest(live("capture","--ui"))==digest(sunset)
                         file.write_bytes(original)
+
+                    # Only the panel colour changes. The world and picking map stay pinned.
+                    panel=root/"ui/panel.json"
+                    source=panel.read_bytes()
+                    data=json.loads(source)
+                    data["theme"]["paper"]="#152F37"
+                    panel.write_text(json.dumps(data),encoding="utf-8")
+                    assert live("reload","--locale","en","--light","dusk","--navigation","astar")["changed"]
+                    def after_notice():
+                        # Reload overlays a temporary notification. Its bounds intentionally clear the picking map.
+                        until=time.monotonic()+9
+                        while time.monotonic()<until:
+                            time.sleep(.5)
+                            frame=live("capture","--ui")
+                            if all(e["name"]!="notification" for e in frame["ui"]):
+                                return frame
+                        raise TimeoutError("Reload notice still visible")
+                    painted=after_notice()
+                    assert digest(painted)!=digest(sunset)
+                    assert digest(painted,"maps.br")==digest(sunset,"maps.br")
+                    assert stable()["design"]["locale"]=="en"
+                    assert live("reload","--undo")["contract"]==pinned["contract"]
+                    assert digest(after_notice())==digest(sunset)
+                    panel.write_bytes(source)
+                    assert live("context","7")["coverage"]==pinned
+                    evidence["panelRollback"]=True
 
                     baseline=live("capture")
                     # Apply a material and motion together on a paused pose. Undo restores both the
@@ -175,7 +203,7 @@ def main():
                     assert "mismatch" in live("reload",ok=False)["error"]
                     assert stable()["contract"]==result["contract"]
                     source_file.write_bytes(saved)
-                    evidence["rejected"]=["stale model","footLift","trim","focus","overflow","light","incompatible world"]
+                    evidence["rejected"]=["stale model","footLift","trim","focus","panel overflow","overflow","light","incompatible world"]
                     assert live("inspect","world")["world"]["carrying"]
                     old=live("inspect","pixel",before["pixels"]["7"]["x"],before["pixels"]["7"]["y"],
                              "--frame",before["frame"])

@@ -22,6 +22,7 @@
       <LogicalName>Forge.Default.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
     <ProjectReference Include="../Forge.SDK/Forge.SDK.csproj" />
+    <ProjectReference Include="../Forge.Rendering/Forge.Rendering.csproj" />
     <None Include="../../native/core/target/release/forge_core.dll;../../native/renderer/target/release/forge_renderer.dll;../../native/modules/target/release/forge_modules.dll" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

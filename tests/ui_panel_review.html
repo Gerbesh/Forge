@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Forge · Карточка заказа</title>
+<style>
+*{box-sizing:border-box}body{margin:0 auto;padding:24px clamp(16px,4vw,70px);max-width:1760px;background:#09131b;color:#eaf3f6;font:16px/1.45 'Segoe UI',sans-serif}
+header,form,nav,footer{display:flex;gap:14px;align-items:center;flex-wrap:wrap}header,footer{justify-content:space-between}
+strong{font-size:13px;letter-spacing:2px;color:#5de4d1}h1{font-size:clamp(22px,2.4vw,34px);line-height:1.2;margin:5px 0}
+a,small,footer{color:#aac2cf}a:hover{color:white}nav{margin:20px 0 16px;gap:6px}
+button,select{font:inherit;font-weight:600;background:#162c38;color:inherit;border:1px solid #284353;padding:8px 14px;border-radius:8px;cursor:pointer}
+button[aria-pressed=true]{color:#09131b;background:#5de4d1}button:hover,select:hover{border-color:#5de4d1}
+:focus-visible{outline:2px solid #ffb05d;outline-offset:3px}img{display:block;width:100%;height:auto;max-height:73vh;object-fit:contain;background:#142531;border-radius:12px}
+footer{padding-top:10px;font-size:14px}#summary{color:#5de4d1}nav span{flex:1}
+</style>
+<header><div><strong>FORGE &nbsp; / &nbsp; ДЕПО 07</strong><h1>Карточка заказа</h1></div>
+<form><select id="lang" aria-label="Язык"><option value="ru">Русский</option><option value="en">English</option></select>
+<select id="size" aria-label="Разрешение"><option value="1920">1920 × 1080</option><option value="2560">2560 × 1440</option></select></form></header>
+<nav aria-label="Сценарий"><button data-state="idle">Новый заказ</button><button data-state="blocked">Преграда</button>
+<button data-state="carrying">В пути</button><button data-state="delivered">Доставлено</button><span></span>
+<button data-mode="game">В игре</button><button data-mode="panel">Отдельно</button></nav>
+<a id="link" target="_blank" rel="noopener" title="Открыть исходный PNG"><img width="1920" height="1080" id="shot" alt="Кадр из демонстрации"></a>
+<footer><span id="summary" aria-live="polite"></span><span id="spec"></span><a href="report.json">Отчёт о проверке</a></footer>
+<script>
+const frames=/*REPORT*/{};
+let state="blocked",mode="game";
+const get=id=>document.getElementById(id);
+function show(){
+  const tag=[get("lang").value,state,get("size").value].join("-");
+  const row=frames[tag];
+  document.querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed",b.dataset.state===state||b.dataset.mode===mode));
+  get("link").href=get("shot").src=tag+(mode==="game"?"-game":"")+".png";
+  get("shot").alt=document.querySelector('[data-state="'+state+'"]').textContent+" · "+get("lang").value;
+  get("summary").textContent="Совпали все "+row.pixels.toLocaleString("ru")+" пикселей панели и границы кнопок ("+row.buttons+")";
+  get("spec").textContent="Такт "+row.tick+"  ·  "+row.device;
+}
+document.querySelectorAll("button").forEach(b=>b.onclick=()=>{state=b.dataset.state||state;mode=b.dataset.mode||mode;show()});
+document.querySelector("form").onchange=show;show();
+</script></html>

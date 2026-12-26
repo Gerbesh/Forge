@@ -1,0 +1,49 @@
+{
+  "schema": 1,
+  "theme": {
+    "paper": "#0C1922", "ink": "#EAF3F6", "quiet": "#AAC2CF", "line": "#28414E",
+    "warning": "#FFB05D", "button": "#1D3442", "inactive": "#152934"
+  },
+  "root": {
+    "id": "order", "kind": "column", "fill": "paper", "padX": 24, "padY": 18, "radius": 16,
+    "children": [
+      {
+        "id": "head", "kind": "row", "length": 30, "gap": 10, "children": [
+          {
+            "id": "parcel", "kind": "path", "length": 27, "padX": 2, "padY": 3,
+            "color": "accent", "stroke": 1.8,
+            "lines": [
+              [0.5,0,1,0.23],[1,0.23,1,0.76],[1,0.76,0.5,1],
+              [0.5,1,0,0.76],[0,0.76,0,0.23],[0,0.23,0.5,0],
+              [0,0.23,0.5,0.48],[0.5,0.48,1,0.23],[0.5,0.48,0.5,1],
+              [0.25,0.115,0.75,0.355],[0.75,0.355,0.75,0.55]
+            ]
+          },
+          {"id":"task","kind":"text","text":"@task","color":"accent","bold":true,"size":13}
+        ]
+      },
+      {"id":"headline","kind":"text","text":"$goal","length":64,"wrap":true,"bold":true,"size":21,"color":"ink"},
+      {"id":"breathingRoom","kind":"box","length":5},
+      {"id":"rule1","kind":"box","length":2,"fill":"line"},
+      {"id":"selection","kind":"text","text":"@selected","length":34,"size":13,"bold":true,"color":"quiet"},
+      {"id":"entity","kind":"text","text":"$label","length":39,"size":24,"bold":true,"color":"ink"},
+      {
+        "id": "state", "kind": "row", "length": 40, "gap": 10, "children": [
+          {"id":"statusMark","kind":"path","length":12,"stroke":10,"lines":[[0.5,0.5,0.5,0.5]],"color":"status"},
+          {"id":"status","kind":"text","text":"$status","size":17,"color":"status","bold":true}
+        ]
+      },
+      {"id":"hint","kind":"text","text":"$hint","length":69,"size":16,"wrap":true,"color":"quiet"},
+      {"id":"details","kind":"slot","length":57},
+      {"id":"space","kind":"box","length":10},
+      {"id":"rule2","kind":"box","length":2,"fill":"line"},
+      {
+        "id": "totals", "kind": "grid", "columns": 2, "length": 49, "children": [
+          {"id":"delivered","kind":"text","text":"@delivered","size":16,"color":"quiet"},
+          {"id":"count","kind":"text","text":"$score","size":22,"bold":true,"align":"right","color":"ink"}
+        ]
+      },
+      {"id":"actions","kind":"slot"}
+    ]
+  }
+}

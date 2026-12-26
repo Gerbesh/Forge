@@ -139,6 +139,17 @@ python tools/build.py --player
 .\forge.cmd run --project my_hall --route --locale ru
 ```
 
+В «Депо 07» карточку заказа можно открыть отдельно от мира. Для этого Windows-версии CLI нужны только папки `ui`, `fixtures`, `localization` и `materials`. Пример не запускает код игры и не меняет сессию.
+
+```powershell
+.\forge.cmd ui-preview --project samples/depot --state blocked --locale ru --focus clear --width 1920 --height 1080 --output blocked.png
+.\forge.cmd ui-check --project samples/depot
+```
+
+Данные в `fixtures/order.json` задают состояния `idle`, `blocked`, `carrying` и `delivered`. Для своего набора передайте `--data файл.json`. Команда возвращает границы элементов в пикселях кадра, порядок обхода доступных кнопок и путь к PNG. В игре клавиши Tab и Shift+Tab перемещают фокус, Enter выполняет действие.
+
+В `ui/order.json` указаны действия, фокус и ссылка на [макет](samples/depot/ui/panel.json). Поля `@task` и `$goal` читают перевод и данные соответственно. У строки и столбца `length` задаёт размер по основной оси, `grow` распределяет остаток. Сетка делит ширину поровну между `columns` столбцами. Слоты `actions` и `details` заполняет хост. Маски текста готовит Windows, слой карточки собирает wgpu, окно и остальные панели рисует WinForms. Чтобы сравнить 16 пар кадров и получить локальную галерею, после сборки CLI запустите `python -B tests/ui_panel_test.py --output out/order-review` с Pillow и новым каталогом для результатов.
+
 В созданном проекте меняйте `ui/order.json`, тексты `localization`, `materials/lighting.json` или C# в `code`. Нажмите **F5**. Перед заменой Forge проверяет проект, кадр и воспроизведение истории. При несовместимом изменении остаётся прежняя версия. **Ctrl+Z** возвращает предыдущую версию в памяти. Для постоянного отката отдельно восстановите исходники. Опубликованные экземпляры Studio загружают готовую `Game.dll`. Для правок C# создайте проект из шаблона.
 
 Из второй консоли можно выполнить `.\forge.cmd reload --live --project my_hall --locale en --light night --navigation bfs`. Проекты и сессии должны совпадать у обоих процессов. Для отката используйте `reload --live --undo`. Каталог `.forge/sessions/<имя>/versions` хранит версии данных, модуля и резервные записи. Для смены версии SDK, частоты или начального значения генератора создайте новую сессию.

@@ -14,7 +14,8 @@ internal record Preferences(string? Locale = null, string? Light = null, string?
 }
 
 internal sealed record Card(int Schema, string Locale, string Light, string Navigation, string Accent,
-    int ActionHeight, int ActionGap, int ActionSize, string Primary, string Waiting, string[] Actions, string[] Focus, bool Bloom = false);
+    int ActionHeight, int ActionGap, int ActionSize, string Primary, string Waiting, string[] Actions, string[] Focus, bool Bloom = false,
+    ResourceReference? Panel = null);
 
 internal sealed class StudioDesign
 {
@@ -25,6 +26,7 @@ internal sealed class StudioDesign
         PropertyNameCaseInsensitive = false
     };
     public Card Card { get; }
+    public UI.UiTemplate? Panel { get; }
     public int Accent { get; }
     public string Locale { get; }
     public string Navigation { get; }
@@ -127,6 +129,7 @@ internal sealed class StudioDesign
         if (!lights.ContainsKey(Card.Light) || !lights.TryGetValue(Light, out var lighting)) throw new InvalidDataException("Unknown light preset " + Light);
         Lighting = lighting;
         Content = new(root, Navigation, Locale, translations[Locale]);
+        if (Custom && Card.Panel != null) Panel = Content.Document<UI.UiTemplate>(Card.Panel);
     }
     public void Validate(IGame game)
     {
@@ -151,6 +154,15 @@ internal sealed class StudioDesign
                 var bounds = g.MeasureString(text, font, new SizeF(width, 10000), format, out int chars, out _);
                 if (chars < text.Length || bounds.Width > width + .1f || bounds.Height > height + .1f)
                     throw new InvalidDataException($"localization/{locale}.json {key} text overflow ({width}x{height})");
+            }
+            if (Panel != null)
+            {
+                try { OrderPanel.Validate(this,game,d); }
+                catch (InvalidDataException ex)
+                {
+                    throw new InvalidDataException($"localization/{locale}.json {ex.Message}",ex);
+                }
+                continue;
             }
             foreach (var id in Card.Actions)
                 Fit(id, Card.ActionSize, 278, Card.ActionHeight, true, "    " + game.Actions.Single(a => a.Id == id).Key);

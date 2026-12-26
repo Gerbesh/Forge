@@ -69,7 +69,7 @@ def main():
         pinned_catalog(project)
         rack=do('context','depot.rack')
         assert {e['kind']:e['status'] for e in rack['resources']}=={
-            'modelSource':'located','placement':'located','geometry':'located'}
+            'modelSource':'located','placement':'located','geometry':'located','resource':'located'}
         model=project/'models/rack.glb'
         side=project/'models/rack.glb.forge.json'
         geometry=project/'assets/rack/geometry.bin'
@@ -108,12 +108,13 @@ def main():
         assert {a['name']:a['steps'] for a in opened}=={'left':5,'right':7}
         assert all(a['free'] and a['reachable'] for a in opened)
         assert {e['kind']:e['status'] for e in installed['resources']}=={
-            'modelSource':'notPackaged','placement':'notPackaged','geometry':'located'}
+            'modelSource':'notPackaged','placement':'notPackaged','geometry':'located','resource':'located'}
 
         original=do('context','depot.courier')
         assert original['entity']['id']==7
         assert {e['pointer']:e['target'] for e in original['resources']}=={
-            '/material/$resource':'materials/courier.json','/animation/$resource':'animations/courier.json'}
+            '/material/$resource':'materials/courier.json','/animation/$resource':'animations/courier.json',
+            '/panel/$resource':'ui/panel.json'}
         assert invoke('context','depot.courier',project=packed)['resources']==original['resources']
         material=project/'materials/courier.json'
         animation=project/'animations/courier.json'
