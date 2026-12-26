@@ -1,4 +1,5 @@
 """Read back exact coverage, stacking, strokes and a non-aligned row across the UI C ABI."""
+import argparse
 import ctypes as c
 from pathlib import Path
 import sys
@@ -10,7 +11,10 @@ u32 = c.c_uint32
 gpu.forge_renderer_error.restype = gpu.forge_renderer_info.restype = c.c_char_p
 gpu.forge_renderer_prepare.argtypes = [c.c_void_p,u32,c.c_void_p,u32,c.POINTER(u32)]
 gpu.forge_render_ui.argtypes = [u32,u32,c.POINTER(c.c_float),u32,c.c_void_p,u32,u32,c.c_void_p]
-w, h = 107, 67
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--size',choices=['107x67','1920x1080','2560x1440'],default='107x67')
+size = parser.parse_args().size if __name__ == '__main__' else '107x67'
+w, h = map(int,size.split('x'))
 clip = [0,0,w,h]
 mask = bytes([0,64,128,255,255,128,64,0])
 pixels = (c.c_uint8*(w*h*4+1))()
@@ -54,12 +58,17 @@ def test():
     for y in range(2):
         for x in range(4):
             expect(91+x,41+y,[mask[y*4+x]]*4)
+    # The last instance must be validated and rasterized with the same stride.
+    corner = [w-6,h-6,6,6]+clip+[1,0,1,1]+blank*2
+    draw([red,blue,corner])
+    expect(w-3,h-3,[255,0,255,255])
+    draw([red,blue,corner[:-1]+[1]],False)
     draw([glyph[:-6]+[5,2,1,0,0,0]],False)
     draw([[float('nan')]+red[1:]],False)
     draw([line])
     expect(35,20,blank)
     expect(62,58,[0,255,255,255])
-    print(gpu.forge_renderer_info().decode(), 'UI coverage, clipping, alpha, row alignment and recovery passed')
+    print(gpu.forge_renderer_info().decode(), f'{w}x{h}', 'UI coverage, clipping, alpha, row alignment and recovery passed')
 
 
 if __name__ == '__main__':

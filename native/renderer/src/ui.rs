@@ -37,8 +37,10 @@ fn pipeline(device: &Device) -> RenderPipeline {
     })
 }
 
-fn validate(items: &[f32], mw: u32, mh: u32) -> Result<(), String> {
-    for q in items.chunks_exact(STRIDE) {
+type UiItem = [f32; STRIDE];
+
+fn validate(items: &[UiItem], mw: u32, mh: u32) -> Result<(), String> {
+    for q in items {
         if !q.iter().all(|n| n.is_finite())
             || q[2] <= 0.0
             || q[3] <= 0.0
@@ -70,7 +72,7 @@ impl Gpu {
     fn paint_ui(
         &mut self,
         [w, h]: [u32; 2],
-        items: &[f32],
+        items: &[UiItem],
         [mw, mh]: [u32; 2],
         mask: &[u8],
         pixels: &mut [u8],
@@ -138,7 +140,7 @@ impl Gpu {
             });
             pass.set_pipeline(program);
             pass.set_bind_group(0, &group, &[]);
-            pass.draw(0..4, 0..(items.len() / STRIDE) as u32);
+            pass.draw(0..4, 0..items.len() as u32);
         }
         encoder.copy_texture_to_buffer(
             target.texture.as_image_copy(),
@@ -202,7 +204,7 @@ pub unsafe extern "C" fn forge_render_ui(
         unsafe {
             g.paint_ui(
                 [w, h],
-                std::slice::from_raw_parts(items, count as usize * STRIDE),
+                std::slice::from_raw_parts(items.cast::<UiItem>(), count as usize),
                 [mw, mh],
                 std::slice::from_raw_parts(mask, (mw * mh) as usize),
                 std::slice::from_raw_parts_mut(bgra, (w * h * 4) as usize),
