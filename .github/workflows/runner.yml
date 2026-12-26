@@ -11,6 +11,7 @@ on:
       - 'managed/Forge.Telemetry/**'
       - 'tests/Telemetry/**'
       - 'tests/telemetry_test.py'
+      - 'tests/sdk_contract_test.py'
       - 'managed/Forge.Rendering/**'
       - 'tests/Rendering/**'
       - 'managed/Forge.Cli/**'
@@ -92,6 +93,8 @@ jobs:
       - name: Check Steam and itch staging with offline test tools
         if: runner.os == 'Windows'
         run: python -B tests/store_test.py
+      - name: Rebuild SDK and game in different checkouts and compare binaries
+        run: python -B tests/sdk_contract_test.py
       - name: Verify consent, report schema and offline adapter
         run: dotnet run --project tests/Telemetry -c Release
       - name: Build sample analytics consumer

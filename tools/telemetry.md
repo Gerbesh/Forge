@@ -73,3 +73,9 @@ python -B tests/telemetry_test.py --desktop
 ```
 
 На Linux и macOS запустите `python -B tests/telemetry_test.py` после сборки Runner и примера. На Windows флаг `--desktop` дополнительно проверяет ввод на отдельном неактивном рабочем столе в 1920×1080 и 2560×1440.
+
+Чтобы проверить переход между двумя доверенными комплектами Windows с поддержкой переноса, укажите папки предыдущей и новой сборок. Команда запускает обе версии на временных профилях, сверяет результаты двух веток для всех четырёх игр, открывает перенесённую запись и проверяет экспорт через переносимую Studio без SDK.
+
+```powershell
+python -B tests/telemetry_kit_test.py out/Forge-Diagnostics out/Forge-Telemetry-Stable
+```
