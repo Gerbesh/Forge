@@ -39,7 +39,7 @@ internal sealed class Args
 #if WINDOWS
 internal static class Program
 {
-    internal static readonly string[] Commands = ["doctor", "create NAME [--2d|--3d] [--sample depot|cleanup|orbit|line]", "validate", "run", "actions", "inspect world", "inspect entity ID", "command ACTION [--x X --z Z | --via JSON] [--expected REV] [--id KEY] [--at TICK]", "simulate --ticks N | --days N", "capture [--ui]", "inspect pixel X Y --frame ID", "inspect region X Y WIDTH HEIGHT --frame ID [--limit N]", "snapshot NAME", "fork NAME [--point POINT | --tick N]", "switch NAME", "branches", "replay", "context ID [--code N]", "profile --duration N", "benchmark --render --frames N", "mcp", "build windows --release | --dev"];
+    internal static readonly string[] Commands = ["doctor", "create NAME [--2d|--3d] [--sample depot|cleanup|orbit|line]", "validate", "run", "actions", "inspect world", "inspect entity ID", "command ACTION [--x X --z Z | --via JSON] [--expected REV] [--id KEY] [--at TICK]", "simulate --ticks N | --days N", "capture [--ui]", "inspect pixel X Y --frame ID", "inspect region X Y WIDTH HEIGHT --frame ID [--limit N]", "snapshot NAME", "fork NAME [--point POINT | --tick N]", "switch NAME", "branches", "replay", "context ID [--code N]", "profile --duration N [--slow-frames N]", "benchmark --render --frames N [--slow-frames N]", "mcp", "build windows --release | --dev"];
     [STAThread]
     static int Main(string[] args)
     {

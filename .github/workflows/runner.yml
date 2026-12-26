@@ -26,6 +26,8 @@ on:
       - 'samples/**'
       - 'tools/build.py'
       - 'tools/local_reports.py'
+      - 'tools/timeline.py'
+      - 'tools/timeline.html'
       - 'third_party/rust/**'
       - 'tools/notices.py'
       - 'tests/notices_test.py'
@@ -86,6 +88,8 @@ jobs:
           mkdir -m 700 "$RUNNER_TEMP/xdg"
       - name: Build native libraries and portable C# host
         run: python -B tools/build_runner.py ${{ runner.os == 'Linux' && '--player' || '' }}
+      - name: Check CPU frame attribution, bounded retention and asynchronous GPU tickets
+        run: dotnet run --project tests/Rendering -c Release -- --timeline-only
       - name: Validate stereo effects, mute and replay suppression
         run: dotnet run --project tests/Audio -c Release
       - name: Match stereo PCM against SDL disk output and test an unavailable audio driver

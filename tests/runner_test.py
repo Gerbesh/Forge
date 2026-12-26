@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import zlib
 
@@ -61,6 +62,57 @@ def exercise(root,render):
         assert 'unused' in call('scenario',name,*dest,ok=False)['error']
         assert call('inspect','world',*dest)['hash']==digest
         cases[name]=observed['hash']
+    # Retain exact intervals even when rendering is off. Replay and profiling
+    # a copied scenario must not change the stored session.
+    profile=['--project','depot','--scenario','delivery','--frames',120,'--record']
+    plain=call('profile',*profile)
+    assert plain.get('timeline') is None
+    for limit in [0, -1, 257]:
+        call('profile',*profile,'--slow-frames',limit,ok=False)
+
+    def verify_trace(result,capacity):
+        t=result['timeline']
+        assert result['steps']==t['frames'] and t['budgetMs']>0
+        assert t['overBudget']>=t['over33']>=t['over50']>=0
+        assert len(t['slowest'])==min(t['frames'],capacity)
+        assert abs(sum(t['phasesMs'].values())+t['unmarkedMs']-t['elapsedMs'])<1e-5
+        assert len(set(row['frame'] for row in t['slowest']))==len(t['slowest'])
+        assert t['slowest'][0]['wallMs']==result['wallMs']['max']
+        assert t['slowest']==sorted(t['slowest'],key=lambda row:(-row['wallMs'],row['frame']))
+        for row in t['slowest']:
+            assert 0<row['frame']<=t['frames'] and row['tick']==row['frame']
+            assert abs(sum(row['phasesMs'].values())+row['unmarkedMs']-row['wallMs'])<1e-5
+            assert row['startMs']>=0 and row['startMs']+row['wallMs']<=t['elapsedMs']+1e-5
+            assert min(row[k] for k in ('allocatedBytes','gcPauseMs','jitMs','gen0','gen1','gen2'))>=0
+            assert row['gpuScreenMs'] is None and row['reused'] is None
+            if result['mode']=='headless':
+                assert row['phasesMs']['render']==0 and row['gpuWorldMs'] is None
+            else:
+                assert row['phasesMs']['render']>0
+                if result['gpuMs'] is not None:assert row['gpuWorldMs']>=0
+
+    traced=call('profile',*profile,'--slow-frames',7)
+    verify_trace(traced,7)
+    assert traced['finalHash']==plain['finalHash']==cases['delivery']
+    source=root/'profile.json'
+    target=root/'timings.html'
+    tool=[sys.executable,'-B',ROOT/'tools/timeline.py',source,'--out',target]
+    # The report can contain user-defined labels. Even literal script tags stay data.
+    label='</script><script>alert(1)</script>'
+    for r in [traced['timeline'], *traced['timeline']['slowest']]:
+        r['phasesMs'][label]=r['phasesMs'].pop('simulation')
+    source.write_text(json.dumps(traced),encoding='utf-8')
+    subprocess.run(tool,check=True,capture_output=True,timeout=10)
+    html=target.read_text(encoding='utf-8')
+    assert label not in html and 'alert(1)' in html and '{{TIMELINES}}' not in html
+    assert subprocess.run(tool,capture_output=True,timeout=10).returncode
+    target.unlink()
+    traced['timeline']['slowest'][0]['wallMs']+=100
+    source.write_text(json.dumps(traced),encoding='utf-8')
+    assert subprocess.run(tool,capture_output=True,timeout=10).returncode and not target.exists()
+    if render:
+        verify_trace(call('benchmark','--project','depot','--scenario','delivery','--render',
+                          '--width',1920,'--height',1080,'--frames',5,'--slow-frames',8),8)
     path=['--project','depot','--session','draw']
     flags=['command','route','--via']
     points=[[-5,-3],[-2,-3],[-1,0],[2,1],[5,3]]

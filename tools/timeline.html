@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>Forge · Время кадра</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f2f4f6;color:#182c3f;font:15px/1.45 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1450px;margin:auto;padding:32px 4vw}header,.row,.key{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+h1,h2,p{margin:0}h1{font-size:32px;letter-spacing:-.7px}h2{font-size:19px}
+small,p,.label,footer{font-size:14px;color:#52687b}
+.brand{font-size:13px;font-weight:800;letter-spacing:2px;color:#08776c}
+select,button{font:inherit;color:inherit;cursor:pointer;background:white;border:1px solid #cbd4dc;border-radius:8px;padding:8px 11px}
+select{max-width:100%}#run{max-width:min(86vw,580px)}label{display:grid;gap:4px}button:hover{background:#e2f1ef}
+:focus-visible{outline:3px solid #096994;outline-offset:2px}
+.stats{border-radius:16px;background:#152f42;color:white;display:grid;grid-template-columns:repeat(5,1fr);margin:22px 0;padding:20px;gap:14px}
+.stats small{color:#bbcedc}.stats strong{font-size:25px;display:block;font-weight:600}.stats div{padding:0 12px}
+#long{color:#ffcb8f}section{border:1px solid #dfe5e9;padding:22px;border-radius:15px;background:white;min-width:0}
+.grid{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:18px}
+.list{overflow:auto;max-height:540px;margin:12px -4px 0;padding:4px;scrollbar-color:#b1c6cd transparent}
+.frame{display:grid;grid-template-columns:72px 92px 1fr 85px;gap:10px;align-items:center;width:100%;text-align:left;background:white;border:1px solid transparent;padding:8px}
+.frame span:nth-child(2){color:#536878}.frame b{text-align:right}
+.frame[aria-pressed=true]{border-color:#11796a;background:#e9f8f3}
+.track{height:13px;display:flex;background:#f0f3f5;border-radius:3px;overflow:hidden}
+.track i{display:block;height:100%}
+.chart{margin:20px 0 14px;display:grid;gap:8px}
+.key{display:grid;grid-template-columns:minmax(90px,1fr) 1.4fr 95px;font-size:14px}
+.key span:first-child{overflow-wrap:anywhere}.key b{text-align:right;font-weight:600}
+#wall{font-size:26px;color:#0a7065}
+.line{border-top:1px solid #e1e6e9;margin-top:16px;padding-top:12px}
+.runtime{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin:10px 0}
+.runtime b{display:block;font-size:17px;font-weight:600}
+footer{padding:16px 0}#detail{overflow-wrap:anywhere}
+@media(max-width:980px){.grid{grid-template-columns:1fr}.stats{grid-template-columns:repeat(2,1fr)}.list{max-height:300px}}
+@media(max-width:600px){main{padding:16px 10px}.frame{grid-template-columns:53px 1fr 77px;font-size:13px;gap:5px}.frame span:nth-child(2){display:none}.runtime{grid-template-columns:1fr 1fr}.stats{padding:14px 5px}.stats strong{font-size:20px}section{padding:14px}.key{grid-template-columns:1.3fr 1fr 80px}}
+</style>
+<main>
+<header>
+<div><div class="brand">FORGE　/　ПРОФИЛИРОВАНИЕ</div><h1>Время кадра</h1></div>
+<label><span class="label">Замер</span><select id="run"></select></label>
+</header>
+<div class="stats">
+<div><small>Всего кадров</small><strong id="count"></strong></div>
+<div><small>Среднее время</small><strong id="average"></strong></div>
+<div><small>Самый долгий</small><strong id="long"></strong></div>
+<div><small>Дольше 33 мс</small><strong id="over33"></strong></div>
+<div><small>Дольше 50 мс</small><strong id="over50"></strong></div>
+</div>
+<div class="grid">
+<section>
+<div class="row"><h2>Долгие кадры</h2><select aria-label="Сортировка" id="order"><option value="slow">По длительности</option><option value="time">По времени начала</option></select></div>
+<p id="info"></p>
+<div id="list" class="list"></div>
+</section>
+<section id="detail" aria-live="polite">
+<div class="row"><h2 id="number"></h2><b id="wall"></b></div>
+<p id="tick"></p>
+<div id="phases" class="chart"></div>
+<h2 class="line">Среда выполнения</h2>
+<div class="runtime">
+<div><small>Паузы GC</small><b id="gc"></b></div>
+<div><small>JIT в потоке</small><b id="jit"></b></div>
+<div><small>Выделено в потоке</small><b id="alloc"></b></div>
+<div><small>GPU · мир</small><b id="world"></b></div>
+<div><small>GPU · экран</small><b id="screen"></b></div>
+<div><small>Сборки GC 0 / 1 / 2</small><b id="gens"></b></div>
+</div>
+<p>Паузы сборщика мусора относятся ко всему процессу. JIT, GC и GPU могут работать в пределах уже измеренных фаз. Их время отдельно не прибавляется. Прочерк означает отсутствие замера.</p>
+</section></div>
+<footer>Вверху учтены все кадры прогона. В списке сохранены самые долгие интервалы. Длина полоски в списке показана относительно максимума, справа — относительно времени выбранного кадра.</footer>
+</main>
+<script type="application/json" id="source">{{TIMELINES}}</script>
+<script>
+'use strict';
+const data=JSON.parse(document.getElementById('source').textContent);
+const el=id=>document.getElementById(id);
+const put=(id,t)=>el(id).textContent=t;
+const make=(tag,t='')=>{const e=document.createElement(tag);e.textContent=t;return e};
+const fmt=(n,d=2)=>n.toLocaleString('ru-RU',{minimumFractionDigits:d,maximumFractionDigits:d});
+const ms=n=>n==null?'—':fmt(n)+' мс';
+const colors=['#3776a7','#9471b8','#0a8575','#c85a45','#467b92','#bf8223','#6661aa','#548b57','#d96232','#758795'];
+const parts=r=>[...Object.entries(r.phasesMs),['Вне фаз',r.unmarkedMs]];
+let target=0;
+function bar(p,scale) {
+  const box=make('span');box.className='track';
+  for(const [name,n,index] of p){
+    const i=make('i');i.style.width=100*n/Math.max(scale,1e-12)+'%';i.style.background=colors[index%colors.length];
+    i.title=name+' · '+ms(n);box.append(i);
+  }
+  return box;
+}
+function choose(r){
+  target=r.frame;
+  for(const b of el('list').children)b.setAttribute('aria-pressed',String(+b.dataset.frame===target));
+  put('number','Кадр № '+fmt(r.frame,0));put('wall',ms(r.wallMs));
+  put('tick','Начало '+fmt(r.startMs/1000,3)+' с　·　Шаг '+(r.tick??'—')+(r.reused===true?'　·　Повтор готовой сцены':r.reused===false?'　·　Новая сцена':''));
+  el('phases').replaceChildren();
+  parts(r).forEach(([name,n],i)=>{
+    const line=make('div');line.className='key';
+    line.append(make('span',name),bar([[name,n,i]],r.wallMs),make('b',n>0&&n<.005?'< 0,01 мс':ms(n)));
+    el('phases').append(line);
+  });
+  put('gc',ms(r.gcPauseMs));put('jit',ms(r.jitMs));put('alloc',fmt(r.allocatedBytes/1024,1)+' КиБ');
+  put('world',ms(r.gpuWorldMs));put('screen',ms(r.gpuScreenMs));put('gens',[r.gen0,r.gen1,r.gen2].join(' / '));
+}
+function draw(reset){
+  const t=data[+el('run').value].trace,peak=t.slowest[0];
+  const rows=t.slowest.slice();
+  if(el('order').value==='time')rows.sort((a,b)=>a.frame-b.frame);
+  put('count',fmt(t.frames,0));put('average',ms(t.elapsedMs/t.frames));put('long',ms(peak.wallMs));
+  put('over33',fmt(t.over33,0));put('over50',fmt(t.over50,0));
+  put('info','Сохранено '+rows.length+' из '+fmt(t.frames,0)+'　·　Кадров дольше '+ms(t.budgetMs)+' — '+fmt(t.overBudget,0));
+  const list=el('list');list.replaceChildren();
+  for(const r of rows){
+    const b=make('button');b.className='frame';b.dataset.frame=r.frame;
+    b.append(make('span','№ '+r.frame),make('span',fmt(r.startMs/1000,3)+' с'),bar(parts(r).map(([k,n],i)=>[k,n,i]),peak.wallMs),make('b',ms(r.wallMs)));
+    b.onclick=()=>choose(r);list.append(b);
+  }
+  choose(reset?peak:rows.find(r=>r.frame===target)||peak);
+  const selected=list.querySelector('[aria-pressed=true]');
+  list.scrollTop=selected.getBoundingClientRect().top-list.getBoundingClientRect().top+list.scrollTop-4;
+}
+data.forEach((v,i)=>el('run').add(new Option((i+1)+'　'+v.name,i)));
+el('order').onchange=()=>draw(false);el('run').onchange=()=>draw(true);draw(true);
+</script>
+</html>

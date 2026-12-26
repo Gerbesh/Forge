@@ -22,6 +22,10 @@ internal static class Profile
             File.ReadAllBytes(Path.Combine(p.Root, "scenarios", Check.Id(scenarioName) + ".json")), Wire.Json);
         if (scenario != null && (scenario.Ticks < 1 || scenario.Commands.Any(c => c.At < 0 || c.At >= scenario.Ticks))) throw new InvalidDataException("Invalid scenario");
         bool record = a.Has("record");
+        int keep = a.Int("slow-frames", 0);
+        if (a.Has("slow-frames") && keep is < 1 or > 256)
+            throw new ArgumentOutOfRangeException("slow-frames", "Expected 1..256 frames");
+        FrameTimeline? trace = null;
         int frameLimit = a.Int("frames", 0);
         if (frameLimit < 0 || frameLimit > 10_000_000) throw new ArgumentOutOfRangeException("frames");
         long tick = scenario != null ? 0 : source.Game.Tick;
@@ -45,6 +49,7 @@ internal static class Profile
         }
         void Frame()
         {
+            trace?.Mark(0);
             if (scenario != null)
             {
                 if (index == scenario.Ticks)
@@ -61,18 +66,26 @@ internal static class Profile
                 if (record && index == scenario.Ticks / 2) history!.Snapshot("half");
                 index++;
             }
+            trace?.Mark(1);
             if (record) history!.Advance(1); else game.Step(game.Tick + 1);
-            if (render) v.Render(game, w, h, ids: inspect, depth: inspect);
+            trace?.Mark(2);
+            if (render)
+            {
+                v.Render(game, w, h, ids: inspect, depth: inspect);
+                trace?.Mark(3);
+            }
         }
         Start();
         if (render) for (int i = 0; i < 5; i++) Frame();
         Start();
         List<double> samples = [], gpu = [];
+        if (keep > 0) trace = new FrameTimeline(["loop", "commandsAndReset", "simulation", "render"], keep);
         using var process = Process.GetCurrentProcess();
         var cpuStart = process.TotalProcessorTime;
         var initialBytes = Environment.WorkingSet;
         var watch = Stopwatch.StartNew(); long frames = 0;
-        int batch = render || frameLimit > 0 ? 1 : 128;
+        int batch = render || frameLimit > 0 || trace != null ? 1 : 128;
+        trace?.Start();
         try
         {
             do
@@ -80,9 +93,11 @@ internal static class Profile
                 var t = Stopwatch.GetTimestamp();
                 for (int j = 0; j < batch; j++) Frame();
                 double elapsed = Stopwatch.GetElapsedTime(t).TotalMilliseconds / batch;
+                double deviceMs = render ? View.GPU : -1;
+                if (trace != null) elapsed = trace.Finish(game.Tick, gpuWorldMs: deviceMs >= 0 ? deviceMs : null);
                 frames += batch;
                 if (samples.Count < 250000) samples.Add(elapsed);
-                if (render && View.GPU >= 0 && gpu.Count < 250000) gpu.Add(View.GPU);
+                if (deviceMs >= 0 && gpu.Count < 250000) gpu.Add(deviceMs);
             } while (frameLimit > 0 ? frames < frameLimit : watch.Elapsed.TotalSeconds < seconds);
             watch.Stop();
             process.Refresh();
@@ -117,7 +132,8 @@ internal static class Profile
                 initialWorkingSetBytes = initialBytes,
                 peakWorkingSetBytes = process.PeakWorkingSet64,
                 recordBytes = bytes,
-                finalHash = game.Hash()
+                finalHash = game.Hash(),
+                timeline = trace?.Report()
             };
         }
         finally { history?.Dispose(); }

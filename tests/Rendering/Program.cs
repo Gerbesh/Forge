@@ -1,6 +1,8 @@
 using Forge;
 using System.Numerics;
 
+TimelineTests.Run();
+if(args.Contains("--timeline-only"))return;
 AdaptiveResolutionTests.Policy();
 
 var moduleIndex=Array.IndexOf(args,"--dx12-module");
