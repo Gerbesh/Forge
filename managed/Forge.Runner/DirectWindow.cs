@@ -40,10 +40,12 @@ internal sealed class DirectWindow : IDisposable
     readonly ReconstructionMethod vendor;
     ReconstructionSettings requested;
     ReflexSession? latency;
-    ReflexMode? desired;
+    ReflexMode? desired, presentedMode;
     ReflexMode enabledMode;
     string reason="";
-    bool sampling;
+    bool sampling, confirmed;
+    int modeFrames;
+    const int MaxConfirmationFrames=32;
     int width,height;
     byte[] background=[];
     ulong revision;
@@ -156,8 +158,10 @@ internal sealed class DirectWindow : IDisposable
         sampling=false;
     }
 
-    internal string LatencyTitle=>latency!=null ? $"   /   Reflex {latency.Mode}" :
-        desired!=null ? "   /   Reflex unavailable" : "";
+    internal string LatencyTitle=>latency==null ? (desired!=null ? "   /   Reflex unavailable" : "") :
+        confirmed ? $"   /   Reflex {presentedMode}" :
+        modeFrames<MaxConfirmationFrames ? $"   /   Reflex pending {presentedMode}" :
+        $"   /   Reflex unconfirmed {presentedMode}";
 
     internal object? LatencyReport()=>desired==null ? null : new {
         requested=desired.ToString(), active=latency?.Mode.ToString(), reason, driver=latency?.Report()
@@ -292,12 +296,34 @@ internal sealed class DirectWindow : IDisposable
         else r.SubmitTracked(control.RenderWidth,control.RenderHeight,projection);
     }
 
-    internal bool Settling=>outstanding>0;
+    internal bool Settling=>outstanding>0 || (latency!=null &&
+        (presentedMode!=latency.Mode || (!confirmed && modeFrames<MaxConfirmationFrames)));
+
+    void CheckLatencyMode()
+    {
+        if (latency==null) return;
+        // An accepted configuration can precede driver activation by several frames.
+        // Query on transitions only. Never spin on pause if the driver overrides us.
+        if (presentedMode!=latency.Mode)
+        {
+            presentedMode=latency.Mode;
+            confirmed=false;
+            modeFrames=0;
+        }
+        if (confirmed) return;
+        modeFrames++;
+        if (modeFrames is 1 or 2 or 4 or 8 or 16 or MaxConfirmationFrames || modeFrames%120==0)
+            confirmed=latency.Report().DriverEnabled==(presentedMode!=ReflexMode.Off);
+    }
+
     internal string Title { get; private set; }="";
     internal void Present(UiRect view)
     {
         r.PresentCanvas(width,height,background,view.X,view.Y,view.Width,view.Height,handle,
             sync:sync,revision:revision);
+        // F8 is processed after Sleep. Only advertise the new mode after
+        // presenting a frame that actually started in that mode, even on pause.
+        CheckLatencyMode();
         if (latency!=null && desired is { } next && next!=latency.Mode &&
             !latency.TryConfigure(next,latency.MinimumIntervalUs)) DisableLatency("Configure");
         var result=control.LastFrame!.Value;

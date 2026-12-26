@@ -61,6 +61,8 @@ def exercise(work, size, method, module, app_id, resize, reflex, unavailable):
             send(box(x,y))
             wait(lambda:(m:=re.search(r"\[#(\d+)\]",title())) and (not old or int(m[1])>int(old[1])))
         at(0)
+        if reflex and not unavailable:
+            wait(lambda:"Reflex On" in title())
         print(size,title(),flush=True)
         if module:
             assert "fallback" not in title(),title()
@@ -68,10 +70,12 @@ def exercise(work, size, method, module, app_id, resize, reflex, unavailable):
             assert "Reflex unavailable" in title(),title()
         elif reflex:
             assert "Reflex On" in title(),title()
-            send("F8")
-            wait(lambda:"Reflex Off" in title())
-            send("F8")
-            wait(lambda:"Reflex On" in title())
+            def switch_latency():
+                send("F8")
+                wait(lambda:"Reflex Off" in title())
+                send("F8")
+                wait(lambda:"Reflex On" in title())
+            switch_latency()
         first=shot("start")
         send("q")
         turned=shot("turned")
@@ -110,6 +114,10 @@ def exercise(work, size, method, module, app_id, resize, reflex, unavailable):
             send(("size",width,height))
             restored=shot("restored")
             assert region(delivered,width,panel)==region(restored,width,panel)
+        if reflex and not unavailable:
+            # Close as soon as the paused title reports On. No screenshot or
+            # gameplay event should be necessary to apply the driver's mode.
+            switch_latency()
         report=finish()
     (work/f"{height}.json").write_text(json.dumps(report,indent=2),encoding="utf-8")
     direct=report["reconstruction"]
