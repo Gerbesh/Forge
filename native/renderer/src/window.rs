@@ -465,7 +465,8 @@ impl Gpu {
             .map(|s| (s.output.texture.width(), s.output.texture.height()))
             .ok_or("Missing frame")?;
         let dst = (f.width, f.height);
-        if !self.submitted || src != source_size.unwrap_or(dst) {
+        let recompose = !self.submitted;
+        if src != source_size.unwrap_or(dst) {
             return Err("No matching direct frame".into());
         }
         if let Some(t) = temporal {
@@ -497,13 +498,33 @@ impl Gpu {
             })
             .map_err(|e| e.to_string())?
         };
-        self.prepare_compositor(shader)?;
-        let s = self.surface.as_ref().unwrap();
-        if self.screen.as_ref().is_none_or(|p| {
+        let resize = self.screen.as_ref().is_none_or(|p| {
             (p.result.texture.width(), p.result.texture.height()) != dst
                 || p.atlas.texture.width() != f.atlas_width.max(1)
                 || p.atlas.texture.height() != f.atlas_height.max(1)
-        }) {
+        });
+        // Offscreen overlay comparisons can use an already resolved frame.
+        // Validate before touching compositor resources or the stored history.
+        if recompose {
+            let history = self
+                .screen
+                .as_ref()
+                .filter(|s| s.swap.is_none())
+                .and_then(|s| s.temporal.as_ref());
+            if !f.handle.is_null()
+                || native.is_some()
+                || resize
+                || self.programs.as_ref().is_none_or(|p| p.shader != shader)
+                || !history
+                    .zip(temporal)
+                    .is_some_and(|(h, t)| h.matches_current(t, src))
+            {
+                return Err("No matching direct frame".into());
+            }
+        }
+        self.prepare_compositor(shader)?;
+        let s = self.surface.as_ref().unwrap();
+        if resize || self.screen.is_none() {
             self.screen = None;
             self.screen = Some(Screen::new(self, f, self.programs.as_ref().unwrap()));
         }
@@ -679,7 +700,8 @@ impl Gpu {
             let history = screen.temporal.as_mut().unwrap();
             // No world graph was submitted on a retained frame. Reusing the
             // resolved image avoids repeatedly weighting one jitter phase.
-            reused = self.present_timing.graph.is_none() && history.can_reuse(t, src);
+            reused =
+                recompose || (self.present_timing.graph.is_none() && history.can_reuse(t, src));
             if reused {
                 Some(history.retained(t))
             } else {

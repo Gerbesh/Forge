@@ -120,6 +120,8 @@ internal static class TemporalTests
                 other.SetScene(exposed);
                 Frame(other);
                 History("other owner",false);
+                try { r.PresentScaled(w,h,0); throw new Exception("composited another owner's frame"); }
+                catch (InvalidOperationException) {}
                 Frame(r);
                 History("interrupted history",false);
                 Frame(r);
@@ -142,6 +144,18 @@ internal static class TemporalTests
             Frame(r,marked:true);
             Require(Rgb(mark)==0xff00ff && Rgb(mark-4)==left && Rgb(mark+4)==right,
                 "single output-pixel HUD marker blurred or moved");
+            // Recompose the same submission without the HUD. A second resolve
+            // would replace accumulated edges with the latest jitter sample.
+            var marked=pixels.AsSpan(0,w*h*4).ToArray();
+            try { r.PresentScaled(w+16,h+9,0); throw new Exception("resized a consumed frame"); }
+            catch (InvalidOperationException) {}
+            try { r.PresentScaled(w,h,0,pixelShader:"return vec4f(0.);"); throw new Exception("replaced a consumed compositor"); }
+            catch (InvalidOperationException) {}
+            r.PresentScaled(w,h,0);
+            r.Capture(pixels.AsSpan(0,marked.Length));
+            Require(Rgb(mark)!=0xff00ff && pixels.AsSpan(0,mark).SequenceEqual(marked.AsSpan(0,mark))
+                && pixels.AsSpan(mark+4,marked.Length-mark-4).SequenceEqual(marked.AsSpan(mark+4)),
+                "recomposing the HUD changed the resolved world");
             Frame(r);
             Require(Rgb(mark)==clean,"HUD retained in world history");
         }

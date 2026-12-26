@@ -114,6 +114,14 @@ impl Reconstruction {
         }
     }
 
+    // A second composition of the very same submission must not advance TAA.
+    pub fn matches_current(&self, frame: &Frame, src: (u32, u32)) -> bool {
+        self.token != 0
+            && self.token == frame.current
+            && self.offset == frame.offset
+            && self.visibility.size == src
+    }
+
     pub fn can_reuse(&self, frame: &Frame, src: (u32, u32)) -> bool {
         self.token != 0
             && self.token == frame.previous
