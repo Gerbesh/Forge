@@ -103,7 +103,7 @@ internal sealed partial class Player
 
     protected override void OnMouseCaptureChanged(EventArgs e)
     {
-        if (regionStart!=null && !Capture) ExitRegion();
+        if (!Capture && (regionStart!=null || sketch is { Dragging:true })) CloseTools();
         base.OnMouseCaptureChanged(e);
     }
 

@@ -50,7 +50,11 @@ internal sealed partial class Player
             refresh = false;
         }
         view.Draw(g, dest);
-        if (dev && showRoute) Route(g, actor);
+        if (dev && showRoute
+#if !PLAYER
+            && sketch==null
+#endif
+        ) Route(g, actor);
         if (dev && showPose && actor.TryGetProperty("pose",out var bones)) PoseOverlay(g,bones);
         var before = g.Save();
         g.TranslateTransform(ox, oy); g.ScaleTransform(scale, scale);
@@ -277,7 +281,8 @@ internal sealed partial class Player
             Dot(pos, 756, 8, Ink);
             string timeline=seek.HasValue ? T("history") : T("timeline");
 #if !PLAYER
-            timeline+=Design.Locale=="ru"?"     ·     F6  Область":"     ·     F6  Region";
+            timeline+=Design.Locale=="ru"?"   ·   F6  Область":"   ·   F6  Region";
+            if (World is IGridRouteEditor) timeline+=Design.Locale=="ru"?"   ·   F7  Путь":"   ·   F7  Draw path";
 #endif
             TextAt(timeline, 375, 727, 12, Quiet, false, 430, 21);
             Button(seek.HasValue ? T("live") : T("snapshot") + "    S", 1081, 734, 149, 45, () => { if (seek.HasValue) { ToLive(); Changed(); } else Snapshot(); });

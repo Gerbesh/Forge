@@ -64,7 +64,7 @@ internal sealed partial class Player : Form
 #if !PLAYER
         if (host != null) channel = new Bridge(host.Root, session.Name, this, a =>
         {
-            if (a.Op is "reload" or "command" or "simulate" or "fork" or "switch") ExitRegion();
+            if (a.Op is "reload" or "command" or "simulate" or "fork" or "switch") CloseTools();
             if (a.Op == "reload")
             {
                 if (a.Has("branch")) throw new ArgumentException("Reload applies to the whole session");
@@ -104,7 +104,7 @@ internal sealed partial class Player : Form
     void Changed()
     {
 #if !PLAYER
-        ExitRegion();
+        CloseTools();
 #endif
         refresh = true;
         Invalidate();
@@ -123,7 +123,7 @@ internal sealed partial class Player : Form
         double seconds = watch.Elapsed.TotalSeconds; watch.Restart();
         if (note != "" && Environment.TickCount64 > clearNote) { note = ""; Invalidate(); }
 #if !PLAYER
-        if (measuring) return;
+        if (measuring || sketch != null) return;
 #endif
         ReadControllers();
         if (paused) return;
@@ -224,6 +224,11 @@ internal sealed partial class Player : Form
     {
         UseDevice(Device.Keyboard);
 #if !PLAYER
+        if (sketch != null)
+        {
+            Guard(()=>StartStroke(e));
+            return;
+        }
         if (measuring)
         {
             if (e.Button==MouseButtons.Left) BeginRegion(e.Location);
@@ -237,6 +242,11 @@ internal sealed partial class Player : Form
     protected override void OnMouseMove(MouseEventArgs e)
     {
 #if !PLAYER
+        if (sketch != null)
+        {
+            if (sketch.Dragging) Guard(()=>ExtendStroke(e.Location));
+            return;
+        }
         if (measuring) { MoveRegion(e.Location); return; }
 #endif
         if (dragging) { angle += (e.X - lastMouse.X) * .007f; lastMouse = e.Location; Changed(); }
@@ -246,6 +256,16 @@ internal sealed partial class Player : Form
     protected override void OnMouseUp(MouseEventArgs e)
     {
 #if !PLAYER
+        if (sketch != null)
+        {
+            if (e.Button==MouseButtons.Left && sketch.Dragging)
+            {
+                Guard(()=>ExtendStroke(e.Location));
+                sketch.Dragging=false;
+                Capture=false;
+            }
+            return;
+        }
         if (measuring)
         {
             if (e.Button==MouseButtons.Left) Guard(()=>EndRegion(e.Location));
@@ -258,7 +278,7 @@ internal sealed partial class Player : Form
     protected override void OnMouseWheel(MouseEventArgs e)
     {
 #if !PLAYER
-        if (measuring) return;
+        if (measuring || sketch != null) return;
 #endif
         Wheel(Math.Sign(e.Delta));
         base.OnMouseWheel(e);
@@ -271,7 +291,7 @@ internal sealed partial class Player : Form
         {
             UseDevice(Device.Keyboard);
 #if !PLAYER
-            if (RegionKey(e)) return;
+            if (RouteKey(e) || RegionKey(e)) return;
 #endif
             switch (e.KeyCode)
             {
@@ -319,6 +339,7 @@ internal sealed partial class Player : Form
         PaintBoard(e.Graphics, ClientSize.Width, ClientSize.Height);
 #if !PLAYER
         DrawRegion(e.Graphics);
+        DrawSketch(e.Graphics);
 #endif
     }
     internal static object Preview(Session s, Host h, int w, int height, Args a)
@@ -347,7 +368,7 @@ internal sealed partial class Player : Form
 #if PLAYER
         var overlay = new FrameOverlay(bmp.Width,bmp.Height,path => bmp.Save(path,System.Drawing.Imaging.ImageFormat.Png));
 #else
-        var overlay = RegionCapture(bmp,g);
+        var overlay = sketch == null ? RegionCapture(bmp,g) : SketchCapture(bmp,g);
 #endif
         return Frames.Store(session, h.State, World, view, angle, zoom, selected, overlay, viewport, elements.ToArray());
     }

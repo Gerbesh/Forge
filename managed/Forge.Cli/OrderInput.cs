@@ -61,6 +61,7 @@ internal sealed partial class Player
     {
 #if !PLAYER
         ExitRegion();
+        if (sketch is { Dragging:true }) CloseTools();
 #endif
         contact.Cancel();
         controllers.Reset();
@@ -74,8 +75,9 @@ internal sealed partial class Player
         // Suppress OS auto-repeat for the commit key, including repeats after a state change.
         if (m.Msg==0x100 && m.WParam==(nint)Keys.Enter && (m.LParam.ToInt64() & (1L<<30))!=0) return;
 #if !PLAYER
-        if (m.Msg==0x100 && m.WParam==(nint)Keys.F6 && (m.LParam.ToInt64() & (1L<<30))!=0) return;
-        if (measuring && m.Msg is Down or Update or Up or CaptureChanged) return;
+        if (m.Msg==0x100 && (m.WParam==(nint)Keys.F6 || m.WParam==(nint)Keys.F7) &&
+            (m.LParam.ToInt64() & (1L<<30))!=0) return;
+        if ((measuring || sketch!=null) && m.Msg is Down or Update or Up or CaptureChanged) return;
 #endif
         if (m.Msg is Down or Update or Up or CaptureChanged)
         {

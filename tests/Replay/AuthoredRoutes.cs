@@ -24,6 +24,8 @@ internal static partial class Program
             var preview = editor.PreviewRoute(via);
             Check(preview.BlockedBy == new Cell(0,0) && preview.Path.Last() == new Cell(-1,0)
                 && preview.Path.Contains(via[0]) && preview.Path.Contains(via[1]), "Preview missed the obstruction.");
+            Check(preview.BeyondObstacle[0] == new Cell(0,0) && preview.BeyondObstacle.Contains(via[^1])
+                && preview.BeyondObstacle[^1] == preview.Goal, "Missing hypothetical path through gate.");
             Check(Observe(s.Game) == before && s.Revision == 0, "Preview committed a delivery.");
             foreach (var bad in new Cell[][] { [new(-4,1)], [new(6,0),new(2,0)], [new(100,0)] })
             {

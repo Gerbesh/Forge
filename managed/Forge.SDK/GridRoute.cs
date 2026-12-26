@@ -57,4 +57,9 @@ public interface IGridRouteEditor
     RoutePreview PreviewRoute(IReadOnlyList<Cell> via);
 }
 
-public sealed record RoutePreview(Vector3 Start, Cell[] Path, Cell Goal, Cell? BlockedBy);
+public sealed record RoutePreview(Vector3 Start, Cell[] Path, Cell Goal, Cell? BlockedBy)
+{
+    /// <summary>Hypothetical suffix starting at the obstacle if it were removed.
+    /// The simulation must follow only Path while the obstacle remains.</summary>
+    public Cell[] BeyondObstacle { get; init; } = [];
+}

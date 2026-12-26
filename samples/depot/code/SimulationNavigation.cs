@@ -82,9 +82,17 @@ public sealed partial class World
         Plan();
     }
 
-    internal Forge.RoutePreview Preview() => new(new(CourierX, 0, CourierZ),
-        _route.Select(c => new Forge.Cell(c.X,c.Z)).ToArray(), new(Goal.X,Goal.Z),
-        _obstructed ? new Forge.Cell(_box.X,_box.Z) : null);
+    internal Forge.RoutePreview Preview()
+    {
+        static Forge.Cell Grid(Cell c) => new(c.X, c.Z);
+        var goal = _leg == Leg.None && _from == Pickup ? Destination : Goal;
+        return new(new(CourierX, 0, CourierZ), _route.Select(Grid).ToArray(), Grid(goal),
+            _obstructed ? Grid(_box) : null)
+        {
+            BeyondObstacle = _obstructed ? SearchRoute(illustrate: true).Path
+                .SkipWhile(i => i != _box.Index()).Select(i => Grid(Cell.At(i))).ToArray() : []
+        };
+    }
 
     private void Plan(bool restoring = false)
     {
@@ -121,11 +129,11 @@ public sealed partial class World
 
     // The sample owns passability, order-specific tie breaks and the reason for a
     // blockage. The selected solver sees only an immutable four-neighbor grid query.
-    private Search SearchRoute()
+    private Search SearchRoute(bool illustrate = false)
     {
         var start = PlanningStart;
         bool positiveZ = ((_seed ^ Order) & 1) == 0;
-        if (_cachedSearch is { } cached && cached.Start == start && cached.Goal == Goal
+        if (!illustrate && _cachedSearch is { } cached && cached.Start == start && cached.Goal == Goal
             && cached.Box == _box && cached.PositiveZ == positiveZ)
             return cached;
 
@@ -139,9 +147,11 @@ public sealed partial class World
         {
             if (current == target) return;
             // Do not complete an order on the way to an intermediate point.
-            bool Floor(int index) => (index != finish || target.Index() == finish) && IsFloor(Cell.At(index));
+            bool finalSegment = target == Goal;
+            bool ignoreCrate = illustrate && obstructed;
+            bool Floor(int index) => (index != finish || finalSegment) && IsFloor(Cell.At(index));
             var query = new Forge.GridQuery(Width, Height, current.Index(), target.Index(),
-                index => index != crate && Floor(index), positiveZ);
+                index => (ignoreCrate || index != crate) && Floor(index), positiveZ);
             var result = _navigation.Search(query);
             expanded += result.Expanded;
             if (result.Cells is null)
@@ -159,11 +169,13 @@ public sealed partial class World
         foreach (var point in _via)
         {
             Segment(point);
-            if (obstructed) break;
+            if (obstructed && !illustrate) break;
         }
-        if (!obstructed) Segment(Goal);
-        return _cachedSearch = new(start, Goal, _box, positiveZ, segments?.ToArray() ?? path,
+        if (!obstructed || illustrate) Segment(Goal);
+        var search = new Search(start, Goal, _box, positiveZ, segments?.ToArray() ?? path,
             obstructed, expanded, fallbackExpanded);
+        if (!illustrate) _cachedSearch = search;
+        return search;
     }
 
     // Report the query from the current planning cell, even after restoring mid-stride.
