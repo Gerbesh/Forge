@@ -52,6 +52,47 @@ def validate(trace):
         recorded = sum(r["wallMs"] > threshold for r in rows)
         require(type(trace[key]) is int and recorded == min(trace[key], len(rows)) and trace[key] <= n)
     require(trace["over33"] >= trace["over50"])
+    # Optional in older traces and absent when the host recorded no picks.
+    picks = trace.get("picks")
+    if picks is not None:
+        require(type(picks) is dict)
+        for key in ("presented", "hits", "superseded", "unpresented"):
+            require(type(picks[key]) is int and picks[key] >= 0)
+        count = picks["presented"]
+        samples = picks["slowest"]
+        require(picks["hits"] <= count <= n and type(samples) is list)
+        require(len(samples) == min(count, len(rows)))
+        retained = {r["frame"]: r for r in rows}
+        previous = math.inf
+        picked = set()
+        for sample in samples:
+            frame, wall = sample["frame"], sample["wallMs"]
+            require(type(frame) is int and 1 <= frame <= n and frame not in picked)
+            picked.add(frame)
+            require(sample["tick"] is None or type(sample["tick"]) is int)
+            require(type(sample["hit"]) is bool and number(wall))
+            age = sample["queueMs"]
+            require(age is None or type(age) is int and 0 <= age <= 2147483647)
+            lookup, response = sample["lookupMs"], sample["toPresentMs"]
+            require(number(lookup) and number(response) and lookup <= response <= min(previous, wall))
+            previous = response
+            if frame in retained:
+                require(retained[frame]["tick"] == sample["tick"] and close(retained[frame]["wallMs"], wall))
+            else:
+                require(wall <= rows[-1]["wallMs"] + 1e-6)
+        omitted = count - len(samples)
+        require(0 <= picks["hits"] - sum(row["hit"] for row in samples) <= omitted)
+        if count:
+            lookup, response = picks["meanLookupMs"], picks["meanToPresentMs"]
+            require(number(lookup) and number(response) and lookup <= response)
+            # Omitted responses are no slower than the shortest retained one.
+            extra = response * count - sum(r["toPresentMs"] for r in samples)
+            extra_lookup = lookup * count - sum(r["lookupMs"] for r in samples)
+            tolerance = max(1e-6, response * count * 1e-9)
+            require(-tolerance <= extra <= previous * omitted + tolerance)
+            require(-tolerance <= extra_lookup <= extra + tolerance)
+        else:
+            require(picks["meanLookupMs"] is None and picks["meanToPresentMs"] is None)
     return trace
 
 

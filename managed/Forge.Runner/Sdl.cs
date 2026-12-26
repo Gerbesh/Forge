@@ -36,6 +36,7 @@ internal static class Sdl
     internal struct Event
     {
         [FieldOffset(0)] public uint Type;
+        [FieldOffset(4)] public uint Timestamp;
         [FieldOffset(12)] public byte WindowEvent;
         [FieldOffset(13)] public byte Repeat;
         [FieldOffset(16)] public byte Button;
@@ -57,6 +58,7 @@ internal static class Sdl
     [DllImport(Video)] internal static extern void SDL_GetWindowSize(nint window, out int width, out int height);
     [DllImport(Video)] internal static extern void SDL_SetWindowMinimumSize(nint window, int width, int height);
     [DllImport(Video)] internal static extern void SDL_DestroyWindow(nint window);
+    [DllImport(Video)] internal static extern uint SDL_GetTicks();
     [DllImport(Video)] internal static extern int SDL_PollEvent(out Event ev);
     [DllImport(Video)] internal static extern int SDL_WaitEventTimeout(out Event ev, int ms);
     [DllImport(Video)] internal static extern nint SDL_CreateRenderer(nint window, int index, uint flags);

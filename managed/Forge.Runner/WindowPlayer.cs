@@ -56,6 +56,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
 
     readonly View view = new() { Design = project.Design };
     readonly Stopwatch clock = new();
+    FrameTimeline? trace;
     IGame Game => session.Game;
     StudioDesign Design => project.Design;
     string T(string id) => Design.Text(id);
@@ -84,8 +85,9 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
         using var bottom = new StreamingLayer(renderer);
         Check(SDL_SetRenderDrawColor(renderer, 6, 13, 18, 255));
         sound.Observe(Game, session.Branch, false);
-        var trace = keep == 0 ? null : new FrameTimeline(Enum.GetNames<Phase>(), keep);
+        trace = keep == 0 ? null : new FrameTimeline(Enum.GetNames<Phase>(), keep);
         trace?.Start();
+        string pickMarker = "";
         while (!quit)
         {
             if (!paused)
@@ -156,9 +158,10 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
                     trace?.Mark((int)Phase.Screenshot);
                 }
                 SDL_RenderPresent(renderer);
-                trace?.Mark((int)Phase.Present);
+                if (trace?.MarkPresented((int)Phase.Present) == true)
+                    pickMarker = $"   /   [#{frames + 1}]";
                 frames++;
-                SDL_SetWindowTitle(window, $"{Game.Info.Name}   /   {session.Branch}   /   {T("step")} {Game.Tick}   /  Forge");
+                SDL_SetWindowTitle(window, $"{Game.Info.Name}   /   {session.Branch}{pickMarker}   /   {T("step")} {Game.Tick}   /  Forge");
                 if (frames == 1) host.Save();
                 trace?.Mark((int)Phase.Checkpoint);
                 trace?.Finish(Game.Tick);
@@ -177,6 +180,8 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
                 trace?.Mark((int)Phase.Events);
             }
         }
+        // A quit in the same event batch as a pick has no following swap.
+        trace?.RestartInterval();
         host.Save();
         return new { project = project.Id, session.Name, session.Branch, tick = Game.Tick, hash = Game.Hash(),
             score = Game.Score, frames, commands, width, height, screenshots, device = View.Device, audio = sound.Report(),
@@ -232,7 +237,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
             case 0x401 when windowWidth > 0 && windowHeight > 0 && frames > 0:
                 int x = (int)((long)e.X * width / windowWidth), y = (int)((long)e.Y * height / windowHeight);
                 if (e.Button == 3 && viewport.Contains(x, y) && !Game.Flat) dragging = true;
-                if (e.Button == 1) Click(x, y);
+                if (e.Button == 1) Click(x, y, e.Timestamp);
                 break;
             case 0x402 when e.Button == 3: dragging = false; break;
             case 0x403: Zoom(e.Direction == 1 ? -e.Wheel : e.Wheel); break;
@@ -267,12 +272,17 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
 
     void Zoom(int steps) { zoom = Math.Clamp(zoom + steps * .1f, .65f, 2.4f); redraw = true; }
 
-    void Click(int x, int y)
+    void Click(int x, int y, uint timestamp)
     {
         if (controls.Hit(x - footer.X, y - footer.Y) is string control) { Control(control); return; }
         if (order.Hit(x - panel.X, y - panel.Y) is string action) { Issue(new Input(action)); return; }
         if (!viewport.Contains(x, y)) return;
+        // SDL timestamps use a wrapping millisecond clock. Keep it separate
+        // from the higher-resolution lookup and presentation intervals.
+        int age = trace != null && timestamp != 0 ? unchecked((int)(SDL_GetTicks() - timestamp)) : -1;
+        long start = trace == null ? 0 : Stopwatch.GetTimestamp();
         uint id = view.Pick(x - viewport.X, y - viewport.Y);
+        trace?.RecordPick(start, Stopwatch.GetTimestamp(), id != 0, age < 0 ? null : age);
         if (Game.PickAction(id) is Input immediate) { Issue(immediate); return; }
         redraw = true;
         notice = null;

@@ -5,7 +5,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
 <title>Forge · Время кадра</title>
 <style>
-*{box-sizing:border-box}
+*{box-sizing:border-box}[hidden]{display:none!important}
 body{margin:0;background:#f2f4f6;color:#182c3f;font:15px/1.45 system-ui,sans-serif;font-variant-numeric:tabular-nums}
 main{max-width:1450px;margin:auto;padding:32px 4vw}header,.row,.key{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
 h1,h2,p{margin:0}h1{font-size:32px;letter-spacing:-.7px}h2{font-size:19px}
@@ -17,6 +17,12 @@ select{max-width:100%}#run{max-width:min(86vw,580px)}label{display:grid;gap:4px}
 .stats{border-radius:16px;background:#152f42;color:white;display:grid;grid-template-columns:repeat(5,1fr);margin:22px 0;padding:20px;gap:14px}
 .stats small{color:#bbcedc}.stats strong{font-size:25px;display:block;font-weight:600}.stats div{padding:0 12px}
 #long{color:#ffcb8f}section{border:1px solid #dfe5e9;padding:22px;border-radius:15px;background:white;min-width:0}
+#pickPanel{margin-bottom:18px}
+#pickPanel p{margin-top:5px}
+#pickPanel .runtime{margin:16px 0 0;padding:14px 16px;background:#edf6f5;border-radius:10px;grid-template-columns:repeat(auto-fit,minmax(158px,1fr));align-items:center}
+#pickPanel .runtime b{font-size:20px;color:#0a7065}
+#pickPanel .runtime button{justify-self:end}
+#pickPanel label{max-width:100%}#pickPanel select{min-width:0}
 .grid{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:18px}
 .list{overflow:auto;max-height:540px;margin:12px -4px 0;padding:4px;scrollbar-color:#b1c6cd transparent}
 .frame{display:grid;grid-template-columns:72px 92px 1fr 85px;gap:10px;align-items:center;width:100%;text-align:left;background:white;border:1px solid transparent;padding:8px}
@@ -47,6 +53,19 @@ footer{padding:16px 0}#detail{overflow-wrap:anywhere}
 <div><small>Дольше 33 мс</small><strong id="over33"></strong></div>
 <div><small>Дольше 50 мс</small><strong id="over50"></strong></div>
 </div>
+<section id="pickPanel" hidden>
+<div class="row"><div><h2>Выбор в сцене</h2><p id="pickStats"></p></div>
+<label id="pickLabel"><span class="label">Отклик от долгого к быстрому</span><select id="pick"></select></label></div>
+<div class="runtime" id="pickValues" aria-live="polite">
+<div><small>Очередь SDL</small><b id="queue"></b></div>
+<div><small>Чтение ID</small><b id="lookup"></b></div>
+<div><small>До показа</small><b id="response"></b></div>
+<div><small>Весь кадр</small><b id="pickWall"></b></div>
+<div><small>До показа в среднем</small><b id="meanResponse"></b></div>
+<button id="inspect">Фазы кадра ↓</button><small id="missing">Фазы не сохранены</small>
+</div>
+<p id="pickHint">От начала чтения ID до возврата из функции показа кадра. Время в очереди SDL учтено отдельно. Задержка монитора не измеряется.</p>
+</section>
 <div class="grid">
 <section>
 <div class="row"><h2>Долгие кадры</h2><select aria-label="Сортировка" id="order"><option value="slow">По длительности</option><option value="time">По времени начала</option></select></div>
@@ -104,8 +123,35 @@ function choose(r){
   put('gc',ms(r.gcPauseMs));put('jit',ms(r.jitMs));put('alloc',fmt(r.allocatedBytes/1024,1)+' КиБ');
   put('world',ms(r.gpuWorldMs));put('screen',ms(r.gpuScreenMs));put('gens',[r.gen0,r.gen1,r.gen2].join(' / '));
 }
+function showPicks(t){
+  const p=t.picks,select=el('pick');
+  el('pickPanel').hidden=!p;
+  select.replaceChildren();
+  select.onchange=el('inspect').onclick=null;
+  if(!p)return;
+  put('pickStats','Показано '+fmt(p.presented,0)+'　·　Попаданий '+fmt(p.hits,0)+'　·　Заменено до показа '+fmt(p.superseded,0)+'　·　Без показа '+fmt(p.unpresented,0));
+  const empty=!p.slowest.length;
+  el('pickLabel').hidden=el('pickValues').hidden=el('pickHint').hidden=empty;
+  if(empty)return;
+  p.slowest.forEach((s,i)=>select.add(new Option('№ '+s.frame+'　·　'+(s.hit?'Объект':'Фон')+'　·　'+ms(s.toPresentMs),i)));
+  put('meanResponse',ms(p.meanToPresentMs));
+  select.onchange=()=>{
+    const s=p.slowest[select.selectedIndex],row=t.slowest.find(r=>r.frame===s.frame);
+    put('queue',s.queueMs==null?'—':fmt(s.queueMs,0)+' мс');
+    put('lookup',fmt(s.lookupMs*1000,1)+' мкс');
+    put('response',ms(s.toPresentMs));put('pickWall',ms(s.wallMs));
+    el('inspect').hidden=!row;el('missing').hidden=!!row;
+    el('inspect').onclick=row?()=>{
+      choose(row);
+      el('list').querySelector('[aria-pressed=true]').scrollIntoView({block:'nearest'});
+      el('detail').scrollIntoView({block:'nearest'});
+    }:null;
+  };
+  select.onchange();
+}
 function draw(reset){
   const t=data[+el('run').value].trace,peak=t.slowest[0];
+  if(reset)showPicks(t);
   const rows=t.slowest.slice();
   if(el('order').value==='time')rows.sort((a,b)=>a.frame-b.frame);
   put('count',fmt(t.frames,0));put('average',ms(t.elapsedMs/t.frames));put('long',ms(peak.wallMs));

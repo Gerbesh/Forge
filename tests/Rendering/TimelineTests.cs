@@ -1,4 +1,5 @@
 using Forge;
+using System.Diagnostics;
 
 static class TimelineTests
 {
@@ -12,6 +13,62 @@ static class TimelineTests
         try { action(); }
         catch (T) { return; }
         throw new Exception("Expected " + typeof(T).Name);
+    }
+
+    static void CheckPicks()
+    {
+        var t = new FrameTimeline(["input","swap"], 1);
+        Reject<InvalidOperationException>(() => t.RecordPick(0,0,false));
+        t.Start();
+        long first = Stopwatch.GetTimestamp();
+        Reject<ArgumentOutOfRangeException>(() => t.RecordPick(first,first-1,true));
+        Reject<ArgumentOutOfRangeException>(() => t.RecordPick(first,long.MaxValue,true));
+        Reject<ArgumentOutOfRangeException>(() => t.RecordPick(first,first,true,-1));
+        Task.Run(() => Reject<InvalidOperationException>(() => t.RecordPick(first,first,true))).GetAwaiter().GetResult();
+        t.RecordPick(first,first,true,100);
+        t.RestartInterval();
+        Reject<ArgumentOutOfRangeException>(() => t.RecordPick(first,first,true));
+        first = Stopwatch.GetTimestamp();
+        t.RecordPick(first,first,false);
+        t.Finish(null); // No presentation, for example a headless interval.
+        var skipped = t.Report().Picks;
+        Check(skipped is { Presented: 0, Unpresented: 2, MeanToPresentMs: null, MeanLookupMs: null }
+            && skipped.Slowest.Length == 0, "discarded picks");
+        first = Stopwatch.GetTimestamp();
+        t.RecordPick(first,first,false,5);
+        long start = Stopwatch.GetTimestamp();
+        t.RecordPick(start,Stopwatch.GetTimestamp(),true,12);
+        t.Mark(0);
+        Thread.Sleep(8);
+        t.MarkPresented(1);
+        Reject<InvalidOperationException>(() => t.MarkPresented(1));
+        Reject<InvalidOperationException>(() => t.RecordPick(start,start,false));
+        Thread.Sleep(4);
+        t.Finish(17);
+        var picked = t.Report().Picks!;
+        var s = picked.Slowest.Single();
+        Check(s is { Frame: 2, Tick: 17, Hit: true, QueueMs: 12 }
+            && s.LookupMs <= s.ToPresentMs && s.ToPresentMs < s.WallMs &&
+            picked.MeanToPresentMs == s.ToPresentMs && picked.MeanLookupMs == s.LookupMs,
+            "presentation excludes bookkeeping and queue age");
+        // Evict the full frame without relying on fixed scheduler delays.
+        Thread.Sleep(TimeSpan.FromMilliseconds(Math.Ceiling(s.WallMs) + 2));
+        t.Finish(18);
+        var evicted = t.Report();
+        Check(evicted.Picks.Slowest.Single() == s && evicted.Slowest.Single().Frame != s.Frame,
+            "pick survives eviction of its frame");
+        using var buffer = new StringWriter();
+        t.WriteHtml(buffer,"picks");
+        Check(buffer.ToString().Contains("\"queueMs\":12"), "pick data omitted from HTML");
+        start = Stopwatch.GetTimestamp();
+        t.RecordPick(start,start,false);
+        t.MarkPresented(1);
+        t.Finish(19);
+        var all = t.Report().Picks;
+        Check(all is { Presented: 2, Superseded: 1, Unpresented: 2, Hits: 1 }
+            && all.MeanToPresentMs <= all.Slowest.Single().ToPresentMs
+            && all.Slowest.Single().ToPresentMs >= s.ToPresentMs && picked.Presented == 1,
+            "independent pick statistics");
     }
 
     public static void Run()
@@ -106,12 +163,28 @@ static class TimelineTests
             item.GetProperty("trace").GetProperty("phasesMs").GetProperty(unsafeName).GetDouble() == 0 &&
             item.GetProperty("trace").GetProperty("frames").GetInt32() == 2, "embedded session");
 
+        Check(report.Picks == null, "synthetic input");
+        CheckPicks();
         var hot = new FrameTimeline(["loop"], 1);
         hot.Start();
         for (int i = 0; i < 128; i++) { hot.Mark(0); hot.Finish(i); }
         long bytes = GC.GetAllocatedBytesForCurrentThread();
         for (int i = 0; i < 1000; i++) { hot.Mark(0); hot.Finish(i); }
         Check(GC.GetAllocatedBytesForCurrentThread() == bytes, "per-frame allocation");
-        Console.WriteLine("Frame timeline: phase totals, thresholds, thread affinity, bounded retention, GPU tickets, resume, embedded HTML and zero hot-loop allocations passed");
+        void Pick()
+        {
+            long start = Stopwatch.GetTimestamp();
+            hot.RecordPick(start,Stopwatch.GetTimestamp(),false);
+            hot.MarkPresented(0);
+            hot.Finish(null);
+        }
+        for (int i=0; i<128; i++) Pick();
+        bytes = GC.GetAllocatedBytesForCurrentThread();
+        for (int i=0; i<1000; i++) Pick();
+        Check(GC.GetAllocatedBytesForCurrentThread()==bytes, "per-pick allocation");
+        var picks = hot.Report().Picks;
+        Check(picks.Presented==1128 && picks.Hits==0 && picks.Slowest.Single().QueueMs==null,
+            "unavailable queue age and bounded retention");
+        Console.WriteLine("Frame timeline: phases, thresholds, bounded frame and pick retention, GPU tickets, resume, embedded HTML and zero hot-loop allocations passed");
     }
 }

@@ -15,12 +15,16 @@ public sealed record SlowFrame(
 public sealed record FrameTimelineReport(
     long Frames, double ElapsedMs, double BudgetMs, long OverBudget, long Over33, long Over50,
     Dictionary<string, double> PhasesMs, double UnmarkedMs,
-    long AllocatedBytes, double GcPauseMs, double JitMs, SlowFrame[] Slowest);
+    long AllocatedBytes, double GcPauseMs, double JitMs, SlowFrame[] Slowest)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public PickReport? Picks { get; init; }
+}
 
 /// <summary>Bounded profiler for one frame loop. No per-frame allocations, I/O or GPU waits.
 /// Call Start once. Each Finish ends one interval and immediately begins the next.
 /// Take the report outside the measured interval.</summary>
-public sealed class FrameTimeline
+public sealed partial class FrameTimeline
 {
     readonly record struct Counts(long Bytes, long Paused, int Gen0, int Gen1, int Gen2, long Jit)
     {
@@ -61,6 +65,7 @@ public sealed class FrameTimeline
         totals = new long[names.Length];
         saved = new long[names.Length * capacity];
         entries = new Entry[capacity];
+        picks = new PickTiming[capacity];
     }
 
     static double Ms(long ticks) => ticks * (1000d / Stopwatch.Frequency);
@@ -79,6 +84,7 @@ public sealed class FrameTimeline
     public void RestartInterval()
     {
         CheckThread();
+        DiscardPick();
         Array.Clear(phases);
         previous = Counts.Read();
         begin = last = Stopwatch.GetTimestamp();
@@ -113,6 +119,8 @@ public sealed class FrameTimeline
         long now = Stopwatch.GetTimestamp(), ticks = now - begin;
         double ms = Ms(ticks);
         frames++;
+        if (pendingPick.HasValue) FinishPick(tick, ms);
+        presentedAt = null;
         if (ms > budgetMs) overBudget++;
         if (ms > 33) over33++;
         if (ms > 50) over50++;
@@ -208,6 +216,7 @@ public sealed class FrameTimeline
         }
         return new(frames, Ms(elapsed), budgetMs, overBudget, over33, over50,
             Breakdown(totals, 0), Ms(unmarked), allocated, RuntimeMs(paused), RuntimeMs(jit),
-            rows.OrderByDescending(row => row.WallMs).ThenBy(row => row.Frame).ToArray());
+            rows.OrderByDescending(row => row.WallMs).ThenBy(row => row.Frame).ToArray())
+        { Picks = PickSnapshot() };
     }
 }
