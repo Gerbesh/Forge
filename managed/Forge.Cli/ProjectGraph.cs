@@ -158,26 +158,59 @@ internal static class ProjectGraph
         }
     }
 
-    public static object Validate(string root)
+    public static object Validate(string root) => new Binding(root).Validate();
+
+    // Pin the catalog and its resolved edges to a running instance. An editor may
+    // change or even break the source files before the next successful reload.
+    internal sealed class Binding
     {
-        var index = new Index(root);
-        index.Build();
-        if (index.Errors.Count != 0) throw new InvalidDataException(string.Join(Environment.NewLine, index.Errors));
-        return new
+        readonly Index index;
+        readonly string root;
+        readonly string? failure;
+
+        public Binding(string root)
         {
-            status = index.Status,
-            index.Version,
-            entities = index.Nodes.Count,
-            links = index.Nodes.Values.Sum(n => n.Links.Count),
-            resourceEdges = index.Resources.EdgeCount,
-            index.Warnings
-        };
+            this.root = root;
+            index = new Index(root);
+            try { index.Build(); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+            {
+                failure = ex.Message;
+            }
+        }
+
+        public object Validate()
+        {
+            if (failure != null) throw new InvalidDataException(failure);
+            if (index.Errors.Count != 0) throw new InvalidDataException(string.Join(Environment.NewLine, index.Errors));
+            return new
+            {
+                status = index.Status,
+                index.Version,
+                entities = index.Nodes.Count,
+                links = index.Nodes.Values.Sum(n => n.Links.Count),
+                resourceEdges = index.Resources.EdgeCount,
+                index.Warnings
+            };
+        }
+
+        public object Context(IGame game, string branch, string key, string contract, bool checkWorkspace)
+        {
+            if (failure != null) throw new InvalidDataException(failure);
+            string workspace = "current";
+            if (checkWorkspace)
+            {
+                var current = new Binding(root);
+                if (current.failure != null) workspace = "unavailable";
+                else if (index.Version != current.index.Version || !index.Errors.SequenceEqual(current.index.Errors))
+                    workspace = "modified";
+            }
+            return Describe(index, game, branch, key, contract, workspace);
+        }
     }
 
-    public static object Context(string root, IGame game, string branch, string key)
+    static object Describe(Index index, IGame game, string branch, string key, string contract, string workspace)
     {
-        var index = new Index(root);
-        index.Build();
         var n = uint.TryParse(key, out uint id) ? index.Nodes.Values.FirstOrDefault(e => e.Definition.Id == id)
             : index.Nodes.GetValueOrDefault(key);
         if (n == null) throw new ArgumentException($"Entity '{key}' not found in entities/");
@@ -195,10 +228,12 @@ internal static class ProjectGraph
             related = e.Related.Select(k => new { key = k, id = k == null ? null : index.Nodes.GetValueOrDefault(k)?.Definition.Id }),
             referencedBy = index.Nodes.Values.Where(other => other.Definition.Related.Contains(e.Key)).Select(other => other.Definition.Key),
             tests,
-            testSelection = index.Status == "declared" && tests.Length != 0 ? "declaredCandidates" : "runFullSuite",
+            testSelection = workspace == "current" && index.Status == "declared" && tests.Length != 0 ? "declaredCandidates" : "runFullSuite",
             coverage = new
             {
                 status = index.Status,
+                contract,
+                workspace,
                 index.Version,
                 index.Packaged,
                 index.Errors,

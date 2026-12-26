@@ -70,17 +70,20 @@ def exercise(root,render):
     assert not (root/'line/.forge/sessions').exists()
     call('capture','--ui',*dest,ok=False)
     requests=[('initialize',{'protocolVersion':'2025-11-25'}),('tools/list',{}),
-              ('tools/call',{'name':'forge_inspect_world','arguments':{}})]
+              ('tools/call',{'name':'forge_inspect_world','arguments':{}}),
+              ('tools/call',{'name':'forge_context','arguments':{'entity':'line.tram'}})]
     if render:
         for opts in (dict(shading="deferred",view="light",bloom="on"),{}):
             requests.append(('tools/call',dict(name='forge_capture',arguments=opts)))
     lines=''.join(json.dumps(dict(jsonrpc='2.0',method=method,params=p,id=i))+'\n'
                   for i,(method,p) in enumerate(requests))
     replies=subprocess.run([*cli,'mcp',*dest],input=lines.encode(),capture_output=True,check=True,cwd=root,timeout=60)
-    _,catalog,state,*frames=[json.loads(line)['result'] for line in replies.stdout.splitlines()]
+    _,catalog,state,context,*frames=[json.loads(line)['result'] for line in replies.stdout.splitlines()]
     names={t['name'] for t in catalog['tools']}
     assert len(names)==14 and 'forge_capture' in names and 'forge_capture_ui' not in names
     assert state['structuredContent']['branch']=='market'
+    coverage=context['structuredContent']['coverage']
+    assert coverage['workspace']=='current' and len(coverage['contract'])==64
     captures=[]
     assert '--shading' in call('design','--shading','unknown',*dest,ok=False)['error']
     assert '3D' in call('design','--shading','deferred','--project','orbit',ok=False)['error']

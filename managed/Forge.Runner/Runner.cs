@@ -70,6 +70,7 @@ internal static class Runner
         return WithSession(project,args,(s,host) =>
         {
             if (args.Get("branch") is string start) s.Switch(start);
+            host.PinCatalog();
             return new Mcp(s.Game.Actions).Run(parts=>host.Execute(new Args(parts)));
         });
     }

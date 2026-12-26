@@ -4,6 +4,8 @@ internal sealed partial class Host
 {
     string? undoRoot;
     Preferences? undoSettings;
+    ProjectGraph.Binding? binding, undoBinding;
+    public void PinCatalog() => binding = new ProjectGraph.Binding(Root);
     string Frozen(Project project) => Path.Combine(state, "versions", project.Contract);
 
     void Freeze(Project current)
@@ -26,6 +28,7 @@ internal sealed partial class Host
     {
         p.Design.Validate(s.Game);
         Freeze(p);
+        PinCatalog();
         Save();
     }
 
@@ -43,9 +46,13 @@ internal sealed partial class Host
             if (next.Id != before.Id || next.Seed != s.Seed || next.Hz != s.Hz)
                 throw new InvalidDataException("A change of game ID, clock or seed requires a new session");
             bool changed = next.Contract != p.Contract;
+            var nextBinding = undo ? undoBinding : fromSource ? new ProjectGraph.Binding(Root) : binding;
+            // Editing a GLB alone does not change the installed contract until reimport.
+            if (fromSource && !undo && (Directory.Exists(Path.Combine(Root, "entities")) ||
+                Directory.Exists(Path.Combine(Frozen(before), "entities"))))
+                nextBinding!.Validate();
             if (changed)
             {
-                if (!undo && Directory.Exists(Path.Combine(root, "entities"))) ProjectGraph.Validate(root);
                 Freeze(next);
                 Save();
                 string dir = Frozen(before);
@@ -63,7 +70,13 @@ internal sealed partial class Host
                 v.Render(game, 1920, 1080, game.Info.Actor);
                 if (v.Triangles == 0) throw new InvalidDataException("Empty preview");
             }, file);
-            if (changed) { undoRoot = Frozen(before); undoSettings = before.Design.Overrides; }
+            if (changed)
+            {
+                undoRoot = Frozen(before);
+                undoSettings = before.Design.Overrides;
+                undoBinding = binding;
+            }
+            binding = nextBinding;
             p = next;
             before.Dispose();
             return new { ok = true, changed, previous = before.Contract, contract = p.Contract, backup, design = p.Design.Report, world = s.Report() };

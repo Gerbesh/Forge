@@ -1,6 +1,7 @@
 """Change code, lighting, language and navigation in one isolated Windows session."""
 import json
 import hashlib
+import os
 from pathlib import Path
 import tempfile
 import time
@@ -38,7 +39,9 @@ def main():
         call("snapshot","held")
         evidence["initialHash"]=carried["hash"]
         with ExitStack() as cleanup:
-            desktop=Desktop(cleanup,"1920x1080")
+            resolution=os.environ.get("FORGE_QA_RESOLUTION","1920x1080")
+            assert resolution in ("1920x1080","2560x1440")
+            desktop=Desktop(cleanup,resolution)
             def live(*args,ok=True):
                 return call(*args,"--live",ok=ok)
             def stable():
@@ -54,7 +57,7 @@ def main():
                         window=desktop.window(player)
                         if window:
                             break
-                    assert window and desktop.size(window)==(1920,1080)
+                    assert window and desktop.size(window)==tuple(map(int,resolution.split("x")))
                     assert stable()["contract"]==jobs[0]["contract"]
                     def key(vk):
                         require(desktop.post(window,0x100,vk,1))
@@ -76,8 +79,22 @@ def main():
                     assert digest(before,"maps.br")==digest(sunset,"maps.br")
                     evidence["switches"]=["locale","navigation","route","comparison","light"]
 
+                    # View-only changes must preserve source edges even when the host uses frozen data.
+                    context=live("context","7")
+                    pinned=context["coverage"]
+                    assert not pinned["packaged"] and context["tests"],pinned
+                    assert pinned["workspace"]=="current" and pinned["contract"]==jobs[0]["contract"]
+                    model=root/"models/rack.glb"
+                    original=model.read_bytes()
+                    model.write_bytes(original+b"!")
+                    assert "stale modelSource" in live("reload",ok=False)["error"]
+                    assert stable()["contract"]==jobs[0]["contract"]
+                    model.write_bytes(original)
+
                     # Invalid visual edits must never reach the live renderer.
                     for name,field,value,error in [
+                        ("animations/courier.json","footLift",1,"footLift"),
+                        ("materials/courier.json","trim","#XYZ","trim"),
                         ("ui/order.json","focus",["clear","clear","block"],"focus"),
                         ("localization/en.json","dispatch","Dispatch "*28,"overflow"),
                         ("materials/lighting.json","day",[1,1,1,1,1,1,1,-1],"preset"),
@@ -90,10 +107,36 @@ def main():
                         fail=live("reload",ok=False)
                         assert error in fail["error"],fail
                         assert stable()["design"]["light"]=="dusk"
+                        active=live("context","7")
+                        assert active["coverage"]["version"]==pinned["version"]
+                        assert active["coverage"]["workspace"]=="modified" and active["testSelection"]=="runFullSuite"
                         assert digest(live("capture","--ui"))==digest(sunset)
                         file.write_bytes(original)
 
                     baseline=live("capture")
+                    # Apply a material and motion together on a paused pose. Undo restores both the
+                    # previous inspector and image, even while the workspace still contains the edit.
+                    palette=root/"materials/courier.json"
+                    gait=root/"animations/courier.json"
+                    paint,walk=palette.read_bytes(),gait.read_bytes()
+                    palette.write_text(json.dumps(dict(json.loads(paint),jacket="#FF3441")))
+                    gait.write_text(json.dumps(dict(json.loads(walk),footLift=.08,headSway=.12)))
+                    edit=live("reload","--locale","en","--light","dusk","--navigation","astar")
+                    current=live("context","7")
+                    assert current["coverage"]["contract"]==edit["contract"]==stable()["contract"]
+                    assert current["coverage"]["workspace"]=="current" and current["coverage"]["version"]!=pinned["version"]
+                    assert current["instance"]["pose"]!=context["instance"]["pose"]
+                    assert digest(live("capture"))!=digest(baseline)
+                    assert live("reload","--undo")["contract"]==pinned["contract"]
+                    previous=live("context","7")
+                    assert previous["instance"]==context["instance"] and previous["coverage"]["version"]==pinned["version"]
+                    assert previous["coverage"]["workspace"]=="modified"
+                    assert digest(live("capture"))==digest(baseline)
+                    palette.write_bytes(paint)
+                    gait.write_bytes(walk)
+                    assert live("context","7")["coverage"]==pinned
+                    evidence["courierRollback"]=True
+
                     shader=root/"shaders/grade.wgsl"
                     original=shader.read_bytes()
                     shader.write_text("return vec3f(1.0, 0.3, 0.08) * rgb;",encoding="utf-8")
@@ -132,7 +175,7 @@ def main():
                     assert "mismatch" in live("reload",ok=False)["error"]
                     assert stable()["contract"]==result["contract"]
                     source_file.write_bytes(saved)
-                    evidence["rejected"]=["focus","overflow","light","incompatible world"]
+                    evidence["rejected"]=["stale model","footLift","trim","focus","overflow","light","incompatible world"]
                     assert live("inspect","world")["world"]["carrying"]
                     old=live("inspect","pixel",before["pixels"]["7"]["x"],before["pixels"]["7"]["y"],
                              "--frame",before["frame"])

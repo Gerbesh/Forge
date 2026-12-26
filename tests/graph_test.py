@@ -1,9 +1,56 @@
 """Conservative project context under renames, deleted files and rapid edits."""
-from integration import ROOT, invoke
+from integration import CLI, ROOT, invoke
+import subprocess
 from pathlib import Path
 import tempfile
 import json
 import os
+
+
+def pinned_catalog(project):
+    # A long-lived game MCP process must keep its snapshot when the editor modifies
+    # a link, deletes the original dependency, or writes an incomplete catalog.
+    with subprocess.Popen([CLI,'mcp','--project',project,'--session','pinned'],cwd=ROOT,
+                          stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,encoding='utf-8',
+                          creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0)) as child:
+        seq=0
+        def ask(method,params):
+            nonlocal seq
+            seq+=1
+            child.stdin.write(json.dumps(dict(id=seq,jsonrpc='2.0',method=method,params=params))+'\n')
+            child.stdin.flush()
+            result=json.loads(child.stdout.readline())
+            assert result['id']==seq and 'result' in result,result
+            return result['result']
+        def context():
+            response=ask('tools/call',dict(name='forge_context',arguments={'entity':'7'}))
+            assert not response['isError'],response
+            return response['structuredContent']
+        try:
+            ask('initialize',dict(protocolVersion='2025-11-25',capabilities={},clientInfo=dict(name='graph',version='1')))
+            child.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
+            initial=context()
+            assert initial['coverage']['workspace']=='current'
+            for path,modified,status in [
+                ('assets/courier/look.json',b'{"schema":1}', 'modified'),
+                ('animations/courier.json',None,'modified'),
+                ('entities/courier.json',b'{','unavailable')
+            ]:
+                file=project/path
+                data=file.read_bytes()
+                if modified is None:
+                    file.unlink()
+                else:
+                    file.write_bytes(modified)
+                active=context()
+                assert active['coverage']['workspace']==status and active['testSelection']=='runFullSuite'
+                assert active['coverage']['version']==initial['coverage']['version']
+                assert active['resources']==initial['resources'] and active['instance']==initial['instance']
+                file.write_bytes(data)
+                assert context()==initial
+        finally:
+            child.stdin.close()
+            assert child.wait(timeout=10)==0
 
 
 def main():
@@ -19,6 +66,7 @@ def main():
             count+=1
             return invoke(*args,'--session',f'check{count}',project=project,ok=ok)
 
+        pinned_catalog(project)
         rack=do('context','depot.rack')
         assert {e['kind']:e['status'] for e in rack['resources']}=={
             'modelSource':'located','placement':'located','geometry':'located'}

@@ -103,7 +103,11 @@ internal static class Program
             using var s = new Session(p.Create, p.Contract, name, p.Hz, p.Seed, file);
             var host = new Host(p, s, state, file);
             if (cfg.Get("branch") is string start && cfg.Op is "run" or "mcp") s.Switch(start);
-            if (cfg.Op == "mcp") return new Mcp(s.Game.Actions).Run(a => host.Execute(new Args(a)));
+            if (cfg.Op == "mcp")
+            {
+                host.PinCatalog();
+                return new Mcp(s.Game.Actions).Run(a => host.Execute(new Args(a)));
+            }
             if (cfg.Op == "run")
             {
                 ApplicationConfiguration.Initialize();
@@ -201,7 +205,8 @@ internal sealed partial class Host(Project p, Session s, string state, string fi
                 if (a.Has("ui")) throw new NotSupportedException("UI captures require Forge Studio on Windows");
 #endif
                 return Frames.Capture(s, state, w, h, p.Design.ForCapture(a), a.Int("angle", 0) * MathF.PI / 180, Math.Clamp(a.Int("zoom", 100), 30, 400) / 100f, layers: a.Layers);
-            case "context": return ProjectGraph.Context(p.Root, s.Game, s.Branch, a[1]);
+            case "context": return (binding ?? new ProjectGraph.Binding(p.Root))
+                .Context(s.Game, s.Branch, a[1], p.Contract, binding != null);
             case "validate": return ProjectGraph.Validate(p.Root);
             case "profile": case "benchmark": return Profile.Run(p, s, a);
             default: throw new ArgumentException("Unknown command " + a.Op);
