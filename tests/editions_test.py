@@ -8,8 +8,10 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"tools"))
 import editions as ed
+import export_editions
 
 ch = ed.ch
+dn = ed.distribution_notices
 
 
 def fixture(root, name):
@@ -19,20 +21,31 @@ def fixture(root, name):
     for binary in ed.MODULES.values():
         (folder/binary).write_bytes(pe)
     (folder/"forge_modules.dll").write_bytes(pe)
-    for value in ("ForgePlayer.dll", "Game.dll", "Forge.SDK.dll", "notices/Forge-LICENSE.txt",
-                  "notices/RUST-NOTICES.txt"):
+    for value in ("ForgePlayer.dll", "Game.dll", "Forge.SDK.dll"):
         (folder/value).parent.mkdir(exist_ok=True)
         (folder/value).write_bytes(b"fixture")
     for value in ("ui/order.json", "materials/lighting.json", "localization/ru.json", "localization/en.json",
                   "ForgePlayer.runtimeconfig.json"):
         (folder/value).parent.mkdir(exist_ok=True)
         ch.write(folder/value, {})
-    ch.write(folder/"ForgePlayer.deps.json", {"runtimeTarget": {"name": ".NETCoreApp,Version=v10.0/win-x64"}})
+    deps = folder/"ForgePlayer.deps.json"
+    ch.write(deps, {"runtimeTarget": {"name": ".NETCoreApp,Version=v10.0/win-x64"},
+                    "libraries": {f"runtimepack.{p}/10.0.0": {} for p in dn.RUNTIME_FILES}})
+    notices = folder/"notices"
+    notices.mkdir()
+    (notices/dn.FORGE).write_bytes((ch.ROOT/"LICENSE").read_bytes())
+    for notice in dn.RUST_FILES:
+        (notices/notice).write_bytes(b"fixture")
+    for package, names in dn.RUNTIME_FILES.items():
+        for notice in names:
+            (notices/f"{package}-{notice}").write_bytes(b"fixture")
+    ch.write(notices/dn.INDEX, dn.component_index(notices, deps))
     (folder/"game.toml").write_text(f'[game]\nid="{name.lower()}"\nversion="0.3.0"\nengine="0.3.0"\n')
     files = ch.inventory(folder)
     contract = ed.contract(folder, files)
     ch.write(folder/"build.json", {"development": False, "project": name.lower(), "exe": "ForgePlayer.exe",
-                                   "files": len(files) + 1, "contract": contract})
+                                   "files": len(files) + 1, "contract": contract,
+                                   "noticesSha256": ch.digest(notices/dn.INDEX).upper()})
     if name == "Depot":
         saved = root/"Studio/.forge/sessions/comparison"
         saved.mkdir(parents=True)
@@ -45,6 +58,8 @@ class Editions(unittest.TestCase):
         temp = tempfile.TemporaryDirectory(dir=ch.safe_folder(ch.ROOT/".work", create=True), prefix="edition-")
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+        # The real locked crates are checked separately by notices_test.py.
+        self.enterContext(patch.object(dn.notices, "verify_rust"))
         self.enterContext(patch.object(ch, "CHANNELS", self.root/"channels"))
         self.source = self.root/"Forge-0.3.0"
         self.source.mkdir()
@@ -79,12 +94,45 @@ class Editions(unittest.TestCase):
             self.assertTrue(ch.read(game/f"localization/{language}.json")["aurora"])
         self.assertNotEqual(ch.read(game/"build.json")["contract"], ch.read(self.source/"Depot/build.json")["contract"])
 
+    def test_export_checks_previously_prepared_players(self):
+        data = ed.rehearse(self.source)
+        report = self.root/"report.json"
+        ch.write(report, data)
+        (self.root/".work").mkdir()
+        (self.root/"out").mkdir()
+        with patch.object(ch, "ROOT", self.root):
+            with patch.object(dn.notices, "verify_rust", side_effect=ValueError("Stale Rust inventory")):
+                with self.assertRaisesRegex(ValueError, "Stale Rust"):
+                    export_editions.export(report)
+                self.assertEqual(list((self.root/"out").iterdir()), [])
+            self.assertEqual(len(export_editions.export(report)["packages"]), 4)
+
     def test_preflight_has_no_side_effects(self):
         for args in (("linux-x64", []), ("windows-x64", ["studio"]), ("windows-arm64", ["wgpu"])):
             with self.assertRaises(ValueError):
                 ed.prepare(self.source, *args)
         (self.source/"Depot/forge_renderer.dll").write_bytes(b"MZ" + bytes(70))
         with self.assertRaisesRegex(ValueError, "x64"):
+            ed.prepare(self.source)
+        self.assertFalse(ch.CHANNELS.exists())
+
+    def test_changed_notice_stops_preflight(self):
+        for name in ("RUST-NOTICES.txt", dn.INDEX, "microsoft.windowsdesktop.app.runtime.win-x64-LICENSE"):
+            path = self.source/"Depot/notices"/name
+            original = path.read_bytes()
+            path.write_bytes(b"corrupt")
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "(?i)notice"):
+                ed.prepare(self.source)
+            path.write_bytes(original)
+        self.assertFalse(ch.CHANNELS.exists())
+
+    def test_runtime_identity_stops_preflight(self):
+        path = self.source/"Depot/ForgePlayer.deps.json"
+        data = ch.read(path)
+        key = next(iter(data["libraries"]))
+        data["libraries"][key.replace("/10.0.0", "/10.0.1")] = data["libraries"].pop(key)
+        path.write_bytes(ch.canonical(data))
+        with self.assertRaisesRegex(ValueError, "runtime"):
             ed.prepare(self.source)
         self.assertFalse(ch.CHANNELS.exists())
 

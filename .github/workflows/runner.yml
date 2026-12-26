@@ -17,6 +17,10 @@ on:
       - 'third_party/rust/**'
       - 'tools/notices.py'
       - 'tests/notices_test.py'
+      - 'tests/editions_test.py'
+      - 'tools/distribution_notices.py'
+      - 'tools/editions.py'
+      - 'tools/export_editions.py'
       - 'tools/build_runner.py'
       - 'tools/triage.py'
       - 'tools/frame_inspector.*'
@@ -66,6 +70,9 @@ jobs:
       - name: Verify pinned Windows dependency notices offline
         if: runner.os == 'Windows'
         run: python -B tests/notices_test.py
+      - name: Check Windows edition preflight, export and rollback
+        if: runner.os == 'Windows'
+        run: python -B tests/editions_test.py
       - name: Check responsive layout, focus, bindings and UI rendering
         run: dotnet run --project tests/UiLayout -c Release -- ${{ runner.os == 'Linux' && '--render' || '' }}
       - name: Check UI clipping, alpha and coverage on software Vulkan

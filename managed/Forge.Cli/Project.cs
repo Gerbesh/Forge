@@ -148,11 +148,42 @@ internal sealed class Project : IDisposable
         }
         return output;
     }
+    static Dictionary<string, byte[]> ReadNotices(string from, string exe)
+    {
+        var folder = Path.Combine(from, "notices");
+        var index = File.ReadAllBytes(Path.Combine(folder, "components.json"));
+        using var doc = JsonDocument.Parse(index);
+        var root = doc.RootElement;
+        var deps = File.ReadAllBytes(Path.Combine(from, Path.ChangeExtension(exe, ".deps.json")));
+        if (root.GetProperty("schema").GetString() != "forge.notices.v1" ||
+            root.GetProperty("target").GetString() != "x86_64-pc-windows-msvc" ||
+            !Wire.Digest(deps).Equals(root.GetProperty("depsSha256").GetString(), StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Rebuild the runtime and its notice index together.");
+        var files = root.GetProperty("files");
+        string[] required = ["Forge-LICENSE.txt", "RUST-NOTICES.txt", "rust-dependencies.json",
+            "microsoft.netcore.app.runtime.win-x64-LICENSE.TXT",
+            "microsoft.netcore.app.runtime.win-x64-THIRD-PARTY-NOTICES.TXT",
+            "microsoft.windowsdesktop.app.runtime.win-x64-LICENSE"];
+        if (files.EnumerateObject().Count() != required.Length ||
+            Directory.EnumerateFileSystemEntries(folder).Count() != required.Length + 1)
+            throw new InvalidDataException("Unexpected files in the notice directory.");
+        var result = new Dictionary<string, byte[]> { ["components.json"] = index };
+        foreach (var name in required)
+        {
+            var bytes = File.ReadAllBytes(Path.Combine(folder, name));
+            if (bytes.Length == 0 || !files.TryGetProperty(name, out var sha) ||
+                !Wire.Digest(bytes).Equals(sha.GetString(), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException($"Missing or invalid notice {name}.");
+            result.Add(name, bytes);
+        }
+        return result;
+    }
     public object Package(bool development)
     {
         string from = development ? Home : Path.GetFullPath(Path.Combine(Home, "..", "player"));
         string exe = development ? "forge.exe" : "ForgePlayer.exe";
         if (!File.Exists(Path.Combine(from, exe))) throw new FileNotFoundException("Build the player using python tools/build.py --player");
+        var notices = ReadNotices(from, exe);
         string parent = Path.Combine(Root, "dist", development ? "dev" : "windows-x64");
         string dest = Path.Combine(parent, Contract[..12] + "-" + Guid.NewGuid().ToString("N")[..6]);
         Directory.CreateDirectory(dest);
@@ -164,10 +195,13 @@ internal sealed class Project : IDisposable
         File.Copy(Path.Combine(Root, "game.toml"), Path.Combine(dest, "game.toml"));
         foreach (string d in ContentFolders)
             if (Directory.Exists(Path.Combine(Root, d))) Copy(Path.Combine(Root, d), Path.Combine(dest, d));
-        if (Directory.Exists(Path.Combine(from, "notices"))) Copy(Path.Combine(from, "notices"), Path.Combine(dest, "notices"));
+        Directory.CreateDirectory(Path.Combine(dest, "notices"));
+        foreach (var (name, data) in notices)
+            File.WriteAllBytes(Path.Combine(dest, "notices", name), data);
+        string noticesSha256 = Wire.Digest(notices["components.json"]);
         if (development) File.WriteAllText(Path.Combine(dest, "Play.cmd"), "@echo off\r\n\"%~dp0forge.exe\" run --project \"%~dp0.\"\r\n");
         var files = Directory.EnumerateFiles(dest, "*", SearchOption.AllDirectories).Count() + 1;
-        var report = new { project = Id, development, contract = Contract, exe, files };
+        var report = new { project = Id, development, contract = Contract, exe, files, noticesSha256 };
         Wire.Atomic(Path.Combine(dest, "build.json"), JsonSerializer.SerializeToUtf8Bytes(report, Wire.Json));
         return new { project = Id, development, contract = Contract, exe = Path.Combine(dest, exe), files };
     }

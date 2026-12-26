@@ -12,9 +12,9 @@ import tempfile
 import tomllib
 
 if __package__:
-    from . import channel as ch
+    from . import channel as ch, distribution_notices
 else:
-    import channel as ch
+    import channel as ch, distribution_notices
 
 ROOT = ch.ROOT
 CONFIG = ROOT/"samples/editions"
@@ -107,8 +107,7 @@ def inspect_game(folder, project):
     require(meta["contract"] == contract(folder, entries), f"Invalid content contract for {project}")
     require(ch.VERSION.fullmatch(game["version"]) and ch.VERSION.fullmatch(game["engine"]), "Invalid game version")
     licenses = sorted(p for p in entries if p.startswith("notices/"))
-    require({"notices/Forge-LICENSE.txt", "notices/RUST-NOTICES.txt"} <= set(licenses),
-            f"Missing notices for {project}")
+    distribution_notices.verify_package(folder, "ForgePlayer.exe")
     return {"project": project, "gameVersion": game["version"], "engine": game["engine"],
             "contract": meta["contract"], "licenses": licenses, "files": entries}
 

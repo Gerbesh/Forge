@@ -10,6 +10,11 @@ import sys
 import tempfile
 import zipfile
 
+if __package__:
+    from . import distribution_notices
+else:
+    import distribution_notices
+
 ROOT = Path(__file__).resolve().parents[1]
 SAMPLE = ROOT / 'samples/depot'
 EXE = ROOT / 'out/cli/forge.exe'
@@ -211,6 +216,8 @@ def main():
         sample_sources(SAMPLE, root/'Studio')
         shutil.copytree(EXE.parent/'templates', root/'Studio/templates')
         shutil.copy2(ROOT/'docs/START.txt',root/'START.txt')
+        for folder in ('Studio','Depot','Cleanup','Orbit','Line'):
+            distribution_notices.verify_package(root/folder, 'forge.exe' if folder == 'Studio' else 'ForgePlayer.exe')
         smoke(root, Path(work)/'profile')
         shutil.copytree(root, dest, ignore=shutil.ignore_patterns('*.lock'))
     with zipfile.ZipFile(archive, 'x', zipfile.ZIP_DEFLATED, compresslevel=3) as z:

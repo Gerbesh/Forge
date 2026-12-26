@@ -8,6 +8,7 @@ import zipfile
 
 import channel as ch
 from editions import verify_package
+import distribution_notices
 
 
 def export(report):
@@ -22,9 +23,11 @@ def export(report):
         staging=Path(work)/'export'
         staging.mkdir()
         for kind in ['Demo','Full','Playtest','aurora']:
-            verify_package(root,data,kind)
+            package=verify_package(root,data,kind)
             archive=staging/f'Forge-{version}-{kind}.zip'
             source=root/'packages'/kind
+            for mount in package["players"]:
+                distribution_notices.verify_package(source/'players'/mount, "ForgePlayer.exe")
             files=ch.files(source)
             with zipfile.ZipFile(archive,'x',zipfile.ZIP_DEFLATED,compresslevel=2) as z:
                 for name in files:
