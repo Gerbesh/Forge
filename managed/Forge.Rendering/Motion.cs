@@ -70,8 +70,15 @@ public sealed partial class FrameRenderer
     }
 
     MotionHistory? history;
+    bool motionRequested;
     ulong motionToken;
     static long nextMotionToken;
+
+    void UpdateMotionMode()
+    {
+        if(motionRequested || temporal)history??=new();
+        else { history=null; motionToken=0; }
+    }
 
     /// <summary>Produce GPU-resident opaque motion in Draw and Submit.
     /// History advances on successful renders, never on a picking replay.</summary>
@@ -80,8 +87,8 @@ public sealed partial class FrameRenderer
         get => history!=null;
         set
         {
-            if(value) history??=new();
-            else { history=null; motionToken=0; }
+            motionRequested=value;
+            UpdateMotionMode();
         }
     }
     /// <summary>Display motion direction and speed in place of scene colour.</summary>
@@ -99,6 +106,7 @@ public sealed partial class FrameRenderer
     public void ResetMotionHistory()
     {
         motionToken=0;
+        phase=0;
         if(history!=null)history.Origin=default;
     }
 

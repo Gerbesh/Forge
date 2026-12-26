@@ -1,4 +1,6 @@
 //! Frame dependencies. Stable C timer IDs are independent of execution order.
+pub const VIEW: u32 = 0x7f;
+pub const UNSMOOTHED: u32 = 1 << 7;
 pub const FLAT: u32 = 1 << 8;
 pub const BLOOM: u32 = 1 << 9;
 pub const SHADOW_FLAGS: u32 = 1 << 10;
@@ -41,10 +43,10 @@ impl FrameGraph {
             order: [Composite; PASS_COUNT],
             len: 0,
             flat: flags & FLAT != 0,
-            bloom: flags & BLOOM != 0 && flags & 0xff == 0,
+            bloom: flags & BLOOM != 0 && flags & VIEW == 0,
             deferred: flags & (DEFERRED | FLAT) == DEFERRED,
         };
-        graph.visit(if flags & (0xff | FOCUS) == FOCUS {
+        graph.visit(if flags & (VIEW | FOCUS) == FOCUS {
             Focus
         } else {
             Composite
@@ -113,6 +115,10 @@ mod tests {
     #[test]
     fn schedules_only_dependencies_and_maps_queries_to_abi() {
         let graph = FrameGraph::compile(BLOOM);
+        assert_eq!(
+            graph.stages(),
+            FrameGraph::compile(BLOOM | UNSMOOTHED).stages()
+        );
         assert_eq!(
             graph.stages(),
             &[Shadow, Geometry, Extract, Horizontal, Vertical, Composite]

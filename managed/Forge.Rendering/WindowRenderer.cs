@@ -78,7 +78,7 @@ public sealed partial class FrameRenderer
 
     /// <summary>Upscale the submitted world on the GPU. HUD, foreground, quads and
     /// Capture use output pixels. Project, ReadPicking and IdAt use world pixels.
-    /// Equal sizes take the original, pixel-exact path.</summary>
+    /// Equal sizes take the pixel-exact path unless temporal reconstruction is enabled.</summary>
     public unsafe void PresentScaled(int outputWidth,int outputHeight,nint handle, bool sync=false,
         ReadOnlySpan<byte> hud=default,ReadOnlySpan<OverlayQuad> quads=default, string pixelShader="",
         ReadOnlySpan<byte> atlas=default, int atlasWidth=0,int atlasHeight=0,ulong atlasRevision=0,
@@ -115,7 +115,12 @@ public sealed partial class FrameRenderer
             var frame=new WindowFrame { Handle=handle, Width=outputWidth,Height=outputHeight,Sync=sync?1:0,
                 Quads=sprites,Count=quads.Length,Shader=code,ShaderLength=pixelBytes.Length,
                 Atlas=texels,AtlasWidth=atlasWidth,AtlasHeight=atlasHeight,AtlasRevision=atlasRevision,Hud=overlay };
-            CheckWindow(outputWidth!=Width || outputHeight!=Height
+            var sample=submittedTemporal;
+            sample.Debug=DebugTemporal?1u:0u;
+            CheckWindow(sample.Current!=0
+                ? forge_renderer_present_temporal(&frame,Width,Height,filtered?0:hudRevision,
+                    filtered?filter:null,filtered?filterBytes.Length:0,filtered?front:null,filtered?args:null,&sample)
+                : outputWidth!=Width || outputHeight!=Height
                 ? forge_renderer_present_scaled(&frame,Width,Height,filtered?0:hudRevision,
                     filtered?filter:null,filtered?filterBytes.Length:0,filtered?front:null,filtered?args:null)
                 : filtered ? forge_renderer_present_filtered(&frame,filter,filterBytes.Length,front,args)

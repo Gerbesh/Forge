@@ -772,11 +772,12 @@ pub unsafe extern "C" fn forge_render_motion(
             return Err("Invalid 3D world transform".into());
         }
         if normal_visibility.is_null() != diffuse_peak.is_null()
-            || (!diffuse_peak.is_null() && flags & (graph::FLAT | gpu::DIRECT | 0xff) != 0)
+            || (!diffuse_peak.is_null() && flags & (graph::FLAT | gpu::DIRECT | graph::VIEW) != 0)
         {
             return Err("Both diagnostic planes require an offscreen 3D color frame".into());
         }
-        let allowed = 0xff
+        let allowed = graph::VIEW
+            | graph::UNSMOOTHED
             | gpu::DIRECT
             | graph::INVERSE_SQUARE
             | graph::REVERSED_Z
@@ -789,7 +790,7 @@ pub unsafe extern "C" fn forge_render_motion(
         if flags & !allowed != 0
             || (flags & graph::FLAT != 0
                 && flags & (graph::SHADOW_FLAGS | graph::REVERSED_Z | graph::DEFERRED) != 0)
-            || flags & 0xff > 4
+            || flags & graph::VIEW > 4
             || grade_len > 16384
             || (grade_len != 0 && grade.is_null())
         {

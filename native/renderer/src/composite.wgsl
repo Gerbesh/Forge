@@ -12,6 +12,8 @@ struct Scene {
     grade_parameters: vec4f,
     lens: vec4f,
     disk: vec4f,
+    tile_masks: array<vec4u,512>,
+    filters: vec4f,
 };
 @group(0) @binding(0) var<uniform> scene: Scene;
 @group(0) @binding(1) var color: texture_2d<f32>;
@@ -62,6 +64,7 @@ fn luma(c: vec3f) -> f32 {
 }
 fn smooth_edges(uv: vec2f, texel: vec2f) -> vec3f {
     let c = sample_rgb(uv);
+    if(scene.filters.x>0.){return c;}
     let nw = luma(sample_rgb(uv - texel));
     let ne = luma(sample_rgb(uv + texel * vec2f(1.,-1.)));
     let sw = luma(sample_rgb(uv + texel * vec2f(-1.,1.)));

@@ -313,7 +313,7 @@ fn capture(w: u32, h: u32, flags: u32, tint: [f32; 3], grade: &str) -> Capture {
         let expected = match pass {
             0 => flags & graph::FLAT == 0,
             1 | 2 => true,
-            3..=5 => flags & graph::BLOOM != 0 && flags & 0xff == 0,
+            3..=5 => flags & graph::BLOOM != 0 && flags & graph::VIEW == 0,
             7 => flags & graph::DEFERRED != 0,
             _ => false,
         };

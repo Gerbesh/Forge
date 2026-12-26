@@ -31,7 +31,9 @@ int32_t forge_render_lit(uint32_t width, uint32_t height,
                          const float *view_projection, uint8_t *bgra,
                          uint32_t *ids, float *depth, const float *lighting);
 
-/* Low byte: 0 color, 1 normals, 2 depth, 3 AO, 4 lighting. Bit 8: flat XY pass.
+/* Bits 0-6: 0 color, 1 normals, 2 depth, 3 AO, 4 lighting.
+   Bit 7: skip spatial edge smoothing, e.g. before temporal reconstruction.
+   Bit 8: flat XY pass.
    Bit 9: quarter-resolution bloom (color only).
    Bit 10: opt-in 3D shadow flags in the high bits of ForgeVertex.id.
    0x80000000 hides a caster from color, depth and picking. 0x40000000
@@ -221,6 +223,20 @@ int32_t forge_renderer_present_filtered(const ForgeWindowFrame *frame,
 int32_t forge_renderer_present_scaled(const ForgeWindowFrame *frame,
         uint32_t world_width, uint32_t world_height, uint64_t hud_revision,
         const uint8_t *code, uint32_t length, const uint8_t *foreground, const float params[16]);
+/* Reconstruct before compositing, at the exact output dimensions. current
+   identifies the submitted motion plane. previous identifies the frame used
+   for that motion, or 0 on a cut. Both camera matrices include their own
+   raster displacement in scene pixels (right and down positive, +/-0.5).
+   debug=1 shows accepted history as green and rejected samples as red. */
+typedef struct {
+    uint64_t current, previous;
+    float offset[2];
+    uint32_t debug;
+} ForgeTemporal;
+int32_t forge_renderer_present_temporal(const ForgeWindowFrame *frame,
+        uint32_t world_width, uint32_t world_height, uint64_t hud_revision,
+        const uint8_t *code, uint32_t length, const uint8_t *foreground, const float params[16],
+        const ForgeTemporal *temporal);
 int32_t forge_renderer_capture(uint8_t *bgra, uint32_t width, uint32_t height);
 void forge_renderer_detach(void);
 /* One outstanding RGBA8 preview per device. A newer request supersedes it.

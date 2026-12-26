@@ -326,11 +326,13 @@ try
         renderer.Grade="grade_alpha=1.; return vec3f(0.);";
         const string pattern="if(kind==7u){return vec4f(uv,0.,1.);} return vec4f(0.,0.,1.,1.);";
         var planeView=Matrix4x4.CreateLookAt(center+new Vector3(3,10,8),center,Vector3.UnitY);
+        foreach (bool temporal in new[] { false, true })
         foreach (var (matrix, reversed) in new[] {
             (camera,false), (planeView*reverse,true),
             (planeView*Matrix4x4.CreateOrthographic(24,16,.5f,60),false) })
-        foreach (int percent in new[]{100,50,67,77,85,100})
+        foreach (int percent in temporal ? new[]{67,67,100,100} : new[]{100,50,67,77,85,100})
         {
+            renderer.TemporalReconstruction=temporal;
             renderer.ReversedZ=reversed;
             int rw=w*percent/100,rh=h*percent/100;
             renderer.Submit(rw,rh,matrix);
@@ -346,10 +348,11 @@ try
                 var sample=renderer.Project(front+new Vector3(6*(i*.01f-.5f),0,6*(j*.01f-.5f)));
                 int at=((int)(sample.Y*h/rh)*w+(int)(sample.X*w/rw))*4;
                 if(captured[at]!=0 || Math.Abs(captured[at+2]-2.55f*i)>2 || Math.Abs(captured[at+1]-2.55f*j)>2)
-                    throw new Exception($"World overlay registration or occlusion at {sample}, reversed={reversed}, {percent}%");
+                    throw new Exception($"World overlay registration or occlusion at {sample}, reversed={reversed}, {percent}% temporal={temporal}");
             }
         }
         renderer.ReversedZ=false;
+        renderer.TemporalReconstruction=false;
         // An odd-sized source exercises both fractional phase and the borders.
         int sw=w*67/100,sh=h*67/100;
         renderer.Grade="grade_alpha=select(.3,.8,uv.x>.5); return vec3f(uv,0.);";
@@ -442,6 +445,8 @@ try
         DeferredTests.Compare(w,h);
         MotionTests.Check(w,h);
         Console.WriteLine($"{w}x{h} camera, skinned, streamed and invalid motion passed");
+        TemporalTests.Check(w,h);
+        Console.WriteLine($"{w}x{h} temporal visibility and presentation passed");
         if(args.Contains("--profile")) DeferredTests.Profile(w,h);
         Console.WriteLine($"{w}x{h} projection, picking, direct composition and resize passed on {FrameRenderer.Device}");
     }

@@ -36,7 +36,8 @@ const SKY: Color = Color {
 pub const MAX_LIGHTS: usize = 128;
 const OPTIONS: usize = 3 * 16 + 5 * 4 + MAX_LIGHTS * 8;
 const MASKS: usize = OPTIONS + 16;
-const UNIFORM_FLOATS: usize = MASKS + 2 * 256 * 4;
+const FILTERS: usize = MASKS + 2 * 256 * 4;
+const UNIFORM_FLOATS: usize = FILTERS + 4;
 
 fn bin_lights(data: &mut [f32; UNIFORM_FLOATS], count: usize, vp: Mat4, width: u32, height: u32) {
     if count == 0 {
@@ -48,7 +49,7 @@ fn bin_lights(data: &mut [f32; UNIFORM_FLOATS], count: usize, vp: Mat4, width: u
         m.y_axis.truncate().length(),
         m.w_axis.truncate().length(),
     ];
-    let (scene, masks) = data.split_at_mut(MASKS);
+    let (scene, masks) = data[..FILTERS].split_at_mut(MASKS);
     for (i, lamp) in scene[68..OPTIONS]
         .as_chunks::<8>()
         .0
@@ -862,8 +863,14 @@ impl Gpu {
         data[48..51].copy_from_slice(&sun.to_array());
         data[51] = lamps.len() as f32;
         data[52..55].copy_from_slice(&eye.to_array());
-        data[55] = (self.flags & 255) as f32;
-        let focused = lens[4] > 0. && (lens[1] > 0. || lens[3] > 0.) && self.flags & 0xff == 0;
+        data[55] = (self.flags & crate::graph::VIEW) as f32;
+        data[FILTERS] = if self.flags & crate::graph::UNSMOOTHED != 0 {
+            1.
+        } else {
+            0.
+        };
+        let focused =
+            lens[4] > 0. && (lens[1] > 0. || lens[3] > 0.) && self.flags & crate::graph::VIEW == 0;
         let graph = FrameGraph::compile(self.flags | if focused { crate::graph::FOCUS } else { 0 });
         data[56..64].copy_from_slice(&lighting);
         data[64..68].copy_from_slice(&origin_scale);

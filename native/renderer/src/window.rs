@@ -1,4 +1,6 @@
 use super::*;
+#[path = "temporal.rs"]
+mod temporal;
 #[path = "window_filter.rs"]
 mod window_filter;
 use window_filter::Effect;
@@ -24,6 +26,9 @@ pub(super) struct Screen {
     effect: Option<Effect>,
     world: RenderPipeline,
     upscale: Option<RenderPipeline>,
+    temporal: Option<temporal::Reconstruction>,
+    displacement: Buffer,
+    offset: [f32; 2],
     decals: RenderPipeline,
     hud: Pass,
     view: TextureView,
@@ -249,6 +254,14 @@ impl Screen {
             effect: None,
             world,
             upscale: None,
+            temporal: None,
+            displacement: buffer(
+                device,
+                "Overlay raster displacement",
+                16,
+                BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            ),
+            offset: [0.; 2],
             decals,
             hud,
             hud_image,
@@ -367,12 +380,16 @@ impl Gpu {
         filter: Option<Filter<'_>>,
         hud_revision: u64,
         source_size: Option<(u32, u32)>,
+        temporal: Option<&temporal::Frame>,
     ) -> Result<(), String> {
         let s = self.surface.as_ref().ok_or("Missing frame")?;
         let src = (s.output.texture.width(), s.output.texture.height());
         let dst = (f.width, f.height);
         if !self.submitted || src != source_size.unwrap_or(dst) {
             return Err("No matching direct frame".into());
+        }
+        if let Some(t) = temporal {
+            t.validate(self.motion_token)?;
         }
         if dst.0 < src.0
             || dst.1 < src.1
@@ -459,7 +476,56 @@ impl Gpu {
             format: Some(BGRA),
             ..Default::default()
         });
-        let world_pipe = if src == dst {
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let mut writes = self.present_timing.writes(self.timing.as_ref());
+        let offset = temporal.map_or([0.; 2], |t| t.offset);
+        if offset != screen.offset {
+            let [x, y] = offset;
+            self.queue.write_buffer(
+                &screen.displacement,
+                0,
+                bytemuck::cast_slice(&[x, y, 2. * x / src.0 as f32, -2. * y / src.1 as f32]),
+            );
+            screen.offset = offset;
+        }
+        let mut reused = false;
+        let resolved = if let Some(t) = temporal {
+            let vectors = &self.motion.as_ref().ok_or("Missing motion vectors")?.image;
+            if screen.temporal.is_none() {
+                screen.temporal = Some(temporal::Reconstruction::new(&self.device, src, dst)?);
+            }
+            let history = screen.temporal.as_mut().unwrap();
+            // No world graph was submitted on a retained frame. Reusing the
+            // resolved image avoids repeatedly weighting one jitter phase.
+            reused = self.present_timing.graph.is_none() && history.can_reuse(t, src);
+            if reused {
+                Some(history.retained(t))
+            } else {
+                // Screen timing includes reconstruction, history copies and UI.
+                let start = writes.as_mut().map(|w| RenderPassTimestampWrites {
+                    query_set: w.query_set,
+                    beginning_of_pass_write_index: w.beginning_of_pass_write_index.take(),
+                    end_of_pass_write_index: None,
+                });
+                Some(history.resolve(temporal::Inputs {
+                    device: &self.device,
+                    queue: &self.queue,
+                    encoder: &mut encoder,
+                    surface: s,
+                    colour: &screen.view,
+                    vectors,
+                    src,
+                    frame: t,
+                    start,
+                }))
+            }
+        } else {
+            screen.temporal = None;
+            None
+        };
+        let world_pipe = if let Some((_, Some(debug))) = resolved {
+            debug
+        } else if src == dst || resolved.is_some() {
             &screen.world
         } else {
             screen.upscale.get_or_insert_with(|| {
@@ -477,13 +543,17 @@ impl Gpu {
             })
         };
         let inputs = [
-            BindingResource::TextureView(&screen.view),
+            BindingResource::TextureView(resolved.map_or(&screen.view, |r| r.0)),
             BindingResource::Sampler(&s.filter),
         ];
         let world = bind(
             &self.device,
             world_pipe,
-            &inputs[..if src == dst { 1 } else { 2 }],
+            &inputs[..if src == dst || resolved.is_some() {
+                1
+            } else {
+                2
+            }],
         );
         let sprites = bind(
             &self.device,
@@ -496,6 +566,7 @@ impl Gpu {
                 self.uniform.as_entire_binding(),
                 BindingResource::TextureView(&s.depth.view),
                 BindingResource::TextureView(&screen.hud_image.view),
+                screen.displacement.as_entire_binding(),
             ],
         );
         let output = if filter.is_some() {
@@ -503,13 +574,12 @@ impl Gpu {
         } else {
             &screen.result
         };
-        let mut encoder = self.device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some("Screen composite"),
                 color_attachments: &[output.attachment(Color::BLACK)],
                 depth_stencil_attachment: None,
-                timestamp_writes: self.present_timing.writes(self.timing.as_ref()),
+                timestamp_writes: writes,
                 occlusion_query_set: None,
             });
             pass.set_pipeline(world_pipe);
@@ -581,6 +651,9 @@ impl Gpu {
             .present_timing
             .resolve(&self.device, self.timing.as_ref(), &mut encoder);
         self.queue.submit([encoder.finish()]);
+        if let Some(t) = temporal {
+            screen.temporal.as_mut().unwrap().commit(t, reused);
+        }
         if let Some(data) = sample {
             self.present_timing.map(data);
         }
@@ -681,6 +754,7 @@ pub unsafe extern "C" fn forge_renderer_present(frame: *const Frame) -> i32 {
             None,
             0,
             None,
+            None,
         )
     })
 }
@@ -694,6 +768,7 @@ pub unsafe extern "C" fn forge_renderer_present_hud(frame: *const Frame, revisio
             frame.as_ref().ok_or("Missing presentation inputs")?,
             None,
             revision,
+            None,
             None,
         )
     })
@@ -732,11 +807,42 @@ pub unsafe extern "C" fn forge_renderer_present_scaled(
     front: *const u8,
     params: *const f32,
 ) -> i32 {
+    unsafe {
+        forge_renderer_present_temporal(
+            frame,
+            source_width,
+            source_height,
+            revision,
+            code,
+            code_len,
+            front,
+            params,
+            std::ptr::null(),
+        )
+    }
+}
+
+/// # Safety
+/// Same contract as present_scaled. The optional reconstruction descriptor
+/// must be valid and readable through the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn forge_renderer_present_temporal(
+    frame: *const Frame,
+    source_width: u32,
+    source_height: u32,
+    revision: u64,
+    code: *const u8,
+    code_len: u32,
+    front: *const u8,
+    params: *const f32,
+    temporal: *const temporal::Frame,
+) -> i32 {
     call(|gpu| unsafe {
         let f = frame.as_ref().ok_or("Missing frame")?;
+        let temporal = temporal.as_ref();
         let source_size = Some((source_width, source_height));
         if code_len == 0 && code.is_null() && front.is_null() && params.is_null() {
-            return gpu.present(f, None, revision, source_size);
+            return gpu.present(f, None, revision, source_size, temporal);
         }
         if code_len == 0
             || code_len > 32768
@@ -764,6 +870,7 @@ pub unsafe extern "C" fn forge_renderer_present_scaled(
             }),
             revision,
             source_size,
+            temporal,
         )
     })
 }

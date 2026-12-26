@@ -99,6 +99,9 @@ public sealed partial class FrameRenderer
     /// <summary>Use a reverse-Z view projection (near = 1, far = 0).
     /// Returned depth is in that same space. The default is forward Z.</summary>
     public bool ReversedZ { get; set; }
+    /// <summary>Apply spatial edge smoothing to scene colour. Temporal
+    /// submissions always skip this step to avoid filtering twice.</summary>
+    public bool SpatialSmoothing { get; set; } = true;
     public const uint ShadowOnly = 0x80000000u;
     public const uint NoShadow = 0x40000000u;
     public const uint ObjectMask = 0x3fffffffu;
@@ -273,8 +276,20 @@ public sealed partial class FrameRenderer
 
         canReplay = false;
         Ensure(count);
+        // Keep the centred camera for picking replays and CPU projection.
+        var raster=vp;
+        var sample=direct ? PrepareTemporal(width,height,ref raster,dynamicVertices) : default;
         Copy(dynamicVertices, staticCount);
-        Rasterize(width, height, count, vp, picking, direct);
+        Rasterize(width, height, count, raster, picking, direct);
+        if(direct && temporal)
+        {
+            sample.Current=motionToken;
+            if(stableFrames<accumulationFrames)phase=(phase+2)%Pattern.Length;
+            // The first held frame still has a different previous projection.
+            // Later misses mean other scene inputs changed or were too large.
+            if(stableFrames>accumulationFrames && !LastSceneReused)stableFrames=0;
+        }
+        submittedTemporal=sample;
         Width = width;
         Height = height;
         lastCount = count;
@@ -350,7 +365,8 @@ public sealed partial class FrameRenderer
             motion.Positions=positions;
             if (forge_render_motion((uint)width, (uint)height, v, (uint)count, (float*)&vp, direct ? null : px,
                     picking ? map : null, picking ? z : null, light,
-                    (uint)View | (DeferredLighting ? 32768u : 0u) | (ReversedZ ? 16384u : 0u) |
+                    (uint)View | (!SpatialSmoothing || direct && temporal ? 128u : 0u) |
+                    (DeferredLighting ? 32768u : 0u) | (ReversedZ ? 16384u : 0u) |
                     (InverseSquareLights ? 8192u : 0u) | (direct ? 4096u : 0u) | (Bloom ? 512u : 0u) |
                     (UseShadowFlags ? 1024u : 0u) | ((uint)GradeMode << 16) | (radius << 24), grade,
                     (uint)gradeBytes.Length, (float*)&normalization, (float*)&sun, lamps, (uint)points.Length,

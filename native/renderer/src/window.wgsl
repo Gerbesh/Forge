@@ -21,6 +21,8 @@ struct View {
 @group(0) @binding(5) var world_depth: texture_depth_2d;
 // This plane always has the output extent, even on frames without a HUD.
 @group(0) @binding(6) var output_plane: texture_2d<f32>;
+// XY = raster displacement in scene pixels, ZW = the same in clip space.
+@group(0) @binding(7) var<uniform> raster_shift: vec4f;
 
 struct Corner {
     @builtin(position) pos: vec4f,
@@ -43,7 +45,8 @@ struct Corner {
     let p=q.centre.xyz+(uv.x-.5)*q.across.xyz+(uv.y-.5)*q.down.xyz;
     if(q.centre.w<0.) {
         let local=(p-view.origin_scale.xyz)*view.origin_scale.w;
-        return Corner(view.clip*vec4f(local,1.),index,uv,q.across.w);
+        let clip=view.clip*vec4f(local,1.);
+        return Corner(clip-vec4f(raster_shift.zw*clip.w,0.,0.),index,uv,q.across.w);
     }
     return Corner(vec4f(p.xy,0.,1.),index,uv,p.z);
 }
@@ -54,12 +57,12 @@ fn pixel(kind:u32,uv:vec2f,a:vec4f,b:vec4f,c:vec4f,d:vec4f,atlas:texture_2d<f32>
     let q=instances[input.index];
     let size=vec2f(textureDimensions(world_depth));
     let ratio=size/vec2f(textureDimensions(output_plane));
-    let coord=clamp(vec2i(input.pos.xy*ratio),vec2i(0),vec2i(size)-1);
+    let coord=clamp(vec2i(input.pos.xy*ratio+raster_shift.xy),vec2i(0),vec2i(size)-1);
     // Compare both depths on the same ray. A nearest depth lookup by
     // itself makes a slanted plane intersect the floor at fractional scales.
     let slope=vec2f(dpdx(input.pos.z),dpdy(input.pos.z));
     let sample_point=vec2f(coord)+.5;
-    let plane_z=input.pos.z+dot(slope,sample_point/ratio-input.pos.xy);
+    let plane_z=input.pos.z+dot(slope,(sample_point-raster_shift.xy)/ratio-input.pos.xy);
     if(q.centre.w<0.) {
         if(q.across.w>=0.) {
             let z=textureLoad(world_depth,coord,0);
