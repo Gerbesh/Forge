@@ -25,12 +25,13 @@ fn cull(@builtin(global_invocation_id) index: vec3u) {
     let i = index.x;
     if (i >= n) { return; }
     let b = clusters[i];
+    let shadows_enabled = (scene.options.x & NO_DIRECTIONAL_SHADOWS) == 0u;
     var camera = 0u;
     var light = 0u;
     // Mixed transform spaces and invalid bounds always go to the vertex stage.
     if (b.model != 0xffffffffu) {
         camera = 63u;
-        light = 63u;
+        light = select(0u, 63u, shadows_enabled);
         for (var k = 0u; k < 8u; k++) {
             var point = select(b.lo, b.hi, (vec3u(k) & vec3u(1,2,4)) != vec3u(0));
             if (b.model < scene.options.w) {
@@ -38,11 +39,11 @@ fn cull(@builtin(global_invocation_id) index: vec3u) {
             }
             let local = (point - scene.origin_scale.xyz) * scene.origin_scale.w;
             camera &= outside(scene.clip * vec4f(local, 1.));
-            light &= outside(scene.light_clip * vec4f(local, 1.));
+            if (shadows_enabled) { light &= outside(scene.light_clip * vec4f(local, 1.)); }
             if ((camera | light) == 0u) { break; }
         }
     }
     // Preserve source order, first_vertex and instance 0 for ties, picks and motion.
     commands[i] = vec4u(select(0u, b.count, camera == 0u), 1u, b.first, 0u);
-    commands[n+i] = vec4u(select(0u, b.count, light == 0u), 1u, b.first, 0u);
+    commands[n+i] = vec4u(select(0u, b.count, shadows_enabled && light == 0u), 1u, b.first, 0u);
 }

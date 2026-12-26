@@ -1005,6 +1005,7 @@ pub unsafe extern "C" fn forge_render_particles(
             return Err("Both diagnostic planes require an offscreen 3D color frame".into());
         }
         let allowed = graph::VIEW
+            | graph::NO_DIRECTIONAL_SHADOWS
             | graph::GPU_CULLING
             | graph::UNSMOOTHED
             | gpu::DIRECT
@@ -1018,7 +1019,12 @@ pub unsafe extern "C" fn forge_render_particles(
             | graph::GRADE_MODE;
         if flags & !allowed != 0
             || (flags & graph::FLAT != 0
-                && flags & (graph::SHADOW_FLAGS | graph::REVERSED_Z | graph::DEFERRED) != 0)
+                && flags
+                    & (graph::NO_DIRECTIONAL_SHADOWS
+                        | graph::SHADOW_FLAGS
+                        | graph::REVERSED_Z
+                        | graph::DEFERRED)
+                    != 0)
             || flags & graph::VIEW > 4
             || grade_len > 16384
             || (grade_len != 0 && grade.is_null())

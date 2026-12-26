@@ -107,6 +107,9 @@ public sealed partial class FrameRenderer
     /// on all vertices of a triangle. Picking returns the low 30 bits. Disabled by
     /// default to preserve all 32 bits for existing callers.</summary>
     public bool UseShadowFlags { get; set; }
+    /// <summary>Render the directional shadow map. Disable per frame for a fill light
+    /// without changing cached vertex IDs or exposing shadow-only geometry.</summary>
+    public bool DirectionalShadows { get; set; } = true;
     /// <summary>Use softened inverse-square attenuation in original world units.</summary>
     public bool InverseSquareLights { get; set; }
     /// <summary>Effective emitter radius in world units, quantized to 1/64.
@@ -410,7 +413,7 @@ public sealed partial class FrameRenderer
             motion.Positions=positions;
             if (forge_render_particles((uint)width, (uint)height, v, (uint)count, (float*)&vp, direct ? null : px,
                     picking ? map : null, picking ? z : null, light,
-                    (uint)View | (GpuCulling ? 64u : 0u) | (!SpatialSmoothing || direct && temporal ? 128u : 0u) |
+                    (uint)View | (DirectionalShadows ? 0u : 32u) | (GpuCulling ? 64u : 0u) | (!SpatialSmoothing || direct && temporal ? 128u : 0u) |
                     (DeferredLighting ? 32768u : 0u) | (ReversedZ ? 16384u : 0u) |
                     (InverseSquareLights ? 8192u : 0u) | (direct ? 4096u : 0u) | (Bloom ? 512u : 0u) |
                     (UseShadowFlags ? 1024u : 0u) | ((uint)GradeMode << 16) | (radius << 24), grade,

@@ -164,7 +164,15 @@ try
         renderer.Draw(w,h,camera,caster);
         if (renderer.IdAt((int)projected.X,(int)projected.Y) != (77u | FrameRenderer.ShadowOnly))
             throw new Exception("Full ID bits were not preserved by default");
+        renderer.DirectionalShadows = false;
+        renderer.Draw(w,h,camera,caster);
+        if (renderer.IdAt((int)projected.X,(int)projected.Y) != (77u | FrameRenderer.ShadowOnly))
+            throw new Exception("Disabling directional shadows changed full ID picking");
         renderer.UseShadowFlags = true;
+        renderer.Draw(w,h,camera,caster);
+        if (renderer.IdAt((int)projected.X,(int)projected.Y) != 5)
+            throw new Exception("Shadow-only geometry became visible with a fill light");
+        renderer.DirectionalShadows = true;
         renderer.SetSceneParts([ground.AsMemory(0,3),ground.AsMemory(3)]);
         renderer.SetRenderSpace(center,.4f);
         renderer.Draw(w,h,camera);

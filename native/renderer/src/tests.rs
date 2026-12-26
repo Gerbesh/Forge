@@ -311,7 +311,7 @@ fn capture(w: u32, h: u32, flags: u32, tint: [f32; 3], grade: &str) -> Capture {
     let timed = forge_gpu_ms() >= 0.;
     for pass in 0..=7 {
         let expected = match pass {
-            0 => flags & graph::FLAT == 0,
+            0 => flags & (graph::FLAT | graph::NO_DIRECTIONAL_SHADOWS) == 0,
             1 | 2 => true,
             3..=5 => flags & graph::BLOOM != 0 && flags & graph::VIEW == 0,
             7 => flags & graph::DEFERRED != 0,
@@ -469,6 +469,7 @@ fn bloom_grade_reloads_and_rejects_bad_flags_and_invalid_edits() {
     for (flags, body) in [
         (2048, code),
         (graph::FLAT | graph::SHADOW_FLAGS, code),
+        (graph::FLAT | graph::NO_DIRECTIONAL_SHADOWS, code),
         (graph::FLAT | graph::DEFERRED, code),
         (flag | 5, code),
         (flag, "return does_not_exist;"),

@@ -87,7 +87,10 @@ int32_t forge_render_lit(uint32_t width, uint32_t height,
                          uint32_t *ids, float *depth, const float *lighting);
 
 #define FORGE_GPU_CULLING (1u << 6)
-/* Bits 0-5: 0 color, 1 normals, 2 depth, 3 AO, 4 lighting.
+#define FORGE_NO_DIRECTIONAL_SHADOWS (1u << 5)
+/* Bits 0-4: 0 color, 1 normals, 2 depth, 3 AO, 4 lighting.
+   Bit 5: skip the 3D directional shadow map and light all receivers.
+   Does not change vertex IDs, picking or the shadow-only flag.
    Bit 6: opt in to GPU camera and light culling for a nonzero static
    revision. Falls back to direct draws on unsupported adapters.
    Bit 7: skip spatial edge smoothing, e.g. before temporal reconstruction.

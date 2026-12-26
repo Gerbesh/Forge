@@ -1,5 +1,6 @@
 //! Frame dependencies. Stable C timer IDs are independent of execution order.
-pub const VIEW: u32 = 0x3f;
+pub const VIEW: u32 = 0x1f;
+pub const NO_DIRECTIONAL_SHADOWS: u32 = 1 << 5;
 pub const GPU_CULLING: u32 = 1 << 6;
 pub const UNSMOOTHED: u32 = 1 << 7;
 pub const FLAT: u32 = 1 << 8;
@@ -40,6 +41,7 @@ pub struct FrameGraph {
     pub bloom: bool,
     pub deferred: bool,
     cull: bool,
+    shadows: bool,
     pub particles: bool,
 }
 
@@ -56,6 +58,7 @@ impl FrameGraph {
             cull: flags & (GPU_CULLING | FLAT) == GPU_CULLING,
             particles: requested && flags & (FLAT | VIEW) == 0,
             flat: flags & FLAT != 0,
+            shadows: flags & (NO_DIRECTIONAL_SHADOWS | FLAT) == 0,
             bloom: flags & BLOOM != 0 && flags & VIEW == 0,
             deferred: flags & (DEFERRED | FLAT) == DEFERRED,
         };
@@ -74,10 +77,11 @@ impl FrameGraph {
             Cull => &[],
             Shadow if self.cull => &[Cull],
             Shadow => &[],
-            Geometry if self.cull && self.deferred => &[Cull],
-            Geometry if self.flat || self.deferred => &[],
+            Geometry if self.cull && (self.deferred || !self.shadows) => &[Cull],
+            Geometry if !self.shadows || self.deferred => &[],
             Geometry => &[Shadow],
-            Lighting => &[Shadow, Geometry],
+            Lighting if self.shadows => &[Shadow, Geometry],
+            Lighting => &[Geometry],
             ParticleUpdate => &[],
             ParticleDraw if self.deferred => &[Lighting, ParticleUpdate],
             ParticleDraw => &[Geometry, ParticleUpdate],
@@ -225,6 +229,24 @@ mod tests {
                 FrameGraph::with_particles(flags, true).stages(),
                 FrameGraph::compile(flags).stages()
             );
+        }
+    }
+
+    #[test]
+    fn disabling_directional_shadows_keeps_camera_culling_and_effects() {
+        for mode in [0, DEFERRED] {
+            for cull in [0, GPU_CULLING] {
+                let flags = mode | cull | BLOOM | FOCUS;
+                let lit = FrameGraph::with_particles(flags, true);
+                let unshadowed = FrameGraph::with_particles(flags | NO_DIRECTIONAL_SHADOWS, true);
+                let expected: Vec<_> = lit
+                    .stages()
+                    .iter()
+                    .copied()
+                    .filter(|s| *s != Shadow)
+                    .collect();
+                assert_eq!(unshadowed.stages(), expected);
+            }
         }
     }
 

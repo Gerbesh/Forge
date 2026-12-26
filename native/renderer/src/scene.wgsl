@@ -1,3 +1,5 @@
+const SHADOW_ID_FLAGS = 1024u;
+const NO_DIRECTIONAL_SHADOWS = 32u;
 struct Scene {
     clip: mat4x4f,
     light_clip: mat4x4f,
@@ -53,7 +55,7 @@ fn apply_transform(input: Vertex) -> Vertex {
 
 @vertex fn shadow(input: Vertex) -> @builtin(position) vec4f {
     let v = apply_transform(input);
-    if (scene.options.x != 0u && (v.id & 0x40000000u) != 0u) {
+    if ((scene.options.x & SHADOW_ID_FLAGS) != 0u && (v.id & 0x40000000u) != 0u) {
         return vec4f(0.,0.,-1.,1.);
     }
     let local = (v.point - scene.origin_scale.xyz) * scene.origin_scale.w;
@@ -72,7 +74,7 @@ fn project_vertex(input: Vertex) -> Interpolated {
     let c = max(v.tint, vec3f(0.));
     p.color = select(pow((c + 0.055) / 1.055, vec3f(2.4)), c / 12.92, c <= vec3f(0.04045));
     p.id = v.id;
-    if (scene.options.x != 0u) {
+    if ((scene.options.x & SHADOW_ID_FLAGS) != 0u) {
         p.id &= 0x3fffffffu;
         if ((v.id & 0x80000000u) != 0u) { p.pos = vec4f(0.,0.,-1.,1.); }
     }
@@ -80,6 +82,8 @@ fn project_vertex(input: Vertex) -> Interpolated {
 }
 
 fn light_visibility(pt: vec3f, normal: vec3f, ndl: f32) -> f32 {
+    // The light may be active without a shadow pass. Ignore prior frames.
+    if ((scene.options.x & NO_DIRECTIONAL_SHADOWS) != 0u) { return 1.; }
     // Bias measured in world units. Move grazing receivers farther off the plane.
     let p = scene.light_clip * vec4f(pt + normal * (0.008 + 0.018 * (1. - ndl)), 1.);
     let uv = p.xy * vec2f(0.5,-0.5) + 0.5;

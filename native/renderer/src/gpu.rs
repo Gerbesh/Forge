@@ -996,7 +996,9 @@ impl Gpu {
 
         data[56..64].copy_from_slice(&lighting);
         data[64..68].copy_from_slice(&origin_scale);
-        data[OPTIONS] = f32::from_bits(self.flags & crate::graph::SHADOW_FLAGS);
+        data[OPTIONS] = f32::from_bits(
+            self.flags & (crate::graph::SHADOW_FLAGS | crate::graph::NO_DIRECTIONAL_SHADOWS),
+        );
         data[OPTIONS + 14] = if reversed { 1. } else { 0. };
         let radius = ((self.flags & crate::graph::LIGHT_RADIUS) >> 24) as f32 / 64.;
         data[OPTIONS + 15] = radius * radius;

@@ -145,6 +145,24 @@ static class CullingTests
             r.Normals[h/2*w+7*w/10].SunVisibility is not <.05f)
             throw new Exception($"An off-camera caster must shadow the visible ground {first}");
 
+        // Switch the light without replacing any vertex array. The shadow map
+        // from the previous pass must not leak into forward or deferred shading.
+        foreach (bool deferredLight in new[] { false, true })
+        {
+            r.DeferredLighting=deferredLight;
+            r.DirectionalShadows=false;
+            var fill=Compare();
+            if ((active && (fill.ShadowVertices!=0 || fill.CameraVertices!=first.CameraVertices)) ||
+                FrameRenderer.PassMilliseconds(RenderPass.Shadow)!=-1 ||
+                r.Normals[h/2*w+7*w/10].SunVisibility is not >.99f ||
+                !r.Ids.Contains(5u) || !r.Ids.Contains(77u))
+                throw new Exception($"Disabled shadow still affects lighting or culling {fill}");
+            r.DirectionalShadows=true;
+            if (Compare()!=first || r.Normals[h/2*w+7*w/10].SunVisibility is not <.05f)
+                throw new Exception("Directional shadow missing after fill light");
+        }
+        r.DeferredLighting=false;
+
         // Append within the same revision, then move via the live palette alone.
         r.SetImmutableSceneParts([floor,caster,distant,moving],Center,.65f);
         r.Transforms=new RigidTransform[]{new(Matrix4x4.CreateTranslation(Center+new Vector3(0,1,0)),new(-1),90)};
