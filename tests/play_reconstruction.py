@@ -105,6 +105,7 @@ def exercise(work, size, method, module, app_id, resize):
     assert report["score"]==1 and report["commands"]==2
     assert cli("replay",*options)["matchesHead"]
     assert direct["picks"]==(5 if module else 3) and direct["hits"]>=direct["picks"]-1
+    assert direct["animatedFrames"]>1 and direct["movedVertices"]>0,direct
     assert direct["changes"]==(5 if module else 1)+(2 if resize else 0),direct
     if module:
         assert direct["applied"]>0 and not direct["reason"],direct

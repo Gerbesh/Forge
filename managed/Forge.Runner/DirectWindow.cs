@@ -41,6 +41,9 @@ internal sealed class DirectWindow : IDisposable
     int outstanding, fallback, applied, busy, changes, picks, hits;
     bool configured, dirty=true;
     (long Tick,uint Selected,float Angle,float Zoom,Shot Shot) prior;
+    ReadOnlyMemory<Vertex>? mesh;
+    long movedVertices;
+    int animatedFrames;
     Matrix4x4 projection;
     FsrCamera camera;
 
@@ -147,26 +150,25 @@ internal sealed class DirectWindow : IDisposable
         var shot=game.Info.Camera;
         var key=(game.Tick,selected,angle,zoom,shot);
         if (!dirty && prior==key) return true;
+        if (!dirty && (Math.Abs(angle-prior.Angle)>.4f || Math.Abs(zoom-prior.Zoom)>.3f))
+            Invalidate();
         bool geometry=dirty || prior.Tick!=game.Tick || prior.Selected!=selected || prior.Zoom!=zoom || prior.Shot!=shot;
         float span=shot.Span*Math.Max(1f,(float)view.Width/view.Height/1.82f)/zoom;
         if (geometry)
         {
             int lod=zoom<.82f?1:0;
-            float scale=Math.Min(1,10/shot.Span);
             if (game is IStreamedScene stream)
             {
                 var scene=stream.BuildFrame(selected,lod,span);
-                r.SetScene(scene.Buffer.AsSpan(0,scene.Count),shot.Focus,scale);
+                mesh=scene.Buffer.AsMemory(0,scene.Count);
             }
-            else r.SetScene(game.Triangles(selected,lod),shot.Focus,scale);
+            else mesh=game.Triangles(selected,lod);
         }
         float extent=span*view.Height/view.Width;
         var offset=Vector3.Transform(shot.Offset,Matrix4x4.CreateRotationY(angle));
         projection=Matrix4x4.CreateLookAt(shot.Focus+offset,shot.Focus,Vector3.UnitY)
             * Matrix4x4.CreateOrthographic(span,extent,.1f,150);
         camera=FsrCamera.Orthographic(.1f,150,extent,offset.Length());
-        if (!dirty && (Math.Abs(angle-prior.Angle)>.4f || Math.Abs(zoom-prior.Zoom)>.3f))
-            r.ResetMotionHistory();
         dirty=false;
         prior=key;
         outstanding=control.JitterPhases;
@@ -179,7 +181,19 @@ internal sealed class DirectWindow : IDisposable
         float ms=lastTime==0?1000f/60:(float)Stopwatch.GetElapsedTime(lastTime,now).TotalMilliseconds;
         lastTime=now;
         control.SetFrame(camera,Math.Max(ms,.001f));
-        r.Submit(control.RenderWidth,control.RenderHeight,projection);
+        if (mesh is { } geometry)
+        {
+            var shot=prior.Shot;
+            r.SubmitTracked(control.RenderWidth,control.RenderHeight,projection,geometry.Span,
+                shot.Focus,Math.Min(1,10/shot.Span));
+            mesh=null;
+            if (r.TrackedMovingVertices>0)
+            {
+                movedVertices+=r.TrackedMovingVertices;
+                animatedFrames++;
+            }
+        }
+        else r.SubmitTracked(control.RenderWidth,control.RenderHeight,projection);
     }
 
     internal bool Settling=>outstanding>0;
@@ -220,7 +234,7 @@ internal sealed class DirectWindow : IDisposable
         modulePresent=control.ModulePresent,
         reason=control.Reason, providerVersion=control.ProviderVersion, sourceWidth=control.RenderWidth,
         sourceHeight=control.RenderHeight, viewportWidth=control.OutputWidth, viewportHeight=control.OutputHeight,
-        applied, fallback, busy, changes, picks, hits, slotWaitMicros=r.Dx12SlotWaitMicros
+        applied, fallback, busy, changes, picks, hits, animatedFrames, movedVertices, slotWaitMicros=r.Dx12SlotWaitMicros
     };
 
     public void Dispose()
