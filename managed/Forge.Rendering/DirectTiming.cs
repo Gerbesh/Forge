@@ -15,6 +15,16 @@ public sealed partial class FrameRenderer
     [DllImport("forge_renderer")] static extern int forge_renderer_request_timing(ulong ticket, out uint accepted);
     [DllImport("forge_renderer")] static extern int forge_renderer_poll_timing(out ulong ticket, out DirectTiming times);
 
+    [DllImport("forge_renderer")] static extern int forge_renderer_poll_timing_v2(out ulong ticket,
+        out DirectTiming times, out double cullMilliseconds);
+
+    /// <summary>As for TryReadTiming, with separate culling time, -1 if skipped.</summary>
+    public static bool TryReadTiming(out ulong ticket, out DirectTiming timing, out double cullMilliseconds)
+    {
+        CheckWindow(forge_renderer_poll_timing_v2(out ticket, out timing, out cullMilliseconds));
+        return ticket != 0;
+    }
+
     /// <summary>Call after Submit, before Present. Returns false if GPU timestamps
     /// are unsupported or the device has an outstanding sample. A new Submit
     /// cancels a request that has not reached Present.</summary>

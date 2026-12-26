@@ -1,5 +1,6 @@
 //! Frame dependencies. Stable C timer IDs are independent of execution order.
-pub const VIEW: u32 = 0x7f;
+pub const VIEW: u32 = 0x3f;
+pub const GPU_CULLING: u32 = 1 << 6;
 pub const UNSMOOTHED: u32 = 1 << 7;
 pub const FLAT: u32 = 1 << 8;
 pub const BLOOM: u32 = 1 << 9;
@@ -10,7 +11,7 @@ pub const DEFERRED: u32 = 1 << 15;
 pub const GRADE_MODE: u32 = 0xff << 16;
 pub const LIGHT_RADIUS: u32 = 0xff << 24;
 pub const FOCUS: u32 = 1 << 11;
-pub const PASS_COUNT: usize = 8;
+pub const PASS_COUNT: usize = 9;
 pub type Profile = [f64; PASS_COUNT + 1];
 pub const NO_TIMES: Profile = [-1.; PASS_COUNT + 1];
 
@@ -25,6 +26,7 @@ pub enum Stage {
     Vertical = 5,
     Focus = 6,
     Lighting = 7,
+    Cull = 8,
 }
 
 use Stage::*;
@@ -35,6 +37,7 @@ pub struct FrameGraph {
     pub flat: bool,
     pub bloom: bool,
     pub deferred: bool,
+    cull: bool,
 }
 
 impl FrameGraph {
@@ -42,6 +45,7 @@ impl FrameGraph {
         let mut graph = Self {
             order: [Composite; PASS_COUNT],
             len: 0,
+            cull: flags & (GPU_CULLING | FLAT) == GPU_CULLING,
             flat: flags & FLAT != 0,
             bloom: flags & BLOOM != 0 && flags & VIEW == 0,
             deferred: flags & (DEFERRED | FLAT) == DEFERRED,
@@ -58,7 +62,10 @@ impl FrameGraph {
     /// Geometry is shared by the composite and bright-pass paths.
     fn inputs(&self, stage: Stage) -> &'static [Stage] {
         match stage {
+            Cull => &[],
+            Shadow if self.cull => &[Cull],
             Shadow => &[],
+            Geometry if self.cull && self.deferred => &[Cull],
             Geometry if self.flat || self.deferred => &[],
             Geometry => &[Shadow],
             Lighting => &[Shadow, Geometry],
@@ -147,7 +154,29 @@ mod tests {
         let pairs = [0u64, 1, 10, 12, 20, 23, 30, 34, 40, 45];
         assert_eq!(
             flat.profile(bytemuck::cast_slice(&pairs), 1e6),
-            [45., -1., 1., 5., 2., 3., 4., -1., -1.]
+            [45., -1., 1., 5., 2., 3., 4., -1., -1., -1.]
+        );
+    }
+
+    #[test]
+    fn cull_precedes_both_consumers_and_preserves_timer_ids() {
+        let graph = FrameGraph::compile(GPU_CULLING | DEFERRED | BLOOM | FOCUS);
+        assert_eq!(
+            graph.stages(),
+            &[
+                Cull, Shadow, Geometry, Lighting, Extract, Horizontal, Vertical, Composite, Focus
+            ]
+        );
+        assert_eq!(graph.query_bytes(), 144);
+        assert_eq!(
+            FrameGraph::compile(GPU_CULLING | FLAT).stages(),
+            &[Geometry, Composite]
+        );
+        let forward = FrameGraph::compile(GPU_CULLING);
+        let pairs = [0u64, 9, 10, 11, 12, 14, 15, 18];
+        assert_eq!(
+            forward.profile(bytemuck::cast_slice(&pairs), 1e6),
+            [18., 1., 2., 3., -1., -1., -1., -1., -1., 9.]
         );
     }
 
@@ -169,7 +198,7 @@ mod tests {
         let pairs = [0u64, 1, 10, 12, 20, 23, 30, 34];
         assert_eq!(
             diagnostic.profile(bytemuck::cast_slice(&pairs), 1e6),
-            [34., 1., 2., 4., -1., -1., -1., -1., 3.]
+            [34., 1., 2., 4., -1., -1., -1., -1., 3., -1.]
         );
     }
 }

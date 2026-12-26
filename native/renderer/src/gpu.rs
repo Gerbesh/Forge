@@ -1,3 +1,5 @@
+#[path = "culling.rs"]
+mod culling;
 #[path = "deferred.rs"]
 mod deferred;
 #[path = "layers.rs"]
@@ -18,7 +20,8 @@ pub const DIRECT: u32 = 1 << 12;
 const TEMPORAL: u32 = 16;
 const SPATIAL: u32 = 32;
 const DEFERRED: u32 = 64;
-pub const OPTIONAL: u32 = 15 | TEMPORAL | SPATIAL | DEFERRED;
+const CULLING: u32 = 128;
+pub const OPTIONAL: u32 = 15 | TEMPORAL | SPATIAL | DEFERRED | CULLING;
 use crate::Phase;
 use crate::graph::{FrameGraph, NO_TIMES, PASS_COUNT, Profile, Stage};
 use glam::{Mat4, Vec3};
@@ -550,6 +553,7 @@ pub struct Gpu {
     transforms: Buffer,
     vertices: Buffer,
     fixed: Option<(Buffer, u64, u32)>,
+    culler: Option<culling::Culler>,
     lookup: Image,
     repeat: Sampler,
     lookup_key: Option<u64>,
@@ -592,6 +596,10 @@ impl Gpu {
             Phase::Deferred.publish();
             self.deferred = Some(deferred::Pipelines::new(self)?);
         }
+        if mask & CULLING != 0 && self.supports_culling() {
+            Phase::Culling.publish();
+            self.ensure_culler()?;
+        }
         Ok(())
     }
 
@@ -599,6 +607,7 @@ impl Gpu {
         self.motion_programs.mask()
             | self.scalers.mask()
             | (u32::from(self.deferred.is_some()) * DEFERRED)
+            | (u32::from(self.culler.is_some()) * CULLING)
     }
 
     pub fn new(grade: &str) -> Result<Self, String> {
@@ -616,7 +625,17 @@ impl Gpu {
             force_fallback_adapter: false,
         }))
         .ok_or("No compatible graphics adapter found")?;
-        let features = adapter.features() & Features::TIMESTAMP_QUERY;
+        let mut features = adapter.features() & Features::TIMESTAMP_QUERY;
+        // Only use backends with native multi-draw. Other backends can emulate
+        // thousands of commands as individual calls, negating the benefit.
+        if matches!(adapter.get_info().backend, Backend::Vulkan | Backend::Dx12)
+            && adapter
+                .get_downlevel_capabilities()
+                .flags
+                .contains(DownlevelFlags::INDIRECT_EXECUTION | DownlevelFlags::COMPUTE_SHADERS)
+        {
+            features |= adapter.features() & Features::MULTI_DRAW_INDIRECT;
+        }
         let (device, queue) = pollster::block_on(adapter.request_device(
             &DeviceDescriptor {
                 label: Some("Forge offscreen renderer"),
@@ -797,6 +816,7 @@ impl Gpu {
             transforms,
             vertices,
             fixed: None,
+            culler: None,
             shadow_map,
             shadow,
             scene,
@@ -961,7 +981,7 @@ impl Gpu {
         };
         let focused =
             lens[4] > 0. && (lens[1] > 0. || lens[3] > 0.) && self.flags & crate::graph::VIEW == 0;
-        let graph = FrameGraph::compile(self.flags | if focused { crate::graph::FOCUS } else { 0 });
+
         data[56..64].copy_from_slice(&lighting);
         data[64..68].copy_from_slice(&origin_scale);
         data[OPTIONS] = f32::from_bits(self.flags & crate::graph::SHADOW_FLAGS);
@@ -1029,6 +1049,12 @@ impl Gpu {
                 self.motion_token = history.token();
             }
             self.submitted = true;
+            if self.flags & crate::graph::GPU_CULLING != 0 {
+                crate::VISIBILITY.set(crate::Visibility {
+                    state: crate::CullingState::Retained,
+                    ..crate::Visibility::OFF
+                });
+            }
             crate::REUSED.set(true);
             return Ok(NO_TIMES);
         }
@@ -1074,6 +1100,12 @@ impl Gpu {
                 *n = fixed_count;
             }
         }
+        let cull = self.prepare_culling(prefix, revision, ranges)?;
+        let mut flags = self.flags | if focused { crate::graph::FOCUS } else { 0 };
+        if !cull {
+            flags &= !crate::graph::GPU_CULLING;
+        }
+        let graph = FrameGraph::compile(flags);
         // Alternating a thumbnail with the main view must not reallocate the
         // full render graph. Retain at most one extra target up to 1 MP.
         if self
@@ -1138,12 +1170,19 @@ impl Gpu {
         } else {
             None
         };
+        let culler = self.culler.as_ref().filter(|_| cull);
+        let batch = culler.map(culling::Culler::batch);
+        if let Some(b) = batch {
+            b.publish();
+        }
         let s = self.surface.as_mut().unwrap();
         // Direct presentation never maps the world. In particular, changing
         // resolution must not allocate three full-sized CPU staging planes.
         if self.flags & DIRECT == 0 {
             let planes = outputs.iter().filter(|out| !out.is_null()).count() as u64;
-            let bytes = planes * s.plane + self.timing.as_ref().map_or(0, |_| graph.query_bytes());
+            let bytes = planes * s.plane
+                + self.timing.as_ref().map_or(0, |_| graph.query_bytes())
+                + batch.map_or(0, culling::Batch::bytes);
             if s.readback.as_ref().is_none_or(|b| b.size() < bytes) {
                 s.readback = Some(buffer(
                     &self.device,
@@ -1182,7 +1221,15 @@ impl Gpu {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         for (index, &stage) in graph.stages().iter().enumerate() {
             let index = index as u32;
+            let compute_time = || {
+                self.timing.as_ref().map(|t| ComputePassTimestampWrites {
+                    query_set: &t.query,
+                    beginning_of_pass_write_index: Some(index * 2),
+                    end_of_pass_write_index: Some(index * 2 + 1),
+                })
+            };
             match stage {
+                Stage::Cull => culler.unwrap().encode(&mut encoder, compute_time()),
                 Stage::Shadow => {
                     let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                         label: Some("Directional shadow"),
@@ -1195,7 +1242,9 @@ impl Gpu {
                     pass.set_bind_group(0, &self.shadow.group, &[]);
                     if fixed_count > 0 {
                         pass.set_vertex_buffer(0, self.fixed.as_ref().unwrap().0.slice(..));
-                        if ranges.is_empty() {
+                        if let Some(b) = batch {
+                            b.draw(&mut pass, stage == Stage::Shadow);
+                        } else if ranges.is_empty() {
                             pass.draw(0..fixed_count, 0..1);
                         } else {
                             for &[start, len] in ranges {
@@ -1259,7 +1308,9 @@ impl Gpu {
                     }
                     if fixed_count > 0 {
                         pass.set_vertex_buffer(0, self.fixed.as_ref().unwrap().0.slice(..));
-                        if ranges.is_empty() {
+                        if let Some(b) = batch {
+                            b.draw(&mut pass, stage == Stage::Shadow);
+                        } else if ranges.is_empty() {
                             pass.draw(0..fixed_count, 0..1);
                         } else {
                             for &[start, len] in ranges {
@@ -1307,13 +1358,7 @@ impl Gpu {
                                 "Vertical bloom",
                             ][i],
                         ),
-                        timestamp_writes: self.timing.as_ref().map(|t| {
-                            ComputePassTimestampWrites {
-                                query_set: &t.query,
-                                beginning_of_pass_write_index: Some(index * 2),
-                                end_of_pass_write_index: Some(index * 2 + 1),
-                            }
-                        }),
+                        timestamp_writes: compute_time(),
                     });
                     pass.set_pipeline(&self.bloom[i]);
                     pass.set_bind_group(0, &bloom.groups[i], &[]);
@@ -1388,8 +1433,14 @@ impl Gpu {
             encoder.resolve_query_set(&t.query, 0..graph.stages().len() as u32 * 2, &t.resolve, 0);
             encoder.copy_buffer_to_buffer(&t.resolve, 0, readback, used, query_bytes);
         }
+        // Offscreen diagnostics share the existing transfer. A direct frame
+        // never copies commands back to the CPU or waits on them.
+        let commands_start = used + query_bytes;
+        if let Some(b) = batch {
+            b.copy(&mut encoder, readback, commands_start);
+        }
         let idx = self.queue.submit([encoder.finish()]);
-        let slice = readback.slice(0..used + query_bytes);
+        let slice = readback.slice(0..commands_start + batch.map_or(0, culling::Batch::bytes));
         let pending = layers::map(slice);
         let extra = capture.as_ref().map(|c| layers::map(c.staging.slice(..)));
         let _ = self.device.poll(Maintain::WaitForSubmissionIndex(idx));
@@ -1404,6 +1455,9 @@ impl Gpu {
             let pixels = &mapped[offset..offset + s.plane as usize];
             unsafe { layers::copy_rows(pixels, s.pitch as usize, row, out) };
             offset += s.plane as usize;
+        }
+        if let Some(b) = batch {
+            b.report(&mapped[commands_start as usize..]);
         }
         let result = if self.timing.is_some() {
             graph.profile(&mapped[offset..], self.queue.get_timestamp_period())

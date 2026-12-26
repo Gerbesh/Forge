@@ -100,6 +100,17 @@ pub unsafe extern "C" fn forge_renderer_request_timing(ticket: u64, accepted: *m
 /// Caller provides a writable ticket and ten doubles. A zero ticket means no result.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn forge_renderer_poll_timing(ticket: *mut u64, times: *mut f64) -> i32 {
+    unsafe { forge_renderer_poll_timing_v2(ticket, times, std::ptr::null_mut()) }
+}
+
+/// # Safety
+/// Same output layout as the original call. Optional cull_ms points to a separate double.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn forge_renderer_poll_timing_v2(
+    ticket: *mut u64,
+    times: *mut f64,
+    cull_ms: *mut f64,
+) -> i32 {
     call(|g| {
         if ticket.is_null() || times.is_null() {
             return Err("Missing GPU timing output".into());
@@ -130,8 +141,12 @@ pub unsafe extern "C" fn forge_renderer_poll_timing(ticket: *mut u64, times: *mu
         let begin = u64::from_ne_bytes(last[..8].try_into().unwrap());
         let end = u64::from_ne_bytes(last[8..].try_into().unwrap());
         unsafe {
-            std::ptr::copy_nonoverlapping(world.as_ptr(), times, world.len());
-            *times.add(world.len()) = end.saturating_sub(begin) as f64 * period as f64 / 1e6;
+            // The original C ABI reserves slot 9 for screen time.
+            std::ptr::copy_nonoverlapping(world.as_ptr(), times, 9);
+            if !cull_ms.is_null() {
+                *cull_ms = world[1 + Stage::Cull as usize];
+            }
+            *times.add(9) = end.saturating_sub(begin) as f64 * period as f64 / 1e6;
             *ticket = sample.ticket;
         }
         drop(bytes);

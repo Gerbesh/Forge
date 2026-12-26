@@ -50,6 +50,7 @@ int32_t forge_render_ui(uint32_t width, uint32_t height, const ForgeUiItem *item
 #define FORGE_WARM_TEMPORAL               16u
 #define FORGE_WARM_SPATIAL                32u
 #define FORGE_WARM_DEFERRED               64u
+#define FORGE_WARM_CULLING               128u /* skipped on unsupported adapters */
 int32_t forge_renderer_prepare_pipelines(const uint8_t *grade, uint32_t grade_len,
         const uint8_t *pixel, uint32_t pixel_len, uint32_t mask, uint32_t *created);
 /* Includes pipelines compiled on first use. Blocks under the renderer lock.
@@ -60,7 +61,8 @@ uint32_t forge_renderer_cached_pipelines(void);
 enum ForgePreparationStage {
     FORGE_PREPARE_IDLE, FORGE_PREPARE_DEVICE, FORGE_PREPARE_WORLD,
     FORGE_PREPARE_GRADE, FORGE_PREPARE_COMPOSITOR, FORGE_PREPARE_MOTION,
-    FORGE_PREPARE_TEMPORAL, FORGE_PREPARE_SPATIAL, FORGE_PREPARE_DEFERRED
+    FORGE_PREPARE_TEMPORAL, FORGE_PREPARE_SPATIAL, FORGE_PREPARE_DEFERRED,
+    FORGE_PREPARE_CULLING
 };
 uint32_t forge_renderer_preparation_stage(void);
 
@@ -83,7 +85,10 @@ int32_t forge_render_lit(uint32_t width, uint32_t height,
                          const float *view_projection, uint8_t *bgra,
                          uint32_t *ids, float *depth, const float *lighting);
 
-/* Bits 0-6: 0 color, 1 normals, 2 depth, 3 AO, 4 lighting.
+#define FORGE_GPU_CULLING (1u << 6)
+/* Bits 0-5: 0 color, 1 normals, 2 depth, 3 AO, 4 lighting.
+   Bit 6: opt in to GPU camera and light culling for a nonzero static
+   revision. Falls back to direct draws on unsupported adapters.
    Bit 7: skip spatial edge smoothing, e.g. before temporal reconstruction.
    Bit 8: flat XY pass.
    Bit 9: quarter-resolution bloom (color only).
@@ -415,11 +420,19 @@ const char *forge_renderer_error(void);
 /* 1 if the most recent render on this thread reused a retained direct scene.
    The screen pass is still run for each presentation. No GPU query or wait. */
 uint32_t forge_renderer_reused_scene(void);
+/* Last draw on this thread. state: 0 disabled, 1 unsupported, 2 no eligible
+   geometry, 3 retained, 4 active. Counts exclude dynamic vertices. Both
+   vertex counts are -1 unless active and rendered offscreen. */
+typedef struct ForgeVisibility {
+    uint32_t state, clusters;
+    int32_t camera_vertices, shadow_vertices;
+} ForgeVisibility;
+ForgeVisibility forge_gpu_visibility(void);
 /* Last GPU frame and individual pass times in ms. -1 if unavailable.
    Pass 0: shadow map. Pass 1: lit geometry. Pass 2: final composition.
    Passes 3, 4 and 5: bloom extraction, horizontal and vertical filter.
    Pass 6: depth of field. Pass 7: deferred lighting (pass 1 writes
-   the G-buffer in this mode). */
+   the G-buffer in this mode). Pass 8: static mesh culling. */
 double forge_gpu_ms(void);
 double forge_gpu_pass_ms(uint32_t pass);
 /* Between direct submission and presentation request one timestamp sample.
@@ -431,6 +444,8 @@ double forge_gpu_pass_ms(uint32_t pass);
    Retained scenes and skipped passes have -1 for their world timers. */
 int32_t forge_renderer_request_timing(uint64_t ticket, uint32_t *accepted);
 int32_t forge_renderer_poll_timing(uint64_t *ticket, double times[10]);
+/* Same ten values, plus optional culling duration in ms (-1 when skipped). */
+int32_t forge_renderer_poll_timing_v2(uint64_t *ticket, double times[10], double *cull_ms);
 void forge_renderer_shutdown(void);
 #ifdef __cplusplus
 }

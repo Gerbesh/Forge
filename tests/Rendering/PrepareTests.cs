@@ -18,7 +18,7 @@ internal static class PrepareTests
         Expect(WarmupPipelines.None);
         try
         {
-            FrameRenderer.Prepare((WarmupPipelines)128);
+            FrameRenderer.Prepare((WarmupPipelines)256);
             throw new Exception("Unknown warmup bit accepted");
         }
         catch(InvalidOperationException failure) when(failure.Message.Contains("mask")) { }
@@ -95,16 +95,21 @@ internal static class PrepareTests
         Expect(WarmupPipelines.None);
         const WarmupPipelines deferred=WarmupPipelines.DeferredMotion|WarmupPipelines.DeferredMotionReversed|
             WarmupPipelines.Deferred;
-        if(!FrameRenderer.Prepare(deferred))throw new Exception("Cold deferred preparation failed");
-        Expect(deferred);
-        var lazy=new FrameRenderer{TemporalReconstruction=true,DeferredLighting=true};
+        if(!FrameRenderer.Prepare(deferred|WarmupPipelines.Culling))throw new Exception("Cold deferred preparation failed");
+        var warmed=deferred|(FrameRenderer.CachedPipelines&WarmupPipelines.Culling);
+        Expect(warmed);
+        var lazy=new FrameRenderer{TemporalReconstruction=true,DeferredLighting=true,GpuCulling=true};
+        lazy.SetScene([new(new(-1,-1,-5),Vector3.UnitZ,Vector3.One,1),
+            new(new(1,-1,-5),Vector3.UnitZ,Vector3.One,1), new(new(0,1,-5),Vector3.UnitZ,Vector3.One,1)]);
         lazy.Submit(1920,1080,camera);
         lazy.Present(0);
-        Expect(deferred|WarmupPipelines.Temporal);
+        if((FrameRenderer.LastVisibility.State==CullingState.Active)!=warmed.HasFlag(WarmupPipelines.Culling))
+            throw new Exception("Cold culling selection differs from the active adapter path");
+        Expect(warmed|WarmupPipelines.Temporal);
         lazy.TemporalReconstruction=false;
         lazy.Submit(1920,1080,camera);
         lazy.PresentScaled(2560,1440,0);
-        Expect(deferred|WarmupPipelines.Temporal|WarmupPipelines.Spatial);
+        Expect(warmed|WarmupPipelines.Temporal|WarmupPipelines.Spatial);
         Console.WriteLine("Cold initialization, retry, concurrent preparation, resize and reload passed");
     }
 }

@@ -7,6 +7,19 @@ var moduleIndex=Array.IndexOf(args,"--dx12-module");
 string module=moduleIndex<0 ? null : args[moduleIndex+1];
 var vkIndex=Array.IndexOf(args,"--vulkan-module");
 string vkModule=vkIndex<0 ? null : args[vkIndex+1];
+if(args.Contains("--culling-only"))
+{
+    try
+    {
+        foreach(var (w,h) in new[] { (1920,1080), (2560,1440) })
+        {
+            CullingTests.Check(w,h,args.Contains("--require-culling"));
+            if(args.Contains("--profile")) CullingTests.Profile(w,h);
+        }
+    }
+    finally { FrameRenderer.Shutdown(); }
+    return;
+}
 if(args.Contains("--native-only"))
 {
     try
@@ -421,13 +434,15 @@ try
             renderer.PresentScaled(w,h,0);
             renderer.Submit(sw,sh,camera);
             if (renderer.TryRequestTiming(45)) throw new Exception("Overwrote an outstanding GPU sample");
-            DirectTiming ReadTiming(ulong expected)
+            DirectTiming ReadTiming(ulong expected, bool culled=false)
             {
                 var timer=System.Diagnostics.Stopwatch.StartNew();
                 while (timer.ElapsedMilliseconds<3000)
                 {
-                    if (FrameRenderer.TryReadTiming(out ulong tag,out var timing))
+                    if (FrameRenderer.TryReadTiming(out ulong tag,out var timing,out double cullMs))
                     {
+                        if(culled ? !(cullMs>=0 && cullMs<=timing.World) : cullMs!=-1)
+                            throw new Exception($"Unexpected direct culling time {cullMs} for {tag}");
                         if(tag!=expected || FrameRenderer.TryReadTiming(out _,out _) || !(timing.Screen>=0))
                             throw new Exception($"Invalid or duplicate timing for {tag}: {timing}");
                         return timing;
@@ -446,11 +461,22 @@ try
                 throw new Exception($"Stale retained timings {cached}");
             var oldLens=renderer.Lens;
             renderer.Lens=new(2,1,6,2,3);
-            renderer.DeferredLighting=renderer.Bloom=true;
+            renderer.DeferredLighting=renderer.Bloom=renderer.GpuCulling=true;
             renderer.Submit(sw,sh,camera);
+            var visibility=FrameRenderer.LastVisibility;
+            if(visibility.State==CullingState.Active && !FrameRenderer.CachedPipelines.HasFlag(WarmupPipelines.Culling))
+                throw new Exception("Missing culling pipeline");
+            if(visibility.State is not (CullingState.Active or CullingState.Unsupported) ||
+                visibility.CameraVertices!=-1 || visibility.ShadowVertices!=-1)
+                throw new Exception($"Unexpected direct visibility {visibility}");
             if (!renderer.TryRequestTiming(47)) throw new Exception("Full graph timing unavailable");
             renderer.PresentScaled(w,h,0);
-            var full=ReadTiming(47);
+            var full=ReadTiming(47,visibility.State==CullingState.Active);
+            renderer.Submit(sw,sh,camera);
+            if(!FrameRenderer.LastSceneReused || FrameRenderer.LastVisibility.State!=CullingState.Retained)
+                throw new Exception("Retained scene repeated culling");
+            renderer.PresentScaled(w,h,0);
+            renderer.GpuCulling=false;
             if (new[]{full.Shadow,full.Geometry,full.Lighting,full.BloomExtract,full.BloomHorizontal,
                     full.BloomVertical,full.Composite,full.Focus}.Any(ms=>!(ms>=0 && ms<=full.World)))
                 throw new Exception($"Incomplete direct timing graph {full}");
@@ -464,6 +490,7 @@ try
             Console.WriteLine("Direct GPU timestamps unavailable");
         }
         FrameRenderer.DetachWindow();
+        CullingTests.Check(w,h);
         DeferredTests.Compare(w,h);
         MotionTests.Check(w,h);
         Console.WriteLine($"{w}x{h} camera, skinned, streamed and invalid motion passed");

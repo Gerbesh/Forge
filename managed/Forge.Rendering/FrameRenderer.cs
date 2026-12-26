@@ -10,8 +10,16 @@ public enum FrameView : byte { Color, Normals, Depth, AmbientOcclusion, Lighting
 public enum RenderPass : uint
 {
     Shadow = 0, Geometry = 1, Composite = 2, BloomExtract = 3,
-    BloomHorizontal = 4, BloomVertical = 5, Focus = 6, Lighting = 7
+    BloomHorizontal = 4, BloomVertical = 5, Focus = 6, Lighting = 7, Cull = 8
 }
+
+public enum CullingState : uint { Disabled, Unsupported, NoImmutableGeometry, Retained, Active }
+
+/// <summary>Ordered static draw commands. Vertex counts exclude streamed geometry
+/// and are -1 when unavailable, including for direct presentation.</summary>
+[StructLayout(LayoutKind.Sequential)]
+public readonly record struct VisibilityStats(CullingState State, uint Clusters,
+    int CameraVertices, int ShadowVertices);
 
 /// <summary>World-space position and radius, linear RGB and nonnegative brightness.</summary>
 [StructLayout(LayoutKind.Sequential)]
@@ -45,6 +53,9 @@ public sealed partial class FrameRenderer
     [DllImport("forge_renderer")] static extern double forge_gpu_pass_ms(uint pass);
     [DllImport("forge_renderer")] static extern void forge_renderer_shutdown();
 
+    [DllImport("forge_renderer")] static extern VisibilityStats forge_gpu_visibility();
+    /// <summary>Visibility for the last render on the calling thread. Never waits for the GPU.</summary>
+    public static VisibilityStats LastVisibility => forge_gpu_visibility();
     public static string Device => Marshal.PtrToStringUTF8(forge_renderer_info()) ?? "";
     public static double GpuMilliseconds => forge_gpu_ms();
     /// <summary>True when the last submission on this thread reused scene colour and depth.
@@ -86,6 +97,9 @@ public sealed partial class FrameRenderer
     public bool Bloom { get; set; }
     /// <summary>Light the closest opaque surface in a separate pass. Forward shading is the default.</summary>
     public bool DeferredLighting { get; set; }
+    /// <summary>Opt in to GPU frustum tests for immutable geometry in camera and shadow passes.
+    /// Requires native indirect multi-draw. Other adapters keep the original draw path.</summary>
+    public bool GpuCulling { get; set; }
     public FrameView View { get; set; }
     /// <summary>Opt in to the top two ID bits for shadow control. Set identical flags
     /// on all vertices of a triangle. Picking returns the low 30 bits. Disabled by
@@ -392,7 +406,7 @@ public sealed partial class FrameRenderer
             motion.Positions=positions;
             if (forge_render_motion((uint)width, (uint)height, v, (uint)count, (float*)&vp, direct ? null : px,
                     picking ? map : null, picking ? z : null, light,
-                    (uint)View | (!SpatialSmoothing || direct && temporal ? 128u : 0u) |
+                    (uint)View | (GpuCulling ? 64u : 0u) | (!SpatialSmoothing || direct && temporal ? 128u : 0u) |
                     (DeferredLighting ? 32768u : 0u) | (ReversedZ ? 16384u : 0u) |
                     (InverseSquareLights ? 8192u : 0u) | (direct ? 4096u : 0u) | (Bloom ? 512u : 0u) |
                     (UseShadowFlags ? 1024u : 0u) | ((uint)GradeMode << 16) | (radius << 24), grade,

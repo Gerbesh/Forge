@@ -25,6 +25,7 @@ enum Phase {
     Temporal,
     Spatial,
     Deferred,
+    Culling,
 }
 impl Phase {
     fn publish(self) {
@@ -45,7 +46,39 @@ thread_local! {
     static ERROR:RefCell<CString>=RefCell::new(CString::default());
     static INFO:RefCell<CString>=RefCell::new(CString::new("Not initialized").unwrap());
     static PROFILE:Cell<graph::Profile>=const {Cell::new(graph::NO_TIMES)};
+    static VISIBILITY: Cell<Visibility> = const { Cell::new(Visibility::OFF) };
     static REUSED:Cell<bool>=const {Cell::new(false)};
+}
+
+#[derive(Copy, Clone)]
+#[repr(u32)]
+enum CullingState {
+    Disabled,
+    Unsupported,
+    NoImmutableGeometry,
+    Retained,
+    Active,
+}
+
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct Visibility {
+    state: CullingState,
+    clusters: u32,
+    camera_vertices: i32,
+    shadow_vertices: i32,
+}
+impl Visibility {
+    const OFF: Self = Self {
+        state: CullingState::Disabled,
+        clusters: 0,
+        camera_vertices: -1,
+        shadow_vertices: -1,
+    };
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn forge_gpu_visibility() -> Visibility {
+    VISIBILITY.get()
 }
 
 #[repr(C)]
@@ -84,6 +117,7 @@ pub extern "C" fn forge_renderer_shutdown() {
         *gpu = None;
         INFO.set(CString::new("Not initialized").unwrap());
         PROFILE.set(graph::NO_TIMES);
+        VISIBILITY.set(Visibility::OFF);
         REUSED.set(false);
     });
 }
@@ -792,6 +826,7 @@ pub unsafe extern "C" fn forge_render_motion(
     motion: *const gpu::motion::Descriptor,
 ) -> i32 {
     PROFILE.set(graph::NO_TIMES);
+    VISIBILITY.set(Visibility::OFF);
     REUSED.set(false);
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
         let lens = if lens.is_null() {
@@ -890,6 +925,7 @@ pub unsafe extern "C" fn forge_render_motion(
             return Err("Both diagnostic planes require an offscreen 3D color frame".into());
         }
         let allowed = graph::VIEW
+            | graph::GPU_CULLING
             | graph::UNSMOOTHED
             | gpu::DIRECT
             | graph::INVERSE_SQUARE
