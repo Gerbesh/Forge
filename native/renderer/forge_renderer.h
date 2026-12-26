@@ -52,6 +52,7 @@ int32_t forge_render_ui(uint32_t width, uint32_t height, const ForgeUiItem *item
 #define FORGE_WARM_DEFERRED               64u
 #define FORGE_WARM_CULLING               128u /* skipped on unsupported adapters */
 #define FORGE_WARM_PARTICLES             256u
+#define FORGE_WARM_RAY_SHADOWS           512u /* includes deferred, skipped if unsupported */
 int32_t forge_renderer_prepare_pipelines(const uint8_t *grade, uint32_t grade_len,
         const uint8_t *pixel, uint32_t pixel_len, uint32_t mask, uint32_t *created);
 /* Same cold-start contract, with an optional post-HUD filter body (UTF-8,
@@ -68,7 +69,7 @@ enum ForgePreparationStage {
     FORGE_PREPARE_IDLE, FORGE_PREPARE_DEVICE, FORGE_PREPARE_WORLD,
     FORGE_PREPARE_GRADE, FORGE_PREPARE_COMPOSITOR, FORGE_PREPARE_MOTION,
     FORGE_PREPARE_TEMPORAL, FORGE_PREPARE_SPATIAL, FORGE_PREPARE_DEFERRED,
-    FORGE_PREPARE_CULLING, FORGE_PREPARE_PARTICLES
+    FORGE_PREPARE_CULLING, FORGE_PREPARE_PARTICLES, FORGE_PREPARE_RAY_SHADOWS
 };
 uint32_t forge_renderer_preparation_stage(void);
 
@@ -93,7 +94,15 @@ int32_t forge_render_lit(uint32_t width, uint32_t height,
 
 #define FORGE_GPU_CULLING (1u << 6)
 #define FORGE_NO_DIRECTIONAL_SHADOWS (1u << 5)
-/* Bits 0-4: 0 color, 1 normals, 2 depth, 3 AO, 4 lighting.
+#define FORGE_RAY_HARD (1u << 3)
+#define FORGE_RAY_SOFT (1u << 4)
+/* Prepared device status. Bit 0 means inline ray support. Bits 3 and 4
+   reflect the active mode on the shared renderer after a successful draw. */
+uint32_t forge_renderer_ray_status(void);
+/* Bits 0-2: 0 color, 1 normals, 2 depth, 3 AO, 4 lighting.
+   Bits 3 and 4: optional hard or soft directional ray shadows, 3D only.
+   Mutually exclusive. Automatically uses deferred lighting when active.
+   Unsupported devices keep raster shadows. Bit 5 takes precedence.
    Bit 5: skip the 3D directional shadow map and light all receivers.
    Does not change vertex IDs, picking or the shadow-only flag.
    Bit 6: opt in to GPU camera and light culling for a nonzero static

@@ -76,13 +76,16 @@ internal sealed class DirectWindow : IDisposable
             throw new InvalidOperationException("Expected an SDL2 Win32 window for direct presentation");
         handle=info.Window;
         r=new FrameRenderer {
+            RayShadows=RayOptions(args),
             PresentIntermediates=args.Get("frame-generation")=="on",
             MotionVectors=true, Grade=Encoding.UTF8.GetString(design.Grade), Bloom=design.Bloom,
             DeferredLighting=design.Overrides.Shading=="deferred",
             Dx12SlotWaitMicros=(uint)args.Int("slot-wait-us",0)
         };
         design.Lighting.CopyTo(r.Lighting,0);
-        FrameRenderer.Prepare(WarmupPipelines.Temporal | (r.DeferredLighting ?
+        var rays=r.RayShadows==RayShadowMode.Off ? WarmupPipelines.None :
+            WarmupPipelines.RayShadows | WarmupPipelines.DeferredMotion;
+        FrameRenderer.Prepare(WarmupPipelines.Temporal | rays | (r.DeferredLighting ?
             WarmupPipelines.DeferredMotion | WarmupPipelines.Deferred : WarmupPipelines.ForwardMotion),r.Grade);
         control=new ReconstructionController(r);
         desired=LatencyOptions(args);
@@ -213,6 +216,28 @@ internal sealed class DirectWindow : IDisposable
         r.ResetMotionHistory();
     }
 
+    RayShadowMode activeRays;
+
+    internal static RayShadowMode RayOptions(Args args)
+    {
+        if(args.Has("ray-shadows") && !args.Has("method"))
+            throw new ArgumentException("Specify --method for direct ray shadows");
+        return args.Get("ray-shadows") switch {
+            "hard"=>RayShadowMode.Hard, "soft"=>RayShadowMode.Soft, null or "off"=>RayShadowMode.Off,
+            _=>throw new ArgumentException("Expected --ray-shadows off|hard|soft")
+        };
+    }
+
+    internal void CycleShadows()
+    {
+        r.RayShadows=r.RayShadows switch {
+            RayShadowMode.Off=>RayShadowMode.Hard,
+            RayShadowMode.Hard=>RayShadowMode.Soft,
+            _=>RayShadowMode.Off
+        };
+        Invalidate();
+    }
+
     // Only switch between built-ins and the explicitly supplied library.
     internal void Toggle()
     {
@@ -309,6 +334,7 @@ internal sealed class DirectWindow : IDisposable
             }
         }
         else r.SubmitTracked(control.RenderWidth,control.RenderHeight,projection);
+        activeRays=r.RayShadows==RayShadowMode.Off ? RayShadowMode.Off : FrameRenderer.ActiveRayShadows;
     }
 
     internal bool Settling=>outstanding>0 || (latency!=null &&
@@ -367,6 +393,8 @@ internal sealed class DirectWindow : IDisposable
             _=>"Off"
         };
         Title="   /   "+label+(result.Actual==requested.Method?"":" (fallback)");
+        if (r.RayShadows!=RayShadowMode.Off)
+            Title+=activeRays==RayShadowMode.Off ? "   /   RT fallback" : "   /   RT "+activeRays;
         if (r.PresentIntermediates && requested.Method==ReconstructionMethod.Fsr)
             Title+=generator==null ? "   /   FG unavailable" : "   /   FG "+intermediates;
     }
@@ -383,6 +411,7 @@ internal sealed class DirectWindow : IDisposable
 
     internal object Report()=>new {
         requested=requested.Method.ToString(), preset=requested.Preset.ToString(), vsyncRequested=sync,
+        rayShadowsRequested=r.RayShadows.ToString(), rayShadowsActive=activeRays.ToString(),
         generationRequested=r.PresentIntermediates,generator,intermediates,
         pairIntervals= pacedPairs==0 ? null : new {
             count=pacedPairs,minimumUs=minPair,meanUs=(double)pairMicros/pacedPairs,maximumUs=maxPair

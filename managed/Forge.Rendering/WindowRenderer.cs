@@ -5,7 +5,7 @@ namespace Forge;
 
 public enum PreparationStage : uint
 {
-    Idle, Device, World, Grade, Compositor, Motion, Temporal, Spatial, Deferred, Culling, Particles
+    Idle, Device, World, Grade, Compositor, Motion, Temporal, Spatial, Deferred, Culling, Particles, RayShadows
 }
 
 /// <summary>Device-lifetime shader variants. Choose motion by shading and
@@ -15,7 +15,7 @@ public enum WarmupPipelines : uint
 {
     None=0, ForwardMotion=1, ForwardMotionReversed=2,
     DeferredMotion=4, DeferredMotionReversed=8,
-    Temporal=16, Spatial=32, Deferred=64, Culling=128, Particles=256
+    Temporal=16, Spatial=32, Deferred=64, Culling=128, Particles=256, RayShadows=512
 }
 
 /// <summary>Centre, full width and height in clip space. Z is the depth mask

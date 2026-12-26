@@ -19,7 +19,7 @@ internal static class PrepareTests
         Expect(WarmupPipelines.None);
         try
         {
-            FrameRenderer.Prepare((WarmupPipelines)512);
+            FrameRenderer.Prepare((WarmupPipelines)1024);
             throw new Exception("Unknown warmup bit accepted");
         }
         catch(InvalidOperationException failure) when(failure.Message.Contains("mask")) { }

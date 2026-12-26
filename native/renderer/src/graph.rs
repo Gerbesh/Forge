@@ -1,5 +1,8 @@
 //! Frame dependencies. Stable C timer IDs are independent of execution order.
-pub const VIEW: u32 = 0x1f;
+pub const VIEW: u32 = 7;
+pub const RAY_HARD: u32 = 1 << 3;
+pub const RAY_SOFT: u32 = 1 << 4;
+pub const RAYS: u32 = RAY_HARD | RAY_SOFT;
 pub const NO_DIRECTIONAL_SHADOWS: u32 = 1 << 5;
 pub const GPU_CULLING: u32 = 1 << 6;
 pub const UNSMOOTHED: u32 = 1 << 7;

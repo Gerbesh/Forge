@@ -27,6 +27,7 @@ enum Phase {
     Deferred,
     Culling,
     Particles,
+    RayShadows,
 }
 impl Phase {
     fn publish(self) {
@@ -139,6 +140,14 @@ pub unsafe extern "C" fn forge_renderer_prepare(
     created: *mut u32,
 ) -> i32 {
     unsafe { forge_renderer_prepare_pipelines(grade, grade_len, pixel, pixel_len, 0, created) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn forge_renderer_ray_status() -> u32 {
+    GPU.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map_or(0, gpu::Gpu::ray_status)
 }
 
 #[unsafe(no_mangle)]
@@ -1036,6 +1045,7 @@ pub unsafe extern "C" fn forge_render_particles(
             return Err("Both diagnostic planes require an offscreen 3D color frame".into());
         }
         let allowed = graph::VIEW
+            | graph::RAYS
             | graph::NO_DIRECTIONAL_SHADOWS
             | graph::GPU_CULLING
             | graph::UNSMOOTHED
@@ -1053,10 +1063,12 @@ pub unsafe extern "C" fn forge_render_particles(
                 && flags
                     & (graph::NO_DIRECTIONAL_SHADOWS
                         | graph::SHADOW_FLAGS
+                        | graph::RAYS
                         | graph::REVERSED_Z
                         | graph::DEFERRED)
                     != 0)
             || flags & graph::VIEW > 4
+            || flags & graph::RAYS == graph::RAYS
             || grade_len > 16384
             || (grade_len != 0 && grade.is_null())
         {

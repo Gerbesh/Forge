@@ -17,13 +17,18 @@ if (args is ["--reflex-check",var reflexPath,var samplePath,var height])
     return;
 }
 
+bool pairs = args.Contains("--ray-pairs");
+bool rays = pairs || args.Contains("--rays");
+args = args.Where(a=>a!="--rays" && a!="--ray-pairs").ToArray();
 bool intel = args.Contains("--xess");
 bool amd = args.Contains("--fsr");
 if (intel && amd) throw new ArgumentException("Choose one module");
 bool visual = args.Contains("--visual");
 args = args.Where(a=>a!="--xess" && a!="--fsr" && a!="--visual").ToArray();
 if (args.Length is not (3 or 4) || !int.TryParse(args[2], out var h) || h is not (1080 or 1440))
-    throw new ArgumentException("Expected module path, fresh output directory, 1080 or 1440, optional mode, --pressure, --switch, --lifecycle or --interpolation (FSR only), optional --xess or --fsr, and --visual");
+    throw new ArgumentException("Expected module path, fresh output directory, 1080 or 1440, optional mode, --pressure, --switch, --lifecycle or --interpolation (FSR only), optional --xess or --fsr, --rays, --ray-pairs and --visual");
+if(pairs && (visual || args.Length!=4 || args[3].StartsWith("--")))
+    throw new ArgumentException("--ray-pairs requires one reconstruction mode, without --visual");
 var module = Path.GetFullPath(args[0]);
 string output = Path.GetFullPath(args[1]);
 if (Directory.Exists(output)) throw new IOException("Use a fresh output directory");
@@ -35,7 +40,7 @@ const string root = "samples/line";
 game.Configure(new GameContent(root, "", "en",
     JsonSerializer.Deserialize<Dictionary<string,string>>(File.ReadAllText(root + "/localization/en.json"))!));
 var geometry = game.BuildFrame(71, 0, 27);
-var r = new FrameRenderer();
+var r = new FrameRenderer { RayShadows=rays ? RayShadowMode.Soft : RayShadowMode.Off };
 r.SetScene(geometry.Buffer.AsSpan(0,geometry.Count), new(0,1.3f,0), .3f);
 var hud = new byte[4*w*h];
 var pixels = new byte[hud.Length];
@@ -90,7 +95,10 @@ unsafe void Snapshot(string name)
 
 try
 {
-    FrameRenderer.Prepare(WarmupPipelines.ForwardMotion | WarmupPipelines.Temporal);
+    FrameRenderer.Prepare(WarmupPipelines.Temporal | (rays
+        ? WarmupPipelines.RayShadows | WarmupPipelines.DeferredMotion
+        : WarmupPipelines.ForwardMotion));
+    if(rays) Require(FrameRenderer.SupportsRayShadows,"Requested ray shadow test requires a ray-capable device");
     Console.WriteLine(FrameRenderer.Device);
     Require(!Enable(Path.Combine(output,"missing.dll"),"Quality",out _) && !r.TemporalReconstruction, "Missing runtime altered the renderer");
     if (args.Length == 4 && args[3] == "--interpolation" && amd)
@@ -125,7 +133,7 @@ try
     session.Dispose();
     Require(!r.TemporalReconstruction && r.Dx12Effect.Record==0, "Effect leaked after shutdown");
     File.WriteAllText(Path.Combine(output,"report.json"),
-        JsonSerializer.Serialize(new { device=FrameRenderer.Device, provider, w,h, reports }, new JsonSerializerOptions{WriteIndented=true}));
+        JsonSerializer.Serialize(new { device=FrameRenderer.Device, provider, w,h, rays, reports }, new JsonSerializerOptions{WriteIndented=true}));
 }
 finally { session?.Dispose(); FrameRenderer.Shutdown(); }
 
@@ -286,6 +294,7 @@ void Run(string? mode, bool reversed=false)
             if (visual) Thread.Sleep(35);
             PrepareFrame(w,h);
             r.Submit(sw,sh,Camera(angle));
+            if(rays) Require(FrameRenderer.ActiveRayShadows==r.RayShadows,"Unexpected shadow mode");
             bool timed = !capture && r.TryRequestTiming(91);
             r.PresentScaled(w,h,0,hud:hud,hudRevision:1);
             Require(r.LastDx12Status == (session == null ? Dx12Status.Disabled : Dx12Status.Applied),
@@ -345,7 +354,28 @@ void Run(string? mode, bool reversed=false)
         gpu.Sort();
         screen.Sort();
         double? median = gpu.Count == 0 ? null : gpu[gpu.Count/2];
-        var report = new { name,sw,sh,phases, startupMs, staticChange, evaluations=session?.Statistics.Evaluations,
+        var runs = new List<object>();
+        // Interleave on one device to separate the shadow cost from GPU boost,
+        // driver startup and the cost of loading a reconstruction runtime.
+        if(pairs)
+        {
+            foreach(bool enable in new[]{ false,true, true,false, false,true })
+            {
+                r.RayShadows=enable ? RayShadowMode.Soft : RayShadowMode.Off;
+                r.ResetMotionHistory();
+                int startIndex=gpu.Count;
+                for(int i=0;i<warmup+count;i++)
+                    Frame(i*.001f,false,i>=warmup);
+                Require(gpu.Count-startIndex==count,"Missing GPU samples in shadow comparison");
+                var samples=gpu.GetRange(startIndex,count);
+                gpu.RemoveRange(startIndex,count);
+                screen.RemoveRange(startIndex,count);
+                double ms=samples.Order().ElementAt(count/2);
+                runs.Add(new { rays=enable, medianGpuMs=ms, gpuMs=samples });
+                Console.WriteLine($"{name} {r.RayShadows} {count} frames, median GPU {ms:F3} ms");
+            }
+        }
+        var report = new { name,sw,sh,phases, startupMs, staticChange, runs, evaluations=session?.Statistics.Evaluations,
             resets=session?.Statistics.Resets, medianGpuMs=median, gpuMs=gpu, screenMs=screen };
         reports.Add(report);
         var timing = median.HasValue ? $" median GPU {median:F3} ms" : "";

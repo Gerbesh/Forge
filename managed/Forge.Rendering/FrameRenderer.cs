@@ -3,6 +3,9 @@ using System.Runtime.InteropServices;
 
 namespace Forge;
 
+/// <summary>Optional inline directional shadow queries. Off retains conventional shadows.</summary>
+public enum RayShadowMode : uint { Off, Hard = 8, Soft = 16 }
+
 /// <summary>Diagnostic modes bypass color grading, bloom and depth of field.</summary>
 public enum FrameView : byte { Color, Normals, Depth, AmbientOcclusion, Lighting }
 
@@ -48,6 +51,12 @@ public sealed partial class FrameRenderer
         uint texWidth, uint texHeight, byte* rgba, ulong textureRevision, RigidTransform* transforms, uint transformCount, DepthOfField* lens,
         DrawRange* ranges,uint rangeCount, NormalVisibility* normals, DiffusePeak* lightMap,MotionDescriptor* motion,
         ParticleEmitter* emitters, uint emitterCount);
+    [DllImport("forge_renderer")] static extern uint forge_renderer_ray_status();
+    /// <summary>Query after Prepare or Draw on the shared device.</summary>
+    public static bool SupportsRayShadows => (forge_renderer_ray_status() & 1) != 0;
+    /// <summary>Effective mode on the shared device after a successful draw, including fallback.</summary>
+    public static RayShadowMode ActiveRayShadows => (RayShadowMode)(forge_renderer_ray_status() & 24);
+
     [DllImport("forge_renderer")] static extern IntPtr forge_renderer_info();
     [DllImport("forge_renderer")] static extern IntPtr forge_renderer_error();
     [DllImport("forge_renderer")] static extern double forge_gpu_ms();
@@ -107,7 +116,10 @@ public sealed partial class FrameRenderer
     /// on all vertices of a triangle. Picking returns the low 30 bits. Disabled by
     /// default to preserve all 32 bits for existing callers.</summary>
     public bool UseShadowFlags { get; set; }
-    /// <summary>Render the directional shadow map. Disable per frame for a fill light
+    /// <summary>Request hard (one ray) or soft (four rays) sun shadows. Active tracing implies
+    /// deferred lighting. Unsupported devices retain raster shadows.</summary>
+    public RayShadowMode RayShadows { get; set; }
+    /// <summary>Render directional shadows. Disable per frame for a fill light
     /// without changing cached vertex IDs or exposing shadow-only geometry.</summary>
     public bool DirectionalShadows { get; set; } = true;
     /// <summary>Use softened inverse-square attenuation in original world units.</summary>
@@ -391,6 +403,7 @@ public sealed partial class FrameRenderer
         if (!(LightSourceRadius >= 0 && LightSourceRadius <= 255f/64))
             throw new ArgumentOutOfRangeException(nameof(LightSourceRadius));
         uint radius = (uint)MathF.Round(LightSourceRadius*64);
+        if (!Enum.IsDefined(RayShadows)) throw new ArgumentOutOfRangeException(nameof(RayShadows));
         if (View > FrameView.Lighting) throw new ArgumentOutOfRangeException(nameof(View));
         if (points.Length > MaxLights) throw new ArgumentOutOfRangeException(nameof(Lights));
         readable = false;
@@ -413,7 +426,7 @@ public sealed partial class FrameRenderer
             motion.Positions=positions;
             if (forge_render_particles((uint)width, (uint)height, v, (uint)count, (float*)&vp, direct ? null : px,
                     picking ? map : null, picking ? z : null, light,
-                    (uint)View | (DirectionalShadows ? 0u : 32u) | (GpuCulling ? 64u : 0u) | (!SpatialSmoothing || direct && temporal ? 128u : 0u) |
+                    (uint)View | (uint)RayShadows | (DirectionalShadows ? 0u : 32u) | (GpuCulling ? 64u : 0u) | (!SpatialSmoothing || direct && temporal ? 128u : 0u) |
                     (DeferredLighting ? 32768u : 0u) | (ReversedZ ? 16384u : 0u) |
                     (InverseSquareLights ? 8192u : 0u) | (direct ? 4096u : 0u) | (Bloom ? 512u : 0u) |
                     (UseShadowFlags ? 1024u : 0u) | ((uint)GradeMode << 16) | (radius << 24), grade,

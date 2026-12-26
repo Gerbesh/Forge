@@ -12,6 +12,8 @@ pub mod particles;
 mod present_timing;
 #[path = "preview.rs"]
 mod preview;
+#[path = "ray.rs"]
+mod ray;
 #[path = "retained.rs"]
 mod retained;
 #[path = "ui.rs"]
@@ -24,7 +26,8 @@ const SPATIAL: u32 = 32;
 const DEFERRED: u32 = 64;
 const CULLING: u32 = 128;
 const PARTICLES: u32 = 256;
-pub const OPTIONAL: u32 = 15 | TEMPORAL | SPATIAL | DEFERRED | CULLING | PARTICLES;
+const RAY_SHADOWS: u32 = 512;
+pub const OPTIONAL: u32 = 15 | TEMPORAL | SPATIAL | DEFERRED | CULLING | PARTICLES | RAY_SHADOWS;
 use crate::Phase;
 use crate::graph::{FrameGraph, NO_TIMES, PASS_COUNT, Profile, Stage};
 use glam::{Mat4, Vec3};
@@ -568,6 +571,8 @@ pub struct Gpu {
     scene_shader: ShaderModule,
     comparison: Sampler,
     deferred: Option<deferred::Pipelines>,
+    rays: Option<ray::Shadows>,
+    active_rays: u32,
     layers: Option<layers::Pipelines>,
     flat: Pass,
     flags: u32,
@@ -597,9 +602,14 @@ impl Gpu {
             Phase::Spatial.publish();
             self.scalers.spatial(&self.device)?;
         }
-        if mask & DEFERRED != 0 && self.deferred.is_none() {
+        let trace = mask & RAY_SHADOWS != 0 && self.device.features().contains(ray::FEATURES);
+        if (trace || mask & DEFERRED != 0) && self.deferred.is_none() {
             Phase::Deferred.publish();
             self.deferred = Some(deferred::Pipelines::new(self)?);
+        }
+        if trace && self.rays.is_none() {
+            Phase::RayShadows.publish();
+            self.rays = Some(ray::Shadows::new(&self.device)?);
         }
         if mask & CULLING != 0 && self.supports_culling() {
             Phase::Culling.publish();
@@ -618,6 +628,7 @@ impl Gpu {
             | (u32::from(self.deferred.is_some()) * DEFERRED)
             | (u32::from(self.culler.is_some()) * CULLING)
             | (u32::from(self.particles.is_some()) * PARTICLES)
+            | (u32::from(self.rays.is_some()) * RAY_SHADOWS)
     }
 
     pub fn new(grade: &str) -> Result<Self, String> {
@@ -635,7 +646,12 @@ impl Gpu {
             force_fallback_adapter: false,
         }))
         .ok_or("No compatible graphics adapter found")?;
+        #[cfg(windows)]
+        let adapter = ray::dxr_adapter(&instance, &adapter).unwrap_or(adapter);
         let mut features = adapter.features() & Features::TIMESTAMP_QUERY;
+        if adapter.features().contains(ray::FEATURES) {
+            features |= ray::FEATURES;
+        }
         // Only use backends with native multi-draw. Other backends can emulate
         // thousands of commands as individual calls, negating the benefit.
         if matches!(adapter.get_info().backend, Backend::Vulkan | Backend::Dx12)
@@ -834,6 +850,8 @@ impl Gpu {
             scene_shader: shader,
             comparison,
             deferred: None,
+            rays: None,
+            active_rays: 0,
             layers: None,
             flat,
             flags: 0,
@@ -997,7 +1015,10 @@ impl Gpu {
         data[56..64].copy_from_slice(&lighting);
         data[64..68].copy_from_slice(&origin_scale);
         data[OPTIONS] = f32::from_bits(
-            self.flags & (crate::graph::SHADOW_FLAGS | crate::graph::NO_DIRECTIONAL_SHADOWS),
+            self.flags
+                & (crate::graph::SHADOW_FLAGS
+                    | crate::graph::NO_DIRECTIONAL_SHADOWS
+                    | crate::graph::RAYS),
         );
         data[OPTIONS + 14] = if reversed { 1. } else { 0. };
         let radius = ((self.flags & crate::graph::LIGHT_RADIUS) >> 24) as f32 / 64.;
@@ -1124,6 +1145,18 @@ impl Gpu {
         if !cull {
             flags &= !crate::graph::GPU_CULLING;
         }
+        let trace = self.prepare_rays(ray::Input {
+            fixed: prefix,
+            ranges,
+            revision,
+            streamed: triangles,
+            transforms,
+        })?;
+        if trace {
+            // Trace during deferred lighting. Only the graph skips the raster
+            // shadow pass; scene.options still describes the requested light.
+            flags |= crate::graph::DEFERRED | crate::graph::NO_DIRECTIONAL_SHADOWS;
+        }
         let graph = FrameGraph::with_particles(flags, !emitters.is_empty());
         if graph.particles {
             if self.particles.is_none() {
@@ -1249,6 +1282,12 @@ impl Gpu {
         let focal = s.focus.as_ref().filter(|_| focused);
         let target = focal.as_ref().map_or(&s.output, |f| &f.0);
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        if trace {
+            self.rays
+                .as_mut()
+                .unwrap()
+                .encode(&mut encoder, origin_scale);
+        }
         for (index, &stage) in graph.stages().iter().enumerate() {
             let index = index as u32;
             let compute_time = || {
@@ -1366,6 +1405,12 @@ impl Gpu {
                     pass.draw(0..count, if motion.is_some() { 1..2 } else { 0..1 });
                 }
                 Stage::Lighting => {
+                    let rays = trace.then(|| {
+                        self.rays
+                            .as_ref()
+                            .unwrap()
+                            .lighting(self, s, capture.is_some())
+                    });
                     let attachments = [
                         s.color.attachment(SKY),
                         s.normals.attachment(Color::TRANSPARENT),
@@ -1380,7 +1425,10 @@ impl Gpu {
                         timestamp_writes: self.timestamp(index),
                         occlusion_query_set: None,
                     });
-                    if let Some(c) = &capture {
+                    if let Some(rt) = &rays {
+                        pass.set_pipeline(&rt.pipeline);
+                        pass.set_bind_group(0, &rt.group, &[]);
+                    } else if let Some(c) = &capture {
                         pass.set_pipeline(&self.layers.as_ref().unwrap().lighting);
                         pass.set_bind_group(0, c.group.as_ref().unwrap(), &[]);
                     } else {

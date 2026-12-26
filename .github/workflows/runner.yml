@@ -184,6 +184,8 @@ jobs:
           check_vulkan_module dxc
           dotnet run --project tests/Rendering -c Release --no-build -- --culling-only 2>&1 | tee "$RUNNER_TEMP/cull.log"
           if grep -E 'Validation Error|VUID-' "$RUNNER_TEMP/cull.log"; then exit 1; fi
+          dotnet run --project tests/Rendering -c Release --no-build -- --rays-only 2>&1 | tee "$RUNNER_TEMP/rays.log"
+          if grep -E 'Validation Error|VUID-' "$RUNNER_TEMP/rays.log"; then exit 1; fi
           dotnet run --project tests/Rendering -c Release --no-build -- --particles-only 2>&1 | tee "$RUNNER_TEMP/particles.log"
           test "$(grep -c 'GPU particles: .* passed' "$RUNNER_TEMP/particles.log")" -eq 2
           dotnet run --project samples/particles -c Release -- "$RUNNER_TEMP/bay-07" 1920x1080 1 2>&1 | tee -a "$RUNNER_TEMP/particles.log"
