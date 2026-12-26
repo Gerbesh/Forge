@@ -1,5 +1,6 @@
 """Conservative project context under renames, deleted files and rapid edits."""
 from integration import CLI, ROOT, invoke
+import hashlib
 import subprocess
 from pathlib import Path
 import tempfile
@@ -14,16 +15,19 @@ def pinned_catalog(project):
                           stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,encoding='utf-8',
                           creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0)) as child:
         seq=0
-        def ask(method,params):
+        def ask(method,params,reject=False):
             nonlocal seq
             seq+=1
             child.stdin.write(json.dumps(dict(id=seq,jsonrpc='2.0',method=method,params=params))+'\n')
             child.stdin.flush()
             result=json.loads(child.stdout.readline())
+            if reject:
+                assert result['id']==seq and result['error']['code']==-32602,result
+                return
             assert result['id']==seq and 'result' in result,result
             return result['result']
-        def context():
-            response=ask('tools/call',dict(name='forge_context',arguments={'entity':'7'}))
+        def context(**kwargs):
+            response=ask('tools/call',dict(name='forge_context',arguments={'entity':'7',**kwargs}))
             assert not response['isError'],response
             return response['structuredContent']
         try:
@@ -31,7 +35,20 @@ def pinned_catalog(project):
             child.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
             initial=context()
             assert initial['coverage']['workspace']=='current'
+            code=context(code=1)
+            location=code['location']
+            assert code['active']==initial['instance']['source']=='code/World.cs#Command'
+            assert location['symbol']=='Command' and code['version']==initial['coverage']['version']
+            data=(project/location['path']).read_bytes()
+            assert hashlib.sha256(data).hexdigest().upper()==code['digest']
+            assert code['lines'][location['line']-code['firstLine']]==data.decode('utf-8-sig').splitlines()[location['line']-1]
+            test=next(i for i,d in enumerate(code['declarations'],1) if d['kind']=='tests')
+            assert context(code=test)['location']['symbol']=='Run'
+            ask('tools/call',dict(name='forge_context',arguments={'entity':'7','code':0}),reject=True)
+            ask('tools/call',dict(name='forge_context',arguments={'entity':'7','code':'../World.cs'}),reject=True)
             for path,modified,status in [
+                ('code/World.cs',b'// editor buffer\n'+data, 'modified'),
+                ('code/World.cs',None, 'modified'),
                 ('assets/courier/look.json',b'{"schema":1}', 'modified'),
                 ('animations/courier.json',None,'modified'),
                 ('entities/courier.json',b'{','unavailable')
@@ -43,6 +60,7 @@ def pinned_catalog(project):
                 else:
                     file.write_bytes(modified)
                 active=context()
+                assert context(code=1)=={**code,'workspace':status}
                 assert active['coverage']['workspace']==status and active['testSelection']=='runFullSuite'
                 assert active['coverage']['version']==initial['coverage']['version']
                 assert active['resources']==initial['resources'] and active['instance']==initial['instance']
@@ -67,6 +85,8 @@ def main():
             return invoke(*args,'--session',f'check{count}',project=project,ok=ok)
 
         pinned_catalog(project)
+        assert do('context','7','--code',1)['location']['symbol']=='Command'
+        assert 'declaration' in do('context','7','--code',999,ok=False)['error']
         rack=do('context','depot.rack')
         assert {e['kind']:e['status'] for e in rack['resources']}=={
             'modelSource':'located','placement':'located','geometry':'located','resource':'located'}
@@ -95,6 +115,18 @@ def main():
 
         packed=Path(do('build','windows','--dev')['exe']).parent
         assert not (packed/'models').exists()
+        assert 'No pinned' in invoke('context','7','--code',1,project=packed,ok=False)['error']
+        # A source collection belongs to one exact binary, even after an update.
+        digest=hashlib.sha256((packed/'Game.dll').read_bytes()).hexdigest().upper()
+        sources=packed/'authoring/sources'
+        archived=sources/('0'*64)/'code/World.cs'
+        archived.parent.mkdir(parents=True)
+        archived.write_bytes((project/'code/World.cs').read_bytes())
+        assert 'No pinned' in invoke('context','7','--code',1,project=packed,ok=False)['error']
+        archived.parents[1].rename(sources/digest)
+        page=invoke('context','7','--code',1,project=packed)
+        assert page['location']['status']=='archived' and page['location']['symbol']=='Command'
+        (sources/digest).rename(archived.parents[1])
         assert invoke('validate',project=packed)['resourceEdges']>=3
         installed=invoke('context','depot.rack',project=packed)
         assert installed['coverage']['packaged'] and not installed['coverage']['errors']

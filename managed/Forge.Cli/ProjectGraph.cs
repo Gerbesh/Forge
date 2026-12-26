@@ -24,7 +24,28 @@ internal static class ProjectGraph
         @"^\s*(?:(?:public|private|internal|protected|static|sealed|partial|async|virtual|override|readonly)\s+)+" +
         @"[\w.<>,\[\]?]+\s+(?<symbol>\w+)\s*(?:\(|=>|\{)", RegexOptions.NonBacktracking);
 
-    sealed class Index(string root)
+    internal sealed record Location(string Kind, string Path, string Symbol, int Line, string Status);
+    internal sealed record CodePage(Location Location, string Digest, string[] Lines);
+    internal sealed record SourceBook(uint Id, string Key, string Workspace, string Version,
+        string Contract, string Branch, long Tick, string? Active, CodePage[] Pages)
+    {
+        public object Excerpt(int number)
+        {
+            if (number<1 || number>Pages.Length)
+                throw new ArgumentOutOfRangeException(nameof(number), $"Expected a declaration from 1 to {Pages.Length}");
+            var page = Pages[number-1];
+            int start = Math.Max(0,page.Location.Line-5);
+            return new
+            {
+                Id, Key, Workspace, Version, Contract, Branch, Tick, Active, number,
+                page.Location, page.Digest, declarations = Pages.Select(p=>p.Location),
+                firstLine = start+1,
+                lines = page.Lines.Skip(start).Take(17).Select(line=>line.Length<=512 ? line : line[..512]+"…")
+            };
+        }
+    }
+
+    sealed class Index(string root, bool pinCode)
     {
         public readonly Dictionary<string, Node> Nodes = new(StringComparer.Ordinal);
         public readonly List<string> Errors = [];
@@ -34,29 +55,43 @@ internal static class ProjectGraph
             !File.Exists(Path.Combine(root, "Game.csproj")) && !Directory.Exists(Path.Combine(root, "code"));
         readonly Dictionary<string, Dictionary<string, List<int>>> symbols = new(StringComparer.Ordinal);
         readonly SortedDictionary<string, string> files = new(StringComparer.Ordinal);
+        public readonly Dictionary<string,(string Digest,string[] Lines)> Documents = new(StringComparer.Ordinal);
+        int remaining = 8*1024*1024;
+        string? sampleRoot;
         public string Version => Wire.Digest(JsonSerializer.SerializeToUtf8Bytes(files));
         public string Status => Errors.Count != 0 ? "invalid" : Warnings.Count != 0 ? "partial" : "declared";
 
         // Rebuild on every small-project query, reading and hashing each referenced file once.
         // This also catches edits made within one filesystem timestamp interval.
-        Dictionary<string, List<int>> ReadFile(string path)
+        Dictionary<string, List<int>> ReadFile(string path, string full)
         {
             if (symbols.TryGetValue(path, out var cached)) return cached;
             Dictionary<string, List<int>> table = new(StringComparer.Ordinal);
             if (path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
             {
-                var bytes = File.ReadAllBytes(Path.Combine(root, path));
+                var bytes = File.ReadAllBytes(full);
                 files[path] = Wire.Digest(bytes);
+                // Keep the text used to locate each declaration, never reopen a
+                // path reported by a running game. Bound the retained snapshot.
+                bool keep = pinCode && path.StartsWith("code/", StringComparison.Ordinal)
+                    && bytes.Length<=remaining && bytes.Length<=2*1024*1024;
+                List<string>? lines = keep ? [] : null;
                 using var source = new StringReader(Encoding.UTF8.GetString(bytes).TrimStart('\uFEFF'));
                 int number = 0;
                 while (source.ReadLine() is { } line)
                 {
                     number++;
+                    lines?.Add(line);
                     var match = Declaration.Match(line);
                     if (!match.Success) continue;
                     string symbol = match.Groups["symbol"].Value;
                     if (!table.TryGetValue(symbol, out var positions)) table[symbol] = positions = [];
                     positions.Add(number);
+                }
+                if (lines != null)
+                {
+                    remaining -= bytes.Length;
+                    Documents[path]=(files[path],lines.ToArray());
                 }
             }
             else
@@ -76,6 +111,13 @@ internal static class ProjectGraph
                     s.EndsWith('.') || s.EndsWith(' ') || s.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) ||
                 (symbol != null && (!Key.IsMatch(symbol) || !path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))))
                 throw new InvalidDataException($"{diagnostic}: invalid project-local path or symbol");
+            bool archived = Packaged && path.StartsWith("code/", StringComparison.Ordinal);
+            if (archived)
+            {
+                if (!path.EndsWith(".cs",StringComparison.OrdinalIgnoreCase)) return "notPackaged";
+                sampleRoot ??= Wire.Digest(File.ReadAllBytes(Path.Combine(root,"Game.dll")));
+                segments = ["authoring", "sources", sampleRoot, .. segments];
+            }
             string full = root;
             foreach (string part in segments)
             {
@@ -85,12 +127,13 @@ internal static class ProjectGraph
             }
             if (!File.Exists(full))
             {
-                if (Packaged && path.StartsWith("code/", StringComparison.Ordinal)) return "notPackaged";
+                if (archived) return "notPackaged";
                 Errors.Add($"{diagnostic}: file not found");
                 return "missingFile";
             }
-            var table = ReadFile(path);
-            if (symbol == null) return "located";
+            var table = ReadFile(path, full);
+            string status = archived ? "archived" : "located";
+            if (symbol == null) return status;
             if (!table.TryGetValue(symbol, out var positions))
             {
                 Errors.Add($"{diagnostic}: declaration not found");
@@ -102,7 +145,7 @@ internal static class ProjectGraph
                 return "ambiguous";
             }
             line = positions[0];
-            return "located";
+            return status;
         }
 
         public void Build()
@@ -154,7 +197,7 @@ internal static class ProjectGraph
             Resources.Scan(Nodes.Values.SelectMany(n=>n.Links).Where(l=>l.Status=="located").Select(l=>l.Path));
             foreach (var (path,hash) in Resources.Files) files[path]=hash;
             Errors.AddRange(Resources.Errors);
-            if (Packaged) Warnings.Add("Game.dll build without code/. Source declarations cannot be verified.");
+            if (Packaged) Warnings.Add("Game.dll build without code/. Archived sample text is read-only and may be incomplete.");
         }
     }
 
@@ -168,10 +211,10 @@ internal static class ProjectGraph
         readonly string root;
         readonly string? failure;
 
-        public Binding(string root)
+        public Binding(string root, bool pinCode = false)
         {
             this.root = root;
-            index = new Index(root);
+            index = new Index(root, pinCode);
             try { index.Build(); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
             {
@@ -194,26 +237,48 @@ internal static class ProjectGraph
             };
         }
 
-        public object Context(IGame game, string branch, string key, string contract, bool checkWorkspace)
+        string Workspace(bool check)
         {
             if (failure != null) throw new InvalidDataException(failure);
-            string workspace = "current";
-            if (checkWorkspace)
-            {
-                var current = new Binding(root);
-                if (current.failure != null) workspace = "unavailable";
-                else if (index.Version != current.index.Version || !index.Errors.SequenceEqual(current.index.Errors))
-                    workspace = "modified";
-            }
-            return Describe(index, game, branch, key, contract, workspace);
+            if (!check) return "current";
+            var current = new Binding(root);
+            if (current.failure != null) return "unavailable";
+            return index.Version != current.index.Version || !index.Errors.SequenceEqual(current.index.Errors)
+                ? "modified" : "current";
+        }
+
+        public object Context(IGame game, string branch, string key, string contract, bool checkWorkspace)
+            => Describe(index, game, branch, key, contract, Workspace(checkWorkspace));
+
+        public SourceBook Code(IGame game, string branch, string key, string contract, bool checkWorkspace)
+        {
+            var workspace = Workspace(checkWorkspace);
+            var n = Find(index,key);
+            var e = n.Definition;
+            var instance = JsonSerializer.SerializeToElement(game.Inspect(e.Id),Wire.Json);
+            string? hint = instance.ValueKind == JsonValueKind.Object && instance.TryGetProperty("source",out var source)
+                && source.ValueKind == JsonValueKind.String ? source.GetString() : null;
+            // A hint only orders declared, uniquely resolved links for this entity.
+            var pages = n.Links.Where(l=>l.Line!=null && l.Symbol!=null && index.Documents.ContainsKey(l.Path))
+                .DistinctBy(l=>(l.Path,l.Line)).OrderByDescending(l=>l.Path+"#"+l.Symbol==hint)
+                .Select(l=>{
+                    var document = index.Documents[l.Path];
+                    return new CodePage(new(l.Kind,l.Path,l.Symbol!,l.Line!.Value,l.Status),document.Digest,document.Lines);
+                }).ToArray();
+            if (pages.Length==0) throw new InvalidOperationException($"No pinned C# declarations for {e.Key}");
+            var first = pages[0].Location;
+            return new(e.Id,e.Key,workspace,index.Version,contract,branch,game.Tick,
+                first.Path+"#"+first.Symbol==hint ? hint : null,pages);
         }
     }
 
+    static Node Find(Index index,string key) =>
+        (uint.TryParse(key,out uint id) ? index.Nodes.Values.FirstOrDefault(e=>e.Definition.Id==id)
+            : index.Nodes.GetValueOrDefault(key)) ?? throw new ArgumentException($"Entity '{key}' not found in entities/");
+
     static object Describe(Index index, IGame game, string branch, string key, string contract, string workspace)
     {
-        var n = uint.TryParse(key, out uint id) ? index.Nodes.Values.FirstOrDefault(e => e.Definition.Id == id)
-            : index.Nodes.GetValueOrDefault(key);
-        if (n == null) throw new ArgumentException($"Entity '{key}' not found in entities/");
+        var n = Find(index,key);
         var e = n.Definition;
         var tests = n.Links.Where(link => link.Kind == "tests" && link.Status == "located").ToArray();
         return new

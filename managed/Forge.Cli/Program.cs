@@ -34,7 +34,7 @@ internal sealed class Args
 #if WINDOWS
 internal static class Program
 {
-    internal static readonly string[] Commands = ["doctor", "create NAME [--2d|--3d] [--sample depot|cleanup|orbit|line]", "validate", "run", "actions", "inspect world", "inspect entity ID", "command ACTION [--x X --z Z | --via JSON] [--expected REV] [--id KEY] [--at TICK]", "simulate --ticks N | --days N", "capture [--ui]", "inspect pixel X Y --frame ID", "inspect region X Y WIDTH HEIGHT --frame ID [--limit N]", "snapshot NAME", "fork NAME [--point POINT | --tick N]", "switch NAME", "branches", "replay", "context ID", "profile --duration N", "benchmark --render --frames N", "mcp", "build windows --release | --dev"];
+    internal static readonly string[] Commands = ["doctor", "create NAME [--2d|--3d] [--sample depot|cleanup|orbit|line]", "validate", "run", "actions", "inspect world", "inspect entity ID", "command ACTION [--x X --z Z | --via JSON] [--expected REV] [--id KEY] [--at TICK]", "simulate --ticks N | --days N", "capture [--ui]", "inspect pixel X Y --frame ID", "inspect region X Y WIDTH HEIGHT --frame ID [--limit N]", "snapshot NAME", "fork NAME [--point POINT | --tick N]", "switch NAME", "branches", "replay", "context ID [--code N]", "profile --duration N", "benchmark --render --frames N", "mcp", "build windows --release | --dev"];
     [STAThread]
     static int Main(string[] args)
     {
@@ -211,6 +211,7 @@ internal sealed partial class Host(Project p, Session s, string state, string fi
                 if (a.Has("ui")) throw new NotSupportedException("UI captures require Forge Studio on Windows");
 #endif
                 return Frames.Capture(s, state, w, h, p.Design.ForCapture(a), a.Int("angle", 0) * MathF.PI / 180, Math.Clamp(a.Int("zoom", 100), 30, 400) / 100f, layers: a.Layers);
+            case "context" when a.Has("code"): return Source(s.Game,a[1]).Excerpt(a.Int("code",1));
             case "context": return (binding ?? new ProjectGraph.Binding(p.Root))
                 .Context(s.Game, s.Branch, a[1], p.Contract, binding != null);
             case "validate": return ProjectGraph.Validate(p.Root);

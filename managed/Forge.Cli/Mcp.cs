@@ -150,7 +150,7 @@ internal sealed class Mcp(IReadOnlyList<ActionSpec> actions)
         new("forge_branches", "List branches and their snapshots.", ["branches"], Branch),
         new("forge_switch", "Select an existing branch.", ["switch"], Token("name", true, true)),
         new("forge_replay", "Replay the branch up to the requested tick.", ["replay"], Number("tick"), Branch),
-        new("forge_context", "Find project context for an entity identifier.", ["context"], Token("entity", true, true), Branch)
+        new("forge_context", "Find entity context. Optional code is the one-based declaration number. Start at 1 for the active source excerpt and list of locations.", ["context"], Token("entity", true, true), Number("code",1,int.MaxValue), Branch)
     ];
 
     static string RequiredString(JsonElement p, string key) =>

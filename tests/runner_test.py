@@ -71,6 +71,12 @@ def exercise(root,render):
     assert not call(*send)['receipt']['duplicate']
     assert call(*send)['receipt']['duplicate']
     call('simulate','--ticks',120,*path)
+    source=call('context','depot.courier','--code',1,*path)
+    assert source['active']=='code/SimulationNavigation.cs#Plan' and source['tick']==120
+    assert source['location']['status']=='located' and source['workspace']=='current'
+    offset=source['location']['line']-source['firstLine']
+    assert 'Plan(' in source['lines'][offset]
+    call('context',7,'--code',0,*path,ok=False)
     call('command','clear',*path)
     assert call('simulate','--ticks',200,*path)['hash']==cases['waypoints']
     packet=call('support','preview','--inputs',*path)['packet']

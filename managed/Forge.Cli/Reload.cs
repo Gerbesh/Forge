@@ -5,7 +5,9 @@ internal sealed partial class Host
     string? undoRoot;
     Preferences? undoSettings;
     ProjectGraph.Binding? binding, undoBinding;
-    public void PinCatalog() => binding = new ProjectGraph.Binding(Root);
+    public void PinCatalog() => binding = new ProjectGraph.Binding(Root, pinCode:true);
+    internal ProjectGraph.SourceBook Source(IGame game,string key) =>
+        (binding ?? new ProjectGraph.Binding(Root, pinCode:true)).Code(game,s.Branch,key,p.Contract,binding!=null);
     string Frozen(Project project) => Path.Combine(state, "versions", project.Contract);
 
     void Freeze(Project current)
@@ -46,7 +48,7 @@ internal sealed partial class Host
             if (next.Id != before.Id || next.Seed != s.Seed || next.Hz != s.Hz)
                 throw new InvalidDataException("A change of game ID, clock or seed requires a new session");
             bool changed = next.Contract != p.Contract;
-            var nextBinding = undo ? undoBinding : fromSource ? new ProjectGraph.Binding(Root) : binding;
+            var nextBinding = undo ? undoBinding : fromSource ? new ProjectGraph.Binding(Root, pinCode:true) : binding;
             // Editing a GLB alone does not change the installed contract until reimport.
             if (fromSource && !undo && (Directory.Exists(Path.Combine(Root, "entities")) ||
                 Directory.Exists(Path.Combine(Frozen(before), "entities"))))
