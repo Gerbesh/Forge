@@ -33,7 +33,8 @@ internal static class Runner
 
     static object Execute(Args a)
     {
-        if (a.Op=="help") return new {engine="Forge.Runner", commands=Commands, usage="scenario NAME --project PATH [--session NAME]"};
+        if (a.Op=="help") return new {engine="Forge.Runner", commands=Commands,
+            usage="scenario NAME --project PATH [--session NAME]", rendering="--shading forward|deferred --view color|normals|depth|ao|light"};
         if (!Commands.Contains(a.Op) || a.Has("live") || a.Has("ui"))
             throw new ArgumentException("Unsupported Runner command or option. Use help to list headless commands.");
         if (a.Op=="doctor") return new {engine="0.4.0",platform=RuntimeInformation.RuntimeIdentifier,

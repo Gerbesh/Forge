@@ -39,6 +39,7 @@ int32_t forge_render_lit(uint32_t width, uint32_t height,
    returns the low 30 bits in this mode, the complete ID otherwise.
    Bit 14: 3D reverse Z. Pass a camera matrix mapping near to 1 and far to 0.
    The returned depth uses the same convention. Shadow depth is unaffected.
+   Bit 15: deferred 3D lighting. Invalid with the flat XY pass.
    Bits 16..23: per-frame mode available in grade as scene.options.y (u32).
    Bits 24..31: near-field softening radius for inverse-square lights in
    1/64 world units. Zero retains the original attenuation curve.
@@ -180,7 +181,8 @@ const char *forge_renderer_error(void);
 /* Last GPU frame and individual pass times in ms. -1 if unavailable.
    Pass 0: shadow map. Pass 1: lit geometry. Pass 2: final composition.
    Passes 3, 4 and 5: bloom extraction, horizontal and vertical filter.
-   Pass 6: depth of field. */
+   Pass 6: depth of field. Pass 7: deferred lighting (pass 1 writes
+   the G-buffer in this mode). */
 double forge_gpu_ms(void);
 double forge_gpu_pass_ms(uint32_t pass);
 void forge_renderer_shutdown(void);

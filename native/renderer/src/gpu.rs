@@ -1,3 +1,5 @@
+#[path = "deferred.rs"]
+mod deferred;
 #[path = "preview.rs"]
 mod preview;
 #[path = "retained.rs"]
@@ -16,6 +18,13 @@ const COLOR: TextureFormat = TextureFormat::Rgba16Float;
 const ID: TextureFormat = TextureFormat::R32Uint;
 const NORMAL: TextureFormat = TextureFormat::Rgba8Unorm;
 const OUTPUT: TextureFormat = TextureFormat::Bgra8UnormSrgb;
+// Linear-light equivalent of #142531.
+const SKY: Color = Color {
+    r: 0.00699541,
+    g: 0.01850022,
+    b: 0.03071344,
+    a: 1.,
+};
 // One 128-bit mask per row and column of 32 px tiles. Their intersection
 // yields a conservative light list. Total size stays below a 16 KiB UBO.
 pub const MAX_LIGHTS: usize = 128;
@@ -307,6 +316,7 @@ struct Surface {
     group: BindGroup,
     filter: Sampler,
     bloom: Option<BloomTargets>,
+    gbuffer: Option<deferred::GBuffer>,
     focus: Option<(Image, BindGroup)>,
     readback: Buffer,
     pitch: u32,
@@ -391,6 +401,7 @@ impl Surface {
             group,
             filter,
             bloom: None,
+            gbuffer: None,
             focus: None,
             readback,
             pitch,
@@ -438,6 +449,9 @@ pub struct Gpu {
     shadow_map: Image,
     shadow: Pass,
     scene: [Pass; 2],
+    scene_shader: ShaderModule,
+    comparison: Sampler,
+    deferred: Option<deferred::Pipelines>,
     flat: Pass,
     flags: u32,
     grade: String,
@@ -632,6 +646,9 @@ impl Gpu {
             shadow_map,
             shadow,
             scene,
+            scene_shader: shader,
+            comparison,
+            deferred: None,
             flat,
             flags: 0,
             grade: String::new(),
@@ -939,6 +956,17 @@ impl Gpu {
             }
             self.surface = Some(next);
         }
+        if graph.deferred {
+            if self.deferred.is_none() {
+                self.deferred = Some(deferred::Pipelines::new(self)?);
+            }
+            let surface = self.surface.as_ref().unwrap();
+            if surface.gbuffer.is_none() {
+                let targets =
+                    deferred::GBuffer::new(self, surface, self.deferred.as_ref().unwrap());
+                self.surface.as_mut().unwrap().gbuffer = Some(targets);
+            }
+        }
         if graph.bloom && self.surface.as_ref().unwrap().bloom.is_none() {
             let bloom = BloomTargets::new(self, self.surface.as_ref().unwrap());
             self.surface.as_mut().unwrap().bloom = Some(bloom);
@@ -998,19 +1026,33 @@ impl Gpu {
                     pass.draw(0..count, 0..1);
                 }
                 Stage::Geometry => {
-                    // Clear color is the linear-light equivalent of #142531.
-                    let sky = Color {
-                        r: 0.00699541,
-                        g: 0.01850022,
-                        b: 0.03071344,
-                        a: 1.,
+                    let (geometry, color, normals, clear) = if graph.deferred {
+                        let g = s.gbuffer.as_ref().unwrap();
+                        let pipes = self.deferred.as_ref().unwrap();
+                        (
+                            &pipes.material[reversed as usize],
+                            &g.base,
+                            &g.normal,
+                            Color::TRANSPARENT,
+                        )
+                    } else {
+                        let pass = if graph.flat {
+                            &self.flat
+                        } else {
+                            &self.scene[reversed as usize]
+                        };
+                        (pass, &s.color, &s.normals, SKY)
                     };
                     let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-                        label: Some("Light and object ID"),
+                        label: Some(if graph.deferred {
+                            "G-buffer"
+                        } else {
+                            "Light and object ID"
+                        }),
                         color_attachments: &[
-                            s.color.attachment(sky),
+                            color.attachment(clear),
                             s.ids.attachment(Color::TRANSPARENT),
-                            s.normals.attachment(Color::TRANSPARENT),
+                            normals.attachment(Color::TRANSPARENT),
                         ],
                         depth_stencil_attachment: Some(s.depth.depth(if reversed {
                             0.
@@ -1020,11 +1062,6 @@ impl Gpu {
                         timestamp_writes: self.timestamp(index),
                         occlusion_query_set: None,
                     });
-                    let geometry = if graph.flat {
-                        &self.flat
-                    } else {
-                        &self.scene[reversed as usize]
-                    };
                     pass.set_pipeline(&geometry.pipeline);
                     pass.set_bind_group(0, &geometry.group, &[]);
                     if fixed_count > 0 {
@@ -1039,6 +1076,21 @@ impl Gpu {
                     }
                     pass.set_vertex_buffer(0, self.vertices.slice(..));
                     pass.draw(0..count, 0..1);
+                }
+                Stage::Lighting => {
+                    let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                        label: Some("Deferred lighting"),
+                        color_attachments: &[
+                            s.color.attachment(SKY),
+                            s.normals.attachment(Color::TRANSPARENT),
+                        ],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: self.timestamp(index),
+                        occlusion_query_set: None,
+                    });
+                    pass.set_pipeline(&self.deferred.as_ref().unwrap().lighting);
+                    pass.set_bind_group(0, &s.gbuffer.as_ref().unwrap().group, &[]);
+                    pass.draw(0..3, 0..1);
                 }
                 Stage::Extract | Stage::Horizontal | Stage::Vertical => {
                     let bloom = s.bloom.as_ref().unwrap();

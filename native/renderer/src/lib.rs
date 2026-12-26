@@ -620,13 +620,15 @@ pub unsafe extern "C" fn forge_render_ranges(
             | gpu::DIRECT
             | graph::INVERSE_SQUARE
             | graph::REVERSED_Z
+            | graph::DEFERRED
             | graph::LIGHT_RADIUS
             | graph::FLAT
             | graph::BLOOM
             | graph::SHADOW_FLAGS
             | graph::GRADE_MODE;
         if flags & !allowed != 0
-            || (flags & graph::FLAT != 0 && flags & (graph::SHADOW_FLAGS | graph::REVERSED_Z) != 0)
+            || (flags & graph::FLAT != 0
+                && flags & (graph::SHADOW_FLAGS | graph::REVERSED_Z | graph::DEFERRED) != 0)
             || flags & 0xff > 4
             || grade_len > 16384
             || (grade_len != 0 && grade.is_null())

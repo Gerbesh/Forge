@@ -91,6 +91,9 @@ def main():
         "path": call("snapshot", name="../other"),
         "flag": call("switch", name="--session"),
         "size": call("capture", width=4096, height=4096),
+        "invalid shading": call("capture", shading="other"),
+        "invalid view": call("capture", view="unknown"),
+        "invalid bloom": call("capture", bloom=True),
         "ambiguous": call("fork", name="test", point="p", tick=1),
     }
     send = call("command", action="dispatch", expected=0, id="first")
@@ -103,6 +106,8 @@ def main():
         "courier": call("inspect_entity", id=7),
         "context": call("context", entity="depot.courier"),
         "save": call("snapshot", name="blocked"),
+        "normals": call("capture", width=SIZE[0], height=SIZE[1],
+                        shading="deferred", view="normals", bloom="on"),
         "frame": call("capture", width=SIZE[0], height=SIZE[1]),
     })
     catalog = {tool["name"] for tool in first["catalog"]["result"]["tools"]}
@@ -123,6 +128,12 @@ def main():
     assert courier["state"] == "Blocked" and courier["blockedBy"] == 18 and courier["carrying"]
     assert value(first, "save") == {"name": "blocked", "tick": 40}
     frame = value(first, "frame")
+    normals = value(first, "normals")
+    assert normals["design"]["shading"] == "deferred" and normals["design"]["view"] == "normals"
+    assert not normals["design"]["bloom"]
+    assert frame["design"]["shading"] == "forward" and frame["design"]["view"] == "color"
+    assert normals["pixels"] == frame["pixels"] and normals["worldHash"] == frame["worldHash"]
+    assert normals["frame"] != frame["frame"] and Path(normals["png"]).read_bytes() != Path(frame["png"]).read_bytes()
     assert frame["worldHash"] == blocked["hash"] and frame["branch"] == "A"
     assert (frame["width"], frame["height"]) == SIZE and frame["triangles"] > 0
     png = Path(frame["png"])

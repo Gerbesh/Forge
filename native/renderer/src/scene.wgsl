@@ -101,14 +101,18 @@ struct Targets {
     @location(1) id: u32,
     @location(2) normal: vec4f,
 };
-@fragment fn shade(p: Interpolated) -> Targets {
-    var n = p.normal * inverseSqrt(max(1.e-10, dot(p.normal, p.normal)));
+fn surface_normal(raw: vec3f) -> vec3f {
+    var n = raw * inverseSqrt(max(1.e-10, dot(raw, raw)));
     if (dot(n,n) < 0.01) { n = vec3f(0.,1.,0.); }
+    return n;
+}
+
+fn illuminate(p: Interpolated, n: vec3f, unlit: bool) -> Targets {
     let base = p.color;
     var out: Targets;
     out.id = p.id;
     out.normal = vec4f(n * 0.5 + 0.5, 1.);
-    if (any(base > vec3f(1.001))) {
+    if (unlit) {
         out.color = vec4f(base, 1.);
         out.normal.a = 0.;
         return out;
@@ -170,4 +174,53 @@ struct Targets {
     let rolled = vec3f(1.) - 0.25 * exp(-4. * max(lit - 0.75, vec3f(0.)));
     out.color = vec4f(select(lit, rolled, lit > vec3f(0.75)), 1.);
     return out;
+}
+
+@fragment fn shade(p: Interpolated) -> Targets {
+    return illuminate(p, surface_normal(p.normal), any(p.color > vec3f(1.001)));
+}
+
+// The G-buffer stores an octahedral unit normal and a linear HDR albedo.
+// Classify emissive pixels before conversion to half floats. ID zero is legal.
+struct Material {
+    @location(0) base: vec4f,
+    @location(1) id: u32,
+    @location(2) oct: vec2f,
+};
+fn signs(v: vec2f) -> vec2f {
+    return select(vec2f(-1.), vec2f(1.), v >= vec2f(0.));
+}
+@fragment fn material(p: Interpolated) -> Material {
+    let n = surface_normal(p.normal);
+    let xy = n.xy / max(dot(abs(n), vec3f(1.)), 1.e-8);
+    let oct = select(xy, (1. - abs(xy.yx)) * signs(xy), n.z < 0.);
+    let kind = select(1., 2., any(p.color > vec3f(1.001)));
+    return Material(vec4f(p.color, kind), p.id, oct);
+}
+
+@group(0) @binding(4) var albedos: texture_2d<f32>;
+@group(0) @binding(5) var oct_normals: texture_2d<f32>;
+@group(0) @binding(6) var surfaces: texture_depth_2d;
+
+@vertex fn screen(@builtin(vertex_index) ix: u32) -> @builtin(position) vec4f {
+    return vec4f(vec2f(f32(ix & 2u), f32((ix << 1u) & 2u)) * 2. - 1., 0., 1.);
+}
+struct LitSurface {
+    @location(0) color: vec4f,
+    @location(1) normal: vec4f,
+};
+@fragment fn resolve_light(@builtin(position) pos: vec4f) -> LitSurface {
+    let q = vec2i(pos.xy);
+    let base = textureLoad(albedos, q, 0);
+    if (base.a == 0.) { discard; }
+    let xy = textureLoad(oct_normals, q, 0).xy;
+    let z = 1. - dot(abs(xy), vec2f(1.));
+    let n = normalize(vec3f(xy - signs(xy) * max(-z, 0.), z));
+    // The inverse camera handles perspective, orthographic and reverse Z.
+    let uv = pos.xy / vec2f(textureDimensions(surfaces));
+    let clip = vec4f(uv * vec2f(2.,-2.) + vec2f(-1.,1.), textureLoad(surfaces, q, 0), 1.);
+    let world = scene.world * clip;
+    let p = Interpolated(pos, world.xyz / world.w, n, base.rgb, 0u);
+    let lit = illuminate(p, n, base.a == 2.);
+    return LitSurface(lit.color, lit.normal);
 }

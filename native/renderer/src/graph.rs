@@ -4,10 +4,11 @@ pub const BLOOM: u32 = 1 << 9;
 pub const SHADOW_FLAGS: u32 = 1 << 10;
 pub const INVERSE_SQUARE: u32 = 1 << 13;
 pub const REVERSED_Z: u32 = 1 << 14;
+pub const DEFERRED: u32 = 1 << 15;
 pub const GRADE_MODE: u32 = 0xff << 16;
 pub const LIGHT_RADIUS: u32 = 0xff << 24;
 pub const FOCUS: u32 = 1 << 11;
-pub const PASS_COUNT: usize = 7;
+pub const PASS_COUNT: usize = 8;
 pub type Profile = [f64; PASS_COUNT + 1];
 pub const NO_TIMES: Profile = [-1.; PASS_COUNT + 1];
 
@@ -21,6 +22,7 @@ pub enum Stage {
     Horizontal = 4,
     Vertical = 5,
     Focus = 6,
+    Lighting = 7,
 }
 
 use Stage::*;
@@ -30,6 +32,7 @@ pub struct FrameGraph {
     len: usize,
     pub flat: bool,
     pub bloom: bool,
+    pub deferred: bool,
 }
 
 impl FrameGraph {
@@ -39,6 +42,7 @@ impl FrameGraph {
             len: 0,
             flat: flags & FLAT != 0,
             bloom: flags & BLOOM != 0 && flags & 0xff == 0,
+            deferred: flags & (DEFERRED | FLAT) == DEFERRED,
         };
         graph.visit(if flags & (0xff | FOCUS) == FOCUS {
             Focus
@@ -53,12 +57,16 @@ impl FrameGraph {
     fn inputs(&self, stage: Stage) -> &'static [Stage] {
         match stage {
             Shadow => &[],
-            Geometry if self.flat => &[],
+            Geometry if self.flat || self.deferred => &[],
             Geometry => &[Shadow],
+            Lighting => &[Shadow, Geometry],
+            Extract if self.deferred => &[Lighting],
             Extract => &[Geometry],
             Horizontal => &[Extract],
             Vertical => &[Horizontal],
+            Composite if self.bloom && self.deferred => &[Lighting, Vertical],
             Composite if self.bloom => &[Geometry, Vertical],
+            Composite if self.deferred => &[Lighting],
             Composite => &[Geometry],
             Focus => &[Composite],
         }
@@ -133,7 +141,29 @@ mod tests {
         let pairs = [0u64, 1, 10, 12, 20, 23, 30, 34, 40, 45];
         assert_eq!(
             flat.profile(bytemuck::cast_slice(&pairs), 1e6),
-            [45., -1., 1., 5., 2., 3., 4., -1.]
+            [45., -1., 1., 5., 2., 3., 4., -1., -1.]
+        );
+    }
+
+    #[test]
+    fn deferred_lighting_precedes_effects_and_has_its_own_timer() {
+        let all = FrameGraph::compile(DEFERRED | BLOOM | FOCUS | REVERSED_Z);
+        assert_eq!(
+            all.stages(),
+            &[
+                Shadow, Geometry, Lighting, Extract, Horizontal, Vertical, Composite, Focus
+            ]
+        );
+        assert_eq!(all.query_bytes(), 128);
+        let diagnostic = FrameGraph::compile(DEFERRED | BLOOM | FOCUS | 4);
+        assert_eq!(
+            diagnostic.stages(),
+            &[Shadow, Geometry, Lighting, Composite]
+        );
+        let pairs = [0u64, 1, 10, 12, 20, 23, 30, 34];
+        assert_eq!(
+            diagnostic.profile(bytemuck::cast_slice(&pairs), 1e6),
+            [34., 1., 2., 4., -1., -1., -1., -1., 3.]
         );
     }
 }

@@ -3,6 +3,16 @@ using System.Runtime.InteropServices;
 
 namespace Forge;
 
+/// <summary>Diagnostic modes bypass color grading, bloom and depth of field.</summary>
+public enum FrameView : byte { Color, Normals, Depth, AmbientOcclusion, Lighting }
+
+/// <summary>Stable GPU timer IDs, independent of pass execution order.</summary>
+public enum RenderPass : uint
+{
+    Shadow = 0, Geometry = 1, Composite = 2, BloomExtract = 3,
+    BloomHorizontal = 4, BloomVertical = 5, Focus = 6, Lighting = 7
+}
+
 /// <summary>World-space position and radius, linear RGB and nonnegative brightness.</summary>
 [StructLayout(LayoutKind.Sequential)]
 public readonly record struct PointLight(Vector3 Position, float Range, Vector3 Color, float Energy);
@@ -31,10 +41,13 @@ public sealed partial class FrameRenderer
     [DllImport("forge_renderer")] static extern IntPtr forge_renderer_info();
     [DllImport("forge_renderer")] static extern IntPtr forge_renderer_error();
     [DllImport("forge_renderer")] static extern double forge_gpu_ms();
+    [DllImport("forge_renderer")] static extern double forge_gpu_pass_ms(uint pass);
     [DllImport("forge_renderer")] static extern void forge_renderer_shutdown();
 
     public static string Device => Marshal.PtrToStringUTF8(forge_renderer_info()) ?? "";
     public static double GpuMilliseconds => forge_gpu_ms();
+    /// <summary>Milliseconds on the GPU for the last Draw, or -1 for skipped or unavailable timers.</summary>
+    public static double PassMilliseconds(RenderPass pass) => forge_gpu_pass_ms((uint)pass);
     /// <summary>Release the shared native device after the last surface has stopped drawing.</summary>
     public static void Shutdown() => forge_renderer_shutdown();
 
@@ -59,6 +72,9 @@ public sealed partial class FrameRenderer
     public ReadOnlySpan<float> Depth => readable ? depth : [];
     public float[] Lighting { get; } = [1,1,1,1,1,1,1,1];
     public bool Bloom { get; set; }
+    /// <summary>Light the closest opaque surface in a separate pass. Forward shading is the default.</summary>
+    public bool DeferredLighting { get; set; }
+    public FrameView View { get; set; }
     /// <summary>Opt in to the top two ID bits for shadow control. Set identical flags
     /// on all vertices of a triangle. Picking returns the low 30 bits. Disabled by
     /// default to preserve all 32 bits for existing callers.</summary>
@@ -278,6 +294,7 @@ public sealed partial class FrameRenderer
         if (!(LightSourceRadius >= 0 && LightSourceRadius <= 255f/64))
             throw new ArgumentOutOfRangeException(nameof(LightSourceRadius));
         uint radius = (uint)MathF.Round(LightSourceRadius*64);
+        if (View > FrameView.Lighting) throw new ArgumentOutOfRangeException(nameof(View));
         if (points.Length > MaxLights) throw new ArgumentOutOfRangeException(nameof(Lights));
         readable = false;
         if (!direct && bgra.Length != n * 4) bgra = new byte[n * 4];
@@ -290,7 +307,8 @@ public sealed partial class FrameRenderer
         fixed (RigidTransform* transform=transforms)
             if (forge_render_ranges((uint)width, (uint)height, v, (uint)count, (float*)&vp, direct ? null : px,
                     picking ? map : null, picking ? z : null, light,
-                    (ReversedZ ? 16384u : 0u) | (InverseSquareLights ? 8192u : 0u) | (direct ? 4096u : 0u) | (Bloom ? 512u : 0u) |
+                    (uint)View | (DeferredLighting ? 32768u : 0u) | (ReversedZ ? 16384u : 0u) |
+                    (InverseSquareLights ? 8192u : 0u) | (direct ? 4096u : 0u) | (Bloom ? 512u : 0u) |
                     (UseShadowFlags ? 1024u : 0u) | ((uint)GradeMode << 16) | (radius << 24), grade,
                     (uint)gradeBytes.Length, (float*)&normalization, (float*)&sun, lamps, (uint)points.Length,
                     (uint)staticCount, revision, &parameters, texWidth, texHeight, rgba, textureRevision,

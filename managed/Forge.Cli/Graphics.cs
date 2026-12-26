@@ -22,7 +22,8 @@ internal sealed partial class View
     public static string Device => Marshal.PtrToStringUTF8(forge_renderer_info()) ?? "";
     public static double GPU => forge_gpu_ms();
     public static object Passes => new { shadow = forge_gpu_pass_ms(0), scene = forge_gpu_pass_ms(1), composite = forge_gpu_pass_ms(2),
-        bloomExtract = forge_gpu_pass_ms(3), bloomHorizontal = forge_gpu_pass_ms(4), bloomVertical = forge_gpu_pass_ms(5) };
+        bloomExtract = forge_gpu_pass_ms(3), bloomHorizontal = forge_gpu_pass_ms(4), bloomVertical = forge_gpu_pass_ms(5),
+        focus = forge_gpu_pass_ms(6), lighting = forge_gpu_pass_ms(7) };
     public object? Streaming { get; private set; }
     public byte[] Bgra = []; public uint[] Ids = []; public float[] Depth = [];
     public int Width, Height, Triangles;
@@ -30,6 +31,8 @@ internal sealed partial class View
     public unsafe void Render(IGame game, int width, int height, uint selected = 0, float angle = 0, float zoom = 1, bool ids = true, bool depth = true, float elevation = 0)
     {
         if (width is < 16 or > 4096 || height is < 16 or > 4096 || width * height > 12_000_000) throw new ArgumentOutOfRangeException(nameof(width));
+        if (game.Flat && Design?.Overrides.Shading=="deferred")
+            throw new InvalidDataException("Deferred lighting requires a 3D project");
         var n = width * height;
         if (Bgra.Length != n * 4) Bgra = new byte[n * 4];
         if (ids && Ids.Length != n) Ids = new uint[n];
@@ -64,7 +67,8 @@ internal sealed partial class View
         fixed (Vertex* v = vertices) fixed (byte* px = Bgra) fixed (uint* map = Ids) fixed (float* z = Depth)
         {
             byte[] grade=Design?.Grade??[];
-            uint flags=(uint)(Design?.Mode??0) | (game.Flat?256u:0u) | (Design?.Bloom==true?512u:0u);
+            uint flags=(uint)(Design?.Mode??0) | (game.Flat?256u:0u) | (Design?.Bloom==true?512u:0u) |
+                (Design?.Overrides.Shading=="deferred" ? 32768u : 0u);
             fixed (float* light = Design?.Lighting ?? Neutral) fixed(byte* effect=grade)
                 if (forge_render_frame((uint)width, (uint)height, v, (uint)count, (float*)&mat, px, ids ? map : null, depth ? z : null, light,flags,effect,(uint)grade.Length) != 0)
                     throw new InvalidOperationException(Marshal.PtrToStringUTF8(forge_renderer_error()));

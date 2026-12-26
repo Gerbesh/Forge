@@ -71,7 +71,7 @@ internal sealed partial class Player : Form
             if (a.Op == "capture" && a.Get("branch") is null && !a.Has("camera") && !a.Has("width") && !a.Has("height"))
             {
                 if (a.Has("ui")) return CaptureBoard(host, ClientSize.Width, ClientSize.Height);
-                var current = new View() { Design = Design };
+                var current = new View() { Design = Design.ForCapture(a) };
                 current.Render(World, 1920, 1080, selected, angle, zoom);
                 return Frames.Store(session, host.State, World, current, angle, zoom, selected, null, new(0, 0, 1920, 1080), []);
             }

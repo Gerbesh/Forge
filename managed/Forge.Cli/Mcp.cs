@@ -107,7 +107,10 @@ internal sealed class Mcp(IReadOnlyList<ActionSpec> actions)
         new("forge_inspect_pixel", "Inspect a captured frame in top-left pixel coordinates.", ["inspect", "pixel"],
             Number("x", 0, 4095, true, true), Number("y", 0, 4095, true, true), Token("frame", true, false, 160), Branch),
         new("forge_capture", "Render an offscreen frame and return its reference for pixel inspection.", ["capture"],
-            Number("width", 16, 4096), Number("height", 16, 4096), Branch),
+            Number("width", 16, 4096), Number("height", 16, 4096),
+            new Field("shading", false, false, null, 8, ["forward","deferred"]),
+            new Field("view", false, false, null, 7, StudioDesign.Views),
+            new Field("bloom", false, false, null, 3, ["on","off"]), Branch),
 #if WINDOWS
         new("forge_capture_ui", "Inspect an offscreen game screen including controls.", ["capture","--ui"],
             Number("width",960,4096), Number("height",540,2160), Branch),

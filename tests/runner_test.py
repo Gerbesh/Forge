@@ -71,15 +71,26 @@ def exercise(root,render):
     call('capture','--ui',*dest,ok=False)
     requests=[('initialize',{'protocolVersion':'2025-11-25'}),('tools/list',{}),
               ('tools/call',{'name':'forge_inspect_world','arguments':{}})]
+    if render:
+        for opts in (dict(shading="deferred",view="light",bloom="on"),{}):
+            requests.append(('tools/call',dict(name='forge_capture',arguments=opts)))
     lines=''.join(json.dumps(dict(jsonrpc='2.0',method=method,params=p,id=i))+'\n'
                   for i,(method,p) in enumerate(requests))
     replies=subprocess.run([*cli,'mcp',*dest],input=lines.encode(),capture_output=True,check=True,cwd=root,timeout=60)
-    _,catalog,state=[json.loads(line)['result'] for line in replies.stdout.splitlines()]
+    _,catalog,state,*frames=[json.loads(line)['result'] for line in replies.stdout.splitlines()]
     names={t['name'] for t in catalog['tools']}
     assert len(names)==14 and 'forge_capture' in names and 'forge_capture_ui' not in names
     assert state['structuredContent']['branch']=='market'
     captures=[]
+    assert '--shading' in call('design','--shading','unknown',*dest,ok=False)['error']
+    assert '3D' in call('design','--shading','deferred','--project','orbit',ok=False)['error']
     if render:
+        diagnostic,normal=[item['structuredContent'] for item in frames]
+        assert diagnostic['design']['shading']=='deferred' and diagnostic['design']['view']=='light'
+        assert not diagnostic['design']['bloom'] and normal['design']['bloom']
+        assert normal['design']['shading']=='forward' and normal['design']['view']=='color'
+        assert normal['pixels']==diagnostic['pixels'] and normal['worldHash']==diagnostic['worldHash']
+        assert Path(normal['png']).read_bytes()!=Path(diagnostic['png']).read_bytes()
         for w,h in [(1920,1080),(2560,1440)]:
             shot=call('capture','--width',w,'--height',h,'--light','dusk',*dest)
             check_png(shot['png'],w,h)
@@ -87,7 +98,16 @@ def exercise(root,render):
             pixel=call('inspect','pixel',xy['x'],xy['y'],'--frame',shot['frame'],*dest)
             assert pixel['id']==71 and pixel['tick']==300 and 0<pixel['depth']<1
             assert shot['design']['bloom'] and shot['streaming']['resident']<=7
-            captures.append(dict(device=shot['device'],width=w,height=h,triangles=shot['triangles']))
+            assert shot['design']['shading']=='forward' and shot['passesMs']['lighting']==-1
+            alt=call('capture','--width',w,'--height',h,'--light','dusk','--shading','deferred',*dest)
+            check_png(alt['png'],w,h)
+            assert alt['design']['shading']=='deferred' and alt['design']['bloom']
+            assert (alt['passesMs']['lighting']>=0)==(alt['gpuMs']>=0)
+            assert alt['worldHash']==shot['worldHash'] and alt['pixels']==shot['pixels']
+            again=call('inspect','pixel',xy['x'],xy['y'],'--frame',alt['frame'],*dest)
+            assert again['id']==pixel['id'] and again['depth']==pixel['depth']
+            captures.append(dict(device=shot['device'],width=w,height=h,triangles=shot['triangles'],
+                                 forward=shot['passesMs'],deferred=alt['passesMs']))
     return dict(platform=doctor['platform'],worlds=cases,branches=[26,19],tools=len(names),captures=captures)
 
 

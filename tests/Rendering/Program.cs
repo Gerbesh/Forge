@@ -303,6 +303,8 @@ try
                 Vector3.Distance(plane,center)>.002f)throw new Exception("Reverse depth order, picking or grade mask failed");
         }
         FrameRenderer.DetachWindow();
+        DeferredTests.Compare(w,h);
+        if(args.Contains("--profile")) DeferredTests.Profile(w,h);
         Console.WriteLine($"{w}x{h} projection, picking, direct composition and resize passed on {FrameRenderer.Device}");
     }
 }

@@ -309,11 +309,12 @@ fn capture(w: u32, h: u32, flags: u32, tint: [f32; 3], grade: &str) -> Capture {
         CStr::from_ptr(forge_renderer_error()).to_string_lossy()
     });
     let timed = forge_gpu_ms() >= 0.;
-    for pass in 0..=6 {
+    for pass in 0..=7 {
         let expected = match pass {
             0 => flags & graph::FLAT == 0,
             1 | 2 => true,
             3..=5 => flags & graph::BLOOM != 0 && flags & 0xff == 0,
+            7 => flags & graph::DEFERRED != 0,
             _ => false,
         };
         if expected && timed {
@@ -331,7 +332,7 @@ fn compute_bloom_softens_only_highlights_without_changing_picking() {
     for (w, h) in [(1920u32, 1080u32), (2560, 1440)] {
         let pixel = |x: u32, y: u32| (w * y + x) as usize;
         let center = pixel(w / 2, h / 2);
-        for flags in [0, graph::FLAT] {
+        for flags in [0, graph::FLAT, graph::DEFERRED] {
             let plain = capture(w, h, flags, bright, "");
             let bloom = capture(w, h, flags | graph::BLOOM, bright, "");
             assert!(plain.ids == bloom.ids && plain.depth == bloom.depth);
@@ -389,6 +390,7 @@ fn bloom_grade_reloads_and_rejects_bad_flags_and_invalid_edits() {
     for (flags, body) in [
         (2048, code),
         (graph::FLAT | graph::SHADOW_FLAGS, code),
+        (graph::FLAT | graph::DEFERRED, code),
         (flag | 5, code),
         (flag, "return does_not_exist;"),
         (flag, "return rgb; } fn injected() {"),

@@ -4,10 +4,13 @@ using System.Text.Json.Serialization;
 
 namespace Forge;
 
-internal record Preferences(string? Locale = null, string? Light = null, string? Navigation = null, string? View = null, bool? Bloom = null)
+internal record Preferences(string? Locale = null, string? Light = null, string? Navigation = null,
+    string? View = null, bool? Bloom = null, string Shading = "forward")
 {
     internal static Preferences From(Args a) => new(a.Get("locale"), a.Get("light"), a.Get("navigation"),a.Get("view"),
-        a.Get("bloom") switch { "on"=>true, "off"=>false, null=>null, _=>throw new ArgumentException("Expected --bloom on|off") });
+        a.Get("bloom") switch { "on"=>true, "off"=>false, null=>null, _=>throw new ArgumentException("Expected --bloom on|off") },
+        a.Get("shading") switch { "deferred"=>"deferred", "forward" or null=>"forward",
+            _=>throw new ArgumentException("Expected --shading forward|deferred") });
 }
 
 internal sealed record Card(int Schema, string Locale, string Light, string Navigation, string Accent,
@@ -29,20 +32,43 @@ internal sealed class StudioDesign
     public float[] Lighting { get; }
     public string[] Lights { get; }
     public GameContent Content { get; }
-    public Preferences Overrides { get; }
+    public Preferences Overrides { get; private set; }
     public bool Custom { get; }
     readonly Dictionary<string, Dictionary<string, string>> translations = [];
     public string Text(string key) => Content.Text(key);
     internal static readonly string[] Views = ["color","normals","depth","ao","light"];
     internal byte[] Grade { get; }
-    internal int Mode { get; }
+    internal int Mode { get; private set; }
     public bool Bloom => Mode==0 && (Overrides.Bloom ?? Card.Bloom);
-    public object Report => new { Locale, Light, Navigation, Lights, Card.Focus, Card.Actions, Card.Accent, view=Views[Mode], Bloom, gradeBytes=Grade.Length };
+    public object Report => new { Locale, Light, Navigation, Lights, Card.Focus, Card.Actions, Card.Accent, view=Views[Mode],
+        Overrides.Shading, Bloom, gradeBytes=Grade.Length };
+    static int ReadMode(string? view)
+    {
+        int mode=Array.IndexOf(Views,view??"color");
+        return mode>=0 ? mode : throw new InvalidDataException("Expected --view color|normals|depth|ao|light");
+    }
+
+    // Keep the loaded content, shader and theme pinned to this session. A capture
+    // must not reload the project on disk or change the next interactive frame.
+    internal StudioDesign ForCapture(Args args)
+    {
+        if (!args.Has("view") && !args.Has("shading") && !args.Has("bloom")) return this;
+        var request=Preferences.From(args);
+        var result=(StudioDesign)MemberwiseClone();
+        result.Overrides=Overrides with
+        {
+            View=request.View ?? Overrides.View,
+            Shading=args.Has("shading") ? request.Shading : Overrides.Shading,
+            Bloom=request.Bloom ?? Overrides.Bloom
+        };
+        result.Mode=ReadMode(result.Overrides.View);
+        return result;
+    }
+
     public StudioDesign(string root, Preferences prefs)
     {
         Overrides = prefs;
-        Mode=Array.IndexOf(Views,prefs.View??"color");
-        if(Mode<0) throw new InvalidDataException("Expected --view color|normals|depth|ao|light");
+        Mode=ReadMode(prefs.View);
         string shader=Path.Combine(root,"shaders","grade.wgsl");
         Grade=File.Exists(shader)?File.ReadAllBytes(shader):[];
         if(Grade.Length>8192 || (File.Exists(shader) && Grade.Length==0)) throw new InvalidDataException("grade.wgsl must be 1..8192 bytes");
@@ -104,6 +130,8 @@ internal sealed class StudioDesign
     }
     public void Validate(IGame game)
     {
+        if (game.Flat && Overrides.Shading == "deferred")
+            throw new InvalidDataException("Deferred lighting requires a 3D project");
         if (!Custom) return;
         foreach (var id in Card.Actions)
             if (game.Actions.Count(a => a.Id == id && !a.TakesCell) != 1)
