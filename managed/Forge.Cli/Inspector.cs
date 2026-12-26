@@ -37,7 +37,8 @@ internal sealed partial class Player
             report = next.Design.Report;
         }
         view.Design = Design;
-        focused = -1;
+        focused = null;
+        contact.Cancel();
         ToLive();
         Text = World.Info.Name + "  /  Forge";
         if (fromSource) Notice(T(undo ? "rollback" : "reloaded"));

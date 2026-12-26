@@ -13,9 +13,13 @@ internal sealed partial class Player
     void DrawOrder(Graphics g,bool developer,JsonElement actor,bool strict)
     {
         var state=PanelState.From(World,Design,selected,developer,actor);
-        string? focus=focused>=0 ? FocusOrder.ElementAtOrDefault(focused) : null;
-        var layer=orderPanel.Paint(Design,state,scale,focus,World.Actions,strict);
+        if (focused!=null && !FocusOrder.Contains(focused)) focused=null;
+        var actions=World.Actions;
+        if (device!=Device.Keyboard)
+            actions=actions.Select(a=>a with { Key=device==Device.Controller && a.Id==focused?"A":"" }).ToArray();
+        var layer=orderPanel.Paint(Design,state,scale,focused,actions,strict);
         int x=(int)Math.Round(ox+OrderPanel.X*scale),y=(int)Math.Round(oy+OrderPanel.Y*scale);
+        orderOrigin=new(x,y);
         var before=g.Save();
         g.ResetTransform();
         // The layer already has GPU coverage. A second edge filter changes the top and left pixels.
@@ -27,8 +31,6 @@ internal sealed partial class Player
             if (e.Node.Action is not string action) continue;
             var b=e.Bounds;
             elements.Add(new(e.Node.Enabled?e.Text!:"disabled."+action,x+b.X,y+b.Y,b.Width,b.Height));
-            if (e.Node.Enabled)
-                hits.Add((new((x+b.X-ox)/scale,(y+b.Y-oy)/scale,b.Width/scale,b.Height/scale),()=>Act(new(action))));
         }
     }
 
@@ -172,7 +174,7 @@ internal sealed partial class Player
                 var a = World.Actions.Single(action => action.Id == actionId);
                 bool primary = World.Waiting ? a.Id == card.Waiting : a.Id == card.Primary;
                 float y = 514 + row * (card.ActionHeight + card.ActionGap);
-                if (focused >= 0 && focused < FocusOrder.Length && FocusOrder[focused] == a.Id)
+                if (focused == a.Id)
                     Panel(1098, y - 4, 304, card.ActionHeight + 8, Sun, 10);
                 if (World.CanApply(a.Id)) Button(a.Title + "    " + a.Key, 1102, y, 296, card.ActionHeight, () => Act(new(a.Id)), primary ? accent : Slate, primary ? Deep : Ink, card.ActionSize);
                 else
@@ -279,9 +281,11 @@ internal sealed partial class Player
         }
         else
         {
-            TextAt(T("controls"), 388, 740, 16, Quiet, false, 850);
+            if (device!=Device.Touch)
+                TextAt(T(device==Device.Controller?"pad":"controls"), 388, 740, 16, Quiet, false, 850);
         }
-        if (dev && focused >= 0) TextAt(T("focus"), 812, 726, 12, Quiet, false, 240, 24);
+        if (dev && focused!=null && device!=Device.Touch)
+            TextAt(T(device==Device.Controller?"pad":"focus"), 812, 726, 12, Quiet, false, 240, 24);
         if (dev) BoundsOf("timeline", scrub.X, scrub.Y, scrub.Width, scrub.Height);
         BoundsOf("toolbar", 0, 0, 1440, 69);
         BoundsOf("inspector", 1078, 85, 344, 619);

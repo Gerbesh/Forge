@@ -51,6 +51,19 @@ foreach(var (w,h) in new[]{ (1920,1080),(2560,1440) })
             frame.Hit(box.X+box.Width,box.Y)==null, "hit "+id);
     }
     Check(Read("a").Bounds.X==Read("c").Bounds.X && Read("d").Bounds.Y==Read("c").Bounds.Y, "grid");
+    var contact=new UiContact();
+    var start=Read("a").Bounds;
+    string? startHit=frame.Hit(start.X,start.Y);
+    Check(!contact.Begin(2,startHit,false) && !contact.Begin(2,null,true),"invalid tap");
+    Check(contact.Begin(1,startHit,true) && !contact.Begin(2,"d",true),"capture");
+    Check(contact.End(2,startHit)==null && contact.Owns(1),"different finger");
+    contact.Cancel();
+    Check(contact.End(1,startHit)==null && !contact.Owns(1),"cancel");
+    Check(contact.Begin(1,startHit,true) && contact.End(1,"c")==null,"moved");
+    Check(contact.Begin(1,startHit,true) && contact.End(1,null)==null,"disabled or released outside");
+    Check(contact.Begin(1,startHit,true) &&
+        contact.End(1,frame.Hit(start.X+start.Width-1,start.Y+start.Height-1))=="a" &&
+        contact.End(1,startHit)==null,"single activation");
     if (args.Contains("--render"))
     {
         var gpu=new UiRenderer();
@@ -78,4 +91,25 @@ Reject(()=>Make(root with { PadY=800 }),"overflow");
 Reject(()=>Make(header with { Children=[text with { Length=1921 }] }),"overflow");
 Reject(()=>Make(cards with { Columns=0 }),"columns");
 Reject(()=>Make(new("bad","path"){Lines=[[0,0,1.1f,0]]}),"path");
-Console.WriteLine("UI layout, grid, input, focus, bindings and rejection checks passed");
+var pad=new UiGamepad();
+void Press(UiButtons? sample,UiButtons expected=UiButtons.None) =>
+    Check(pad.Read(sample)==expected,"controller "+sample);
+Press(UiButtons.Confirm);
+Press(UiButtons.None);
+Press(UiButtons.Next,UiButtons.Next);
+Press(UiButtons.Next);
+Press(UiButtons.Next|UiButtons.Previous);
+Press(UiButtons.None);
+Press(UiButtons.Next|UiButtons.Confirm,UiButtons.Next);
+Press(UiButtons.Confirm);
+Press(UiButtons.None);
+Press(UiButtons.Confirm,UiButtons.Confirm);
+Press(UiButtons.Confirm);
+Press(UiButtons.Back|UiButtons.Confirm,UiButtons.Back);
+Press(UiButtons.Back);
+Press(null);
+Press(UiButtons.Previous);
+Press(UiButtons.None);
+Press(UiButtons.Previous,UiButtons.Previous);
+Check(UiLayout.Move(["a","c"],"b",-1)=="c" && UiLayout.Move([],null,1)==null,"focus after disabling");
+Console.WriteLine("UI layout, grid, touch, controller edges, focus, bindings and rejection checks passed");

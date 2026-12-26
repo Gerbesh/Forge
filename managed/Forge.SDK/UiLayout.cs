@@ -74,12 +74,14 @@ public sealed class UiLayout
         return null;
     }
 
-    public string? Move(string? current, int direction)
+    public string? Move(string? current, int direction) => Move(Focus,current,direction);
+
+    public static string? Move(IReadOnlyList<string> enabled,string? current,int direction)
     {
-        if (Focus.Count == 0) return null;
-        for (int i=0;i<Focus.Count;i++)
-            if (Focus[i]==current) return Focus[(i+Math.Sign(direction)+Focus.Count)%Focus.Count];
-        return direction<0 ? Focus[^1] : Focus[0];
+        if (enabled.Count==0) return null;
+        for (int i=0;i<enabled.Count;i++)
+            if (enabled[i]==current) return enabled[(i+Math.Sign(direction)+enabled.Count)%enabled.Count];
+        return direction<0 ? enabled[^1] : enabled[0];
     }
 
     static int Parse(string value,string key)

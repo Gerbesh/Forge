@@ -129,7 +129,12 @@ internal sealed class StudioDesign
         if (!lights.ContainsKey(Card.Light) || !lights.TryGetValue(Light, out var lighting)) throw new InvalidDataException("Unknown light preset " + Light);
         Lighting = lighting;
         Content = new(root, Navigation, Locale, translations[Locale]);
-        if (Custom && Card.Panel != null) Panel = Content.Document<UI.UiTemplate>(Card.Panel);
+        if (Custom && Card.Panel != null)
+        {
+            foreach (var (locale,items) in translations)
+                if (!items.ContainsKey("pad")) throw new InvalidDataException($"localization/{locale}.json missing pad");
+            Panel = Content.Document<UI.UiTemplate>(Card.Panel);
+        }
     }
     public void Validate(IGame game)
     {

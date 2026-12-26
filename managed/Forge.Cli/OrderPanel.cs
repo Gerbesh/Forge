@@ -63,7 +63,7 @@ internal sealed class OrderPanel : IDisposable
             bool primary=enabled && id==(state.Waiting?card.Waiting:card.Primary);
             controls[i]=new("action."+id,"button")
             {
-                Action=id,Enabled=enabled,Text=action.Title+"    "+action.Key,Size=card.ActionSize,
+                Action=id,Enabled=enabled,Text=action.Key==""?action.Title:action.Title+"    "+action.Key,Size=card.ActionSize,
                 Align="center",Bold=true,Length=card.ActionHeight,PadX=9,Radius=8,
                 Fill=primary?"accent":enabled?"button":"inactive",Color=primary?"paper":enabled?"ink":"quiet"
             };

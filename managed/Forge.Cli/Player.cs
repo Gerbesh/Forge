@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Forge.UI;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.Text.Json;
@@ -13,7 +14,7 @@ internal sealed partial class Player : Form
     StudioDesign Design => project.Design;
     string T(string key) => Design.Text(key);
     bool showRoute, showComparison, showPose;
-    int focused = -1;
+    string? focused;
     readonly View view = new();
     readonly System.Windows.Forms.Timer clock = new() { Interval = 12 };
     readonly Stopwatch watch = Stopwatch.StartNew();
@@ -113,6 +114,7 @@ internal sealed partial class Player : Form
     {
         double seconds = watch.Elapsed.TotalSeconds; watch.Restart();
         if (note != "" && Environment.TickCount64 > clearNote) { note = ""; Invalidate(); }
+        ReadControllers();
         if (paused) return;
         elapsed += Math.Min(.25, seconds) * speed * session.Hz;
         int n = (int)elapsed;
@@ -169,7 +171,7 @@ internal sealed partial class Player : Form
     void Act(Input command)
     {
         if (seek.HasValue) Fork();
-        session.Submit(command); focused = -1; selected = World.Info.Actor; paused = !World.Active;
+        session.Submit(command); focused = null; contact.Cancel(); selected = World.Info.Actor; paused = !World.Active;
         audio.Observe(World, session.Branch, true);
         watch.Restart(); elapsed = 0; host?.Save(); note = ""; Changed();
     }
@@ -183,6 +185,11 @@ internal sealed partial class Player : Form
     PointF Local(Point pos) => new((pos.X - ox) / scale, (pos.Y - oy) / scale);
     void ClickAt(Point point)
     {
+        if (OrderActionAt(point) is string action)
+        {
+            if (World.CanApply(action)) Act(new(action));
+            return;
+        }
         var p = Local(point);
         foreach (var hit in hits) if (hit.Rect.Contains(p)) { hit.Press(); return; }
         if (host != null && scrub.Contains(p))
@@ -204,6 +211,7 @@ internal sealed partial class Player : Form
     }
     protected override void OnMouseDown(MouseEventArgs e)
     {
+        UseDevice(Device.Keyboard);
         if (!World.Flat && e.Button == MouseButtons.Right) { dragging = true; lastMouse = e.Location; Capture = true; }
         if (e.Button == MouseButtons.Left) Guard(() => ClickAt(e.Location));
         base.OnMouseDown(e);
@@ -211,7 +219,7 @@ internal sealed partial class Player : Form
     protected override void OnMouseMove(MouseEventArgs e)
     {
         if (dragging) { angle += (e.X - lastMouse.X) * .007f; lastMouse = e.Location; Changed(); }
-        Cursor = dragging ? Cursors.SizeWE : hits.Any(h => h.Rect.Contains(Local(e.Location))) || scrub.Contains(Local(e.Location)) ? Cursors.Hand : Cursors.Default;
+        Cursor = dragging ? Cursors.SizeWE : OrderActionAt(e.Location)!=null || hits.Any(h => h.Rect.Contains(Local(e.Location))) || scrub.Contains(Local(e.Location)) ? Cursors.Hand : Cursors.Default;
         base.OnMouseMove(e);
     }
     protected override void OnMouseUp(MouseEventArgs e) { if (e.Button == MouseButtons.Right) { dragging = false; Capture = false; } base.OnMouseUp(e); }
@@ -222,21 +230,20 @@ internal sealed partial class Player : Form
     {
         Guard(() =>
         {
+            UseDevice(Device.Keyboard);
             switch (e.KeyCode)
             {
                 case Keys.Space: Toggle(); return;
                 case Keys.Home: Camera(); return;
                 case Keys.R: Restart(); return;
-                case Keys.Escape: selected = World.Info.Actor; focused = -1; showComparison = false; ToLive(); Changed(); return;
+                case Keys.Escape: Navigate(UiButtons.Back); return;
                 case Keys.Up:
                 case Keys.Down:
                 case Keys.Tab:
                     bool back = e.KeyCode == Keys.Up || (e.KeyCode == Keys.Tab && e.Shift);
-                    int count = FocusOrder.Length;
-                    focused = count==0 ? -1 : focused<0 ? back ? count-1 : 0 :
-                        (focused+count+(back?-1:1))%count;
+                    Navigate(back?UiButtons.Previous:UiButtons.Next);
                     e.SuppressKeyPress=true;
-                    Invalidate(); return;
+                    return;
                 case Keys.F2: CycleLocale(); return;
                 case Keys.F3 when host != null && !World.Flat: CycleView(); return;
                 case Keys.F4 when host != null && Design.Mode==0:
@@ -258,7 +265,7 @@ internal sealed partial class Player : Form
                 case Keys.F when host != null: Fork(); return;
                 case Keys.S when host != null: Snapshot(); return;
                 case Keys.Enter:
-                    if (FocusOrder.Length > 0) Act(new(FocusOrder[Math.Clamp(focused, 0, FocusOrder.Length - 1)])); return;
+                    Navigate(UiButtons.Confirm); return;
             }
             foreach (var a in World.Actions) if (e.KeyCode.ToString() == a.Key) { Act(new(a.Id)); break; }
         });
@@ -282,8 +289,8 @@ internal sealed partial class Player : Form
         };
         if (a.Get("focus") is string action)
         {
-            player.focused=Array.IndexOf(player.FocusOrder,action);
-            if (player.focused<0) throw new InvalidDataException("Unavailable action focus: "+action);
+            if (!player.FocusOrder.Contains(action)) throw new InvalidDataException("Unavailable action focus: "+action);
+            player.focused=action;
         }
         return player.CaptureBoard(h, w, height, a.Layers);
     }

@@ -66,6 +66,7 @@
   "Delivered": "Parcel delivered",
   "sound": "Sound",
   "error": "Could not apply",
+  "pad": "↑ ↓   Focus    A   Select    B   Back",
   "focus": "Tab   Focus     /     Enter   Select",
   "visited": "tiles checked"
 }
