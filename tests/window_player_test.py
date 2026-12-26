@@ -14,6 +14,9 @@ import zlib
 
 from runner_test import check_png
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from timeline import validate as validate_timeline
+
 ROOT = Path(__file__).resolve().parents[1]
 RUNNER = ROOT / 'out/runner/Forge.Runner.dll'
 CLI = [shutil.which("dotnet"), str(RUNNER)]
@@ -186,7 +189,7 @@ def exercise(work, sample, size, locale, frames, capture_audio):
     desktop = windows if os.name == 'nt' else linux
 
     raw = work/f"{sample}-{size}.raw" if capture_audio else None
-    with desktop(command, size, audio_file=raw) as (send, title, finish):
+    with desktop([*command, "--slow-frames", "256"], size, audio_file=raw) as (send, title, finish):
         def at(tick):
             wait(lambda: (' ' + str(tick) + '   /  Forge') in title())
 
@@ -239,6 +242,16 @@ def exercise(work, sample, size, locale, frames, capture_audio):
             await_audio_tail(raw)
         result = finish()
     assert (result['width'], result['height']) == (width, height)
+    trace = validate_timeline(result["timeline"])
+    assert trace["frames"] == result["frames"]
+    assert len(trace["slowest"]) == min(256, result["frames"])
+    assert all(0 <= row["tick"] <= result["tick"] for row in trace["slowest"])
+    for phase in ("Events", "Simulation", "World", "Upload", "Interface", "Composite", "Screenshot", "Present"):
+        assert trace["phasesMs"][phase] > 0, (phase, trace["phasesMs"])
+    if trace["frames"] <= 256:
+        shots = [r for r in trace["slowest"] if r["phasesMs"]["Screenshot"] > 0]
+        assert len(shots) == len(result["screenshots"])
+        assert min(r["tick"] for r in shots) == 0 and max(r["tick"] for r in shots) == result["tick"]
     audio = result["audio"]
     if capture_audio:
         check_effects(raw, result, sample)
@@ -257,6 +270,7 @@ def exercise(work, sample, size, locale, frames, capture_audio):
             send('r')
             at(0)
             restarted = finish()
+        assert restarted.get("timeline") is None
         assert restarted['branch'] == 'run1' and restarted['score'] == 0
         assert restarted["audio"]["enabled"] == capture_audio and restarted["audio"]["cues"] == 0
         if capture_audio:
@@ -267,6 +281,7 @@ def exercise(work, sample, size, locale, frames, capture_audio):
         assert replay['hash'] == 'ED98A085537F8C623008A64D3F4FF9B445792BFE8699DFF14264F55394F26EBF'
         assert replay['world']['completed'] == 1 and replay['world']['solver'] == 'Rapier 2D'
     if frames:
+        (frames / f'{sample}-{size}-{locale}-timeline.json').write_text(json.dumps(trace), encoding='utf-8')
         for index, file in enumerate(result['screenshots']):
             shutil.copyfile(file, frames / f'{sample}-{size}-{locale}-{index}.png')
     print(json.dumps(dict(project=sample, size=size, locale=locale, tick=result['tick'],

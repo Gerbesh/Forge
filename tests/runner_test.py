@@ -69,6 +69,9 @@ def exercise(root,render):
     assert plain.get('timeline') is None
     for limit in [0, -1, 257]:
         call('profile',*profile,'--slow-frames',limit,ok=False)
+        # Invalid options must fail before loading a project or opening SDL.
+        error=call('play','--project','missing','--slow-frames',limit,ok=False)
+        assert '1..256' in error['error'],error
 
     def verify_trace(result,capacity):
         t=result['timeline']

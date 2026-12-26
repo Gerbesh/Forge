@@ -11,7 +11,8 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
 {
     internal static void Validate(Args args)
     {
-        args.Expect(1, "project", "session", "branch", "width", "height", "locale", "light", "bloom", "shading", "navigation", "sound");
+        args.Expect(1, "project", "session", "branch", "width", "height", "locale", "light", "bloom", "shading", "navigation", "sound", "slow-frames");
+        Profile.SlowFrameLimit(args);
         if (args.Get("sound") is not (null or "on" or "off"))
             throw new ArgumentException("Expected --sound on or off");
         if (args.Int("width", 1280) is < 960 or > 3840 || args.Int("height", 720) is < 540 or > 2160)
@@ -38,7 +39,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
                         SDL_SetWindowMinimumSize(window, 960, 540);
                         using var sound = new WindowAudio(args.Get("sound") != "off");
                         var renderer = Require(SDL_CreateRenderer(window, -1, 0));
-                        try { return new WindowPlayer(project, session, host, window, renderer, sound).Loop(); }
+                        try { return new WindowPlayer(project, session, host, window, renderer, sound).Loop(args.Int("slow-frames", 0)); }
                         finally { SDL_DestroyRenderer(renderer); }
                     }
                     finally { SDL_DestroyWindow(window); }
@@ -72,7 +73,9 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
     (string Branch, bool Paused)? bar;
     readonly List<string> screenshots = [];
 
-    object Loop()
+    enum Phase { Wait, Events, Simulation, World, Upload, Interface, Composite, Screenshot, Present, Checkpoint }
+
+    object Loop(int keep)
     {
         using var ui = new WindowUi();
         using var scene = new StreamingLayer(renderer);
@@ -81,6 +84,8 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
         using var bottom = new StreamingLayer(renderer);
         Check(SDL_SetRenderDrawColor(renderer, 6, 13, 18, 255));
         sound.Observe(Game, session.Branch, false);
+        var trace = keep == 0 ? null : new FrameTimeline(Enum.GetNames<Phase>(), keep);
+        trace?.Start();
         while (!quit)
         {
             if (!paused)
@@ -102,11 +107,14 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
                 }
                 if (Game.Tick != before) sound.Observe(Game, session.Branch, true);
             }
+            trace?.Mark((int)Phase.Simulation);
             if (redraw && Size())
             {
                 redraw = false;
                 view.Render(Game, viewport.Width, viewport.Height, selected, angle, zoom, depth:false);
+                trace?.Mark((int)Phase.World);
                 scene.Upload(view.Bgra, viewport.Width, viewport.Height);
+                trace?.Mark((int)Phase.Upload);
                 var state = PanelState.From(Game, Design, selected, false, default);
                 if (notice != null) state = state with { Hint = notice };
                 var actions = Game.Actions;
@@ -135,28 +143,44 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
                     ui.Paint(bottom, controls);
                     bar = (session.Branch, paused);
                 }
+                trace?.Mark((int)Phase.Interface);
                 Check(SDL_RenderClear(renderer));
                 scene.Draw(viewport);
                 top.Draw(header);
                 card.Draw(panel);
                 bottom.Draw(footer);
-                if (capture) Screenshot();
+                trace?.Mark((int)Phase.Composite);
+                if (capture)
+                {
+                    Screenshot();
+                    trace?.Mark((int)Phase.Screenshot);
+                }
                 SDL_RenderPresent(renderer);
+                trace?.Mark((int)Phase.Present);
                 frames++;
                 SDL_SetWindowTitle(window, $"{Game.Info.Name}   /   {session.Branch}   /   {T("step")} {Game.Tick}   /  Forge");
                 if (frames == 1) host.Save();
+                trace?.Mark((int)Phase.Checkpoint);
+                trace?.Finish(Game.Tick);
             }
             int ms = paused ? 100 : Math.Clamp((int)(1000 * ((1 - elapsed) / session.Hz - clock.Elapsed.TotalSeconds)), 1, 16);
-            if (SDL_WaitEventTimeout(out var ev, ms) != 0)
+            bool gotEvent = SDL_WaitEventTimeout(out var ev, ms) != 0;
+            // Keep active pacing in the interval, but start a paused redraw
+            // when the input arrives. Idle polls never create synthetic frames.
+            if (paused) trace?.RestartInterval();
+            else trace?.Mark((int)Phase.Wait);
+            if (gotEvent)
             {
                 Handle(ev);
                 // Keep the frame loop responsive under sustained mouse motion.
                 for (int count = 0; count < 128 && !quit && SDL_PollEvent(out ev) != 0; count++) Handle(ev);
+                trace?.Mark((int)Phase.Events);
             }
         }
         host.Save();
         return new { project = project.Id, session.Name, session.Branch, tick = Game.Tick, hash = Game.Hash(),
-            score = Game.Score, frames, commands, width, height, screenshots, device = View.Device, audio = sound.Report() };
+            score = Game.Score, frames, commands, width, height, screenshots, device = View.Device, audio = sound.Report(),
+            timeline = frames == 0 ? null : trace?.Report() };
     }
 
     bool Size()

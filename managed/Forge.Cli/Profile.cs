@@ -12,6 +12,14 @@ internal static class Profile
         values.Sort();
         return new { median = values[values.Count / 2], p95 = values[(int)Math.Ceiling(values.Count * .95) - 1], max = values[^1] };
     }
+    internal static int SlowFrameLimit(Args a)
+    {
+        int keep = a.Int("slow-frames", 0);
+        if (a.Has("slow-frames") && keep is < 1 or > 256)
+            throw new ArgumentOutOfRangeException("slow-frames", "Expected 1..256 frames");
+        return keep;
+    }
+
     public static object Run(Project p, Session source, Args a)
     {
         int seconds = a.Int("duration", 2), w = a.Int("width", 1920), h = a.Int("height", 1080);
@@ -22,9 +30,7 @@ internal static class Profile
             File.ReadAllBytes(Path.Combine(p.Root, "scenarios", Check.Id(scenarioName) + ".json")), Wire.Json);
         if (scenario != null && (scenario.Ticks < 1 || scenario.Commands.Any(c => c.At < 0 || c.At >= scenario.Ticks))) throw new InvalidDataException("Invalid scenario");
         bool record = a.Has("record");
-        int keep = a.Int("slow-frames", 0);
-        if (a.Has("slow-frames") && keep is < 1 or > 256)
-            throw new ArgumentOutOfRangeException("slow-frames", "Expected 1..256 frames");
+        int keep = SlowFrameLimit(a);
         FrameTimeline? trace = null;
         int frameLimit = a.Int("frames", 0);
         if (frameLimit < 0 || frameLimit > 10_000_000) throw new ArgumentOutOfRangeException("frames");
