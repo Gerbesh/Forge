@@ -203,6 +203,9 @@ int32_t forge_renderer_poll_preview(uint8_t *rgba, uint32_t width, uint32_t heig
 /* Copy these thread-local strings before the next render or shutdown. */
 const char *forge_renderer_info(void);
 const char *forge_renderer_error(void);
+/* 1 if the most recent render on this thread reused a retained direct scene.
+   The screen pass is still run for each presentation. No GPU query or wait. */
+uint32_t forge_renderer_reused_scene(void);
 /* Last GPU frame and individual pass times in ms. -1 if unavailable.
    Pass 0: shadow map. Pass 1: lit geometry. Pass 2: final composition.
    Passes 3, 4 and 5: bloom extraction, horizontal and vertical filter.

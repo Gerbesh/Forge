@@ -41,11 +41,15 @@ public sealed partial class FrameRenderer
     [DllImport("forge_renderer")] static extern IntPtr forge_renderer_info();
     [DllImport("forge_renderer")] static extern IntPtr forge_renderer_error();
     [DllImport("forge_renderer")] static extern double forge_gpu_ms();
+    [DllImport("forge_renderer")] static extern uint forge_renderer_reused_scene();
     [DllImport("forge_renderer")] static extern double forge_gpu_pass_ms(uint pass);
     [DllImport("forge_renderer")] static extern void forge_renderer_shutdown();
 
     public static string Device => Marshal.PtrToStringUTF8(forge_renderer_info()) ?? "";
     public static double GpuMilliseconds => forge_gpu_ms();
+    /// <summary>True when the last submission on this thread reused scene colour and depth.
+    /// HUD and overlays are still composed on each presentation. No GPU synchronization.</summary>
+    public static bool LastSceneReused => forge_renderer_reused_scene()!=0;
     /// <summary>Milliseconds on the GPU for the last Draw, or -1 for skipped or unavailable timers.</summary>
     public static double PassMilliseconds(RenderPass pass) => forge_gpu_pass_ms((uint)pass);
     /// <summary>Release the shared native device after the last surface has stopped drawing.</summary>

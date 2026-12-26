@@ -284,10 +284,12 @@ try
         if(preview[^3]!=255 || preview[^1]!=255 || preview[4*319+1]!=255)
             throw new Exception("Preview lost filter state, row stride or opacity");
         renderer.Grade="return scene.grade_parameters.rgb;";
-        foreach (var color in new[]{Vector4.UnitX,Vector4.UnitX,Vector4.UnitY})
+        foreach (var (color,expectedReuse) in new[]{(Vector4.UnitX,false),(Vector4.UnitX,true),(Vector4.UnitY,false)})
         {
             renderer.GradeParameters=color;
             renderer.Submit(w,h,camera);
+            if (FrameRenderer.LastSceneReused!=expectedReuse)
+                throw new Exception($"Scene reuse disagrees with grade change, expected reuse={expectedReuse}");
             renderer.Present(0);
             renderer.Capture(captured);
             if(captured[mid+2]!=(byte)(color.X*255) || captured[mid+1]!=(byte)(color.Y*255))
@@ -295,6 +297,8 @@ try
         }
         renderer.GradeParameters=default;
         renderer.Grade="";
+        renderer.Draw(w,h,camera);
+        if (FrameRenderer.LastSceneReused) throw new Exception("Stale reuse flag on readback");
         // Five millimetres of separation at 150 units with a 5 cm near clip.
         // A forward float depth buffer cannot reliably resolve both layers.
         var layers=new FrameRenderer { ReversedZ=true, Grade="""

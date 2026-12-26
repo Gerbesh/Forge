@@ -909,6 +909,7 @@ impl Gpu {
         ) {
             self.retained.commit();
             self.submitted = true;
+            crate::REUSED.set(true);
             return Ok(NO_TIMES);
         }
         if !transforms.is_empty() {

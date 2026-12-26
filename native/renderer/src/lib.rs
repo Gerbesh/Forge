@@ -13,6 +13,7 @@ thread_local! {
     static ERROR:RefCell<CString>=RefCell::new(CString::default());
     static INFO:RefCell<CString>=RefCell::new(CString::new("Not initialized").unwrap());
     static PROFILE:Cell<graph::Profile>=const {Cell::new(graph::NO_TIMES)};
+    static REUSED:Cell<bool>=const {Cell::new(false)};
 }
 
 #[repr(C)]
@@ -37,6 +38,10 @@ pub extern "C" fn forge_gpu_ms() -> f64 {
     PROFILE.get()[0]
 }
 #[unsafe(no_mangle)]
+pub extern "C" fn forge_renderer_reused_scene() -> u32 {
+    u32::from(REUSED.get())
+}
+#[unsafe(no_mangle)]
 pub extern "C" fn forge_gpu_pass_ms(pass: u32) -> f64 {
     PROFILE.get().get(1 + pass as usize).copied().unwrap_or(-1.)
 }
@@ -47,6 +52,7 @@ pub extern "C" fn forge_renderer_shutdown() {
         *gpu = None;
         INFO.set(CString::new("Not initialized").unwrap());
         PROFILE.set(graph::NO_TIMES);
+        REUSED.set(false);
     });
 }
 
@@ -598,6 +604,7 @@ pub unsafe extern "C" fn forge_render_layers(
     diffuse_peak: *mut u16,
 ) -> i32 {
     PROFILE.set(graph::NO_TIMES);
+    REUSED.set(false);
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
         let lens = if lens.is_null() {
             [0.; 5]
