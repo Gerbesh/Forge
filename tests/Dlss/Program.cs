@@ -4,8 +4,17 @@ using System.Drawing.Imaging;
 using System.Numerics;
 using System.Text.Json;
 
+if (args is ["--policy"])
+{
+    ReconstructionPolicy.Check();
+    return;
+}
+
+bool intel = args.Contains("--xess");
+bool visual = args.Contains("--visual");
+args = args.Where(a=>a!="--xess" && a!="--visual").ToArray();
 if (args.Length is not (3 or 4) || !int.TryParse(args[2], out var h) || h is not (1080 or 1440))
-    throw new ArgumentException("Expected path to ForgeDlss.dll, fresh output directory and 1080 or 1440");
+    throw new ArgumentException("Expected module path, fresh output directory, 1080 or 1440, optional mode or --lifecycle, optional --xess and --visual");
 var module = Path.GetFullPath(args[0]);
 string output = Path.GetFullPath(args[1]);
 if (Directory.Exists(output)) throw new IOException("Use a fresh output directory");
@@ -24,7 +33,29 @@ var pixels = new byte[hud.Length];
 int marker = 4*((h-3)*w+3);
 hud[marker] = hud[marker+2] = hud[marker+3] = 255;
 var reports = new List<object>();
-DlssSession? session = null;
+ReconstructionSession? session = null;
+string native = intel ? "NativeAA" : "Dlaa";
+string provider = intel ? "XeSS" : "DLSS";
+
+bool Enable(string library, string mode, out string reason)
+{
+    if (intel)
+    {
+        bool ok = XessSession.TryEnable(r,library,w,h,Enum.Parse<XessMode>(mode),out var xe,out reason);
+        session=xe;
+        return ok;
+    }
+    bool installed = DlssSession.TryEnable(r,library,project,w,h,Enum.Parse<DlssMode>(mode),out var nv,out reason);
+    session=nv;
+    return installed;
+}
+
+bool Configure(int width,int height,string mode,out string reason) => session switch
+{
+    DlssSession nv => nv.TryConfigure(width,height,Enum.Parse<DlssMode>(mode),out reason),
+    XessSession xe => xe.TryConfigure(width,height,Enum.Parse<XessMode>(mode),out reason),
+    _ => throw new InvalidOperationException("No module")
+};
 
 static void Require(bool good, string message)
 {
@@ -44,33 +75,32 @@ try
 {
     FrameRenderer.Prepare(WarmupPipelines.ForwardMotion | WarmupPipelines.Temporal);
     Console.WriteLine(FrameRenderer.Device);
-    Require(!DlssSession.TryEnable(r, Path.Combine(output,"missing.dll"), project,w,h,DlssMode.Quality,
-        out _, out _) && !r.TemporalReconstruction, "Missing runtime altered the renderer");
+    Require(!Enable(Path.Combine(output,"missing.dll"),"Quality",out _) && !r.TemporalReconstruction, "Missing runtime altered the renderer");
     if (args.Length == 4 && args[3] == "--lifecycle")
     {
         Lifecycle();
         return;
     }
-    if (args.Length == 4) Run(Enum.Parse<DlssMode>(args[3]));
+    if (args.Length == 4) Run(args[3]);
     else
     {
         Run(null);
-        foreach (var mode in Enum.GetValues<DlssMode>()) Run(mode);
-        Run(DlssMode.Quality, true);
+        foreach (var mode in intel ? Enum.GetNames<XessMode>() : Enum.GetNames<DlssMode>()) Run(mode);
+        Run("Quality", true);
     }
-    Require(session != null, "DLSS was never installed");
+    Require(session != null, "Reconstruction was never installed");
     session!.Dispose();
     session.Dispose();
     Require(!r.TemporalReconstruction && r.Dx12Effect.Record==0, "Effect leaked after shutdown");
     File.WriteAllText(Path.Combine(output,"report.json"),
-        JsonSerializer.Serialize(new { device=FrameRenderer.Device, w,h, reports }, new JsonSerializerOptions{WriteIndented=true}));
+        JsonSerializer.Serialize(new { device=FrameRenderer.Device, provider, w,h, reports }, new JsonSerializerOptions{WriteIndented=true}));
 }
 finally { session?.Dispose(); FrameRenderer.Shutdown(); }
 
 void Lifecycle()
 {
     Require(File.Exists(module), "Expected a compiled module");
-    bool installed = DlssSession.TryEnable(r,module,project,w,h,DlssMode.Quality,out session,out string reason);
+    bool installed = Enable(module,"Quality",out string reason);
     if (!FrameRenderer.Device.Contains("/ Dx12 /",StringComparison.Ordinal))
     {
         Require(!installed && session == null && !r.TemporalReconstruction, "Unsupported API took ownership");
@@ -90,32 +120,32 @@ void Lifecycle()
     }
     Draw(w,h,live.RenderWidth,live.RenderHeight,Dx12Status.Applied);
     Draw(w,h,w,h,Dx12Status.Declined);
-    Require(live.Statistics.Evaluations==1, "Invalid source reached NGX");
+    Require(live.Statistics.Evaluations==1, "Invalid source reached reconstruction");
     Draw(w,h,live.RenderWidth,live.RenderHeight,Dx12Status.Applied);
-    Require(live.Statistics.Resets==2, "Fallback did not invalidate NGX history");
+    Require(live.Statistics.Resets==2, "Fallback did not invalidate reconstruction history");
     int nextHeight = h==1080 ? 1440 : 1080;
     int nextWidth = nextHeight*16/9;
-    Require(live.TryConfigure(nextWidth,nextHeight,DlssMode.Dlaa,out reason), reason);
+    Require(Configure(nextWidth,nextHeight,native,out reason), reason);
     Draw(nextWidth,nextHeight,nextWidth,nextHeight,Dx12Status.Applied);
     Require(live.Statistics.Evaluations==1 && live.Statistics.Resets==1, "No fresh session after resize");
     live.Dispose();
     Draw(w,h,w,h,Dx12Status.Disabled);
     Require(!r.TemporalReconstruction, "Effect leaked after shutdown");
-    Console.WriteLine("DLSS fallback, recovery, DLAA resize and shutdown passed");
+    Console.WriteLine($"{provider} fallback, recovery, {native} resize and shutdown passed");
 }
 
-void Run(DlssMode? mode, bool reversed=false)
+void Run(string? mode, bool reversed=false)
 {
-    string name = (mode?.ToString() ?? "TAA") + (reversed ? "-reversed" : "");
+    string name = (mode ?? "TAA") + (reversed ? "-reversed" : "");
     r.ReversedZ = reversed;
     r.ResetMotionHistory();
     var start = Stopwatch.StartNew();
-    if (mode.HasValue)
+    if (mode != null)
     {
         string reason;
         if (!(session == null
-            ? DlssSession.TryEnable(r,module,project,w,h,mode.Value,out session,out reason)
-            : session.TryConfigure(w,h,mode.Value,out reason)))
+            ? Enable(module,mode,out reason)
+            : Configure(w,h,mode,out reason)))
             throw new Exception($"{name}: {reason}");
     }
     else r.TemporalReconstruction = true;
@@ -124,12 +154,13 @@ void Run(DlssMode? mode, bool reversed=false)
         int sw = session?.RenderWidth ?? w, sh = session?.RenderHeight ?? h;
         int phases = session?.JitterPhases ?? 8;
         Console.WriteLine($"{name} {sw}x{sh} -> {w}x{h}, {phases} phases");
-        Require(mode is null or DlssMode.Dlaa ? sw == w && sh == h : sw < w && sh < h, "Incorrect dimensions");
+        Require(mode == null || mode == native ? sw == w && sh == h : sw < w && sh < h, "Incorrect dimensions");
         var gpu = new List<double>();
         var screen = new List<double>();
         var last = new byte[pixels.Length];
         double staticChange = 0;
-        const int probe = 8, warmup = 48, count = 64;
+        const int probe = 8;
+        int warmup = visual ? 0 : 48, count = visual ? 16 : 64;
         var jitter = new HashSet<Vector2>();
         var focus = new Vector3(0,1.3f,0);
         Matrix4x4 Camera(float angle)
@@ -140,6 +171,7 @@ void Run(DlssMode? mode, bool reversed=false)
         }
         void Frame(float angle, bool capture=true, bool measure=false)
         {
+            if (visual) Thread.Sleep(35);
             r.Submit(sw,sh,Camera(angle));
             bool timed = !capture && r.TryRequestTiming(91);
             r.PresentScaled(w,h,0,hud:hud,hudRevision:1);
@@ -183,18 +215,19 @@ void Run(DlssMode? mode, bool reversed=false)
         Snapshot(name);
         Require(staticChange<.5, $"Static jitter regression {staticChange:F4}");
         Require(pixels.Where((_,i)=>i%256==0).Distinct().Count()>60,"Empty or flat scene");
-        for (int i=0;i<warmup+count;i++) Frame(i*.001f, false, i>=warmup);
-        Frame((warmup+count)*.001f);
+        // The last 16 poses match in both runs, including their velocities.
+        for (int i=0;i<warmup+count;i++) Frame((112-warmup-count+i)*.001f, false, !visual && i>=warmup);
+        Frame(.112f);
         Snapshot(name+"-move");
         if (session != null)
         {
             var before = session.Statistics;
             Require(before.Evaluations == phases+probe+warmup+count+1 && before.Resets == 1, $"History lost {before}");
-            Require(session.TryConfigure(w,h,session.Mode,out _) && session.Statistics == before,
+            Require(Configure(w,h,mode!,out _) && session.Statistics == before,
                 "Reapplying current settings destroyed temporal history");
             r.ResetMotionHistory();
             Frame(-.35f);
-            Require(session.Statistics.Resets == 2, "Camera cut did not reset NGX");
+            Require(session.Statistics.Resets == 2, "Camera cut did not reset reconstruction");
         }
         gpu.Sort();
         screen.Sort();
@@ -202,7 +235,8 @@ void Run(DlssMode? mode, bool reversed=false)
         var report = new { name,sw,sh,phases, startupMs, staticChange, evaluations=session?.Statistics.Evaluations,
             resets=session?.Statistics.Resets, medianGpuMs=median, gpuMs=gpu, screenMs=screen };
         reports.Add(report);
-        Console.WriteLine($"{name} evaluations={session?.Statistics.Evaluations} static change {staticChange:F3} startup {startupMs:F0} ms median GPU {median:F3} ms");
+        var timing = median.HasValue ? $" median GPU {median:F3} ms" : "";
+        Console.WriteLine($"{name} evaluations={session?.Statistics.Evaluations ?? 0} static change {staticChange:F3} startup {startupMs:F0} ms{timing}");
     }
     if (mode == null) r.TemporalReconstruction = false;
 }

@@ -135,6 +135,8 @@ renderer.View = FrameView.Color;
 
 Для Windows x64 и Direct3D 12 доступен [модуль NVIDIA DLSS и DLAA](../../native/dlss/README.md). `DlssSession.TryEnable` проверяет поддержку и запрашивает у NGX размер сцены. Для переключения качества или изменения выходного разрешения используйте `TryConfigure`. Встроенный TAA доступен без SDK NVIDIA.
 
+Для того же прохода доступен [Intel XeSS Super Resolution и Native AA](../../native/xess/README.md). `XessSession` и `DlssSession` используют общий контракт `ReconstructionSession`. Перед включением другого модуля освободите активную сессию.
+
 Для обработчика [версии 2](../../native/renderer/README.md#внешняя-временная-реконструкция) включите `TemporalReconstruction` до отправки геометрии. Выбирайте один API по фактическому устройству.
 
 ```csharp

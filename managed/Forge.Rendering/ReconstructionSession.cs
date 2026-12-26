@@ -1,0 +1,199 @@
+using System.Diagnostics.CodeAnalysis;
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace Forge;
+
+/// <summary>One optional reconstruction owner for a prepared Direct3D 12 renderer.
+/// Enable during loading. Dispose on the render thread before replacing the effect
+/// or shutting down the renderer. Use TryConfigure after resizing or changing depth.</summary>
+public abstract unsafe class ReconstructionSession : IDisposable
+{
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct State
+    {
+        public uint Stage, Result;
+        public int Width, Height;
+        public uint Evaluations, Resets;
+
+        public readonly string Describe()
+        {
+            string stage = Stage switch {
+                1 => "runtime initialization", 2 => "capability query", 3 => "feature availability",
+                4 => "resolution query", 5 => "D3D12 resources", 6 => "feature creation",
+                7 => "incompatible frame or depth convention", 8 => "evaluation",
+                9 => "another NGX session owns this device", 10 => "module initialization failed",
+                _ => "invalid module configuration"
+            };
+            return $"{stage} (0x{Result:X8})";
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct Config
+    {
+        public int Size, Mode, Width, Height, Reversed;
+        public byte* Project;
+        public char* Directory;
+        public char* Cache;
+        public nint Session;
+        public State State;
+    }
+
+    [DllImport("forge_renderer")]
+    static extern int forge_renderer_visit_dx12(nint visitor, Config* context);
+
+    readonly FrameRenderer renderer;
+    readonly Dx12Effect effect;
+    readonly bool previousTemporal;
+    readonly delegate* unmanaged[Cdecl]<nint, State*, void> read;
+    readonly delegate* unmanaged[Cdecl]<nint, void> close;
+    readonly delegate* unmanaged[Cdecl]<Config*, int> configure;
+    bool reversed;
+    nint module;
+
+    private protected int ModeId { get; private set; }
+    public int RenderWidth { get; private set; }
+    public int RenderHeight { get; private set; }
+    public int OutputWidth { get; private set; }
+    public int OutputHeight { get; private set; }
+    public int JitterPhases { get; private set; }
+
+    /// <summary>Actual evaluations, not presentations of an unchanged texture.</summary>
+    public (uint Evaluations, uint Resets, string Stage) Statistics
+    {
+        get
+        {
+            ObjectDisposedException.ThrowIf(module == 0, this);
+            State state = default;
+            read(effect.Context, &state);
+            return (state.Evaluations, state.Resets, state.Describe());
+        }
+    }
+
+    internal readonly record struct Binding(nint Library, Config Config, nint Record, nint Read, nint Close, nint Configure);
+
+    private protected ReconstructionSession(FrameRenderer renderer, Binding binding)
+    {
+        var (module, config, record, read, close, configure) = binding;
+        this.renderer = renderer;
+        this.module = module;
+        this.read = (delegate* unmanaged[Cdecl]<nint, State*, void>)read;
+        this.close = (delegate* unmanaged[Cdecl]<nint, void>)close;
+        effect = new Dx12Effect(record, config.Session) { Reconstruct = true };
+        this.configure = (delegate* unmanaged[Cdecl]<Config*, int>)configure;
+        previousTemporal = renderer.TemporalReconstruction;
+        Apply(config);
+        renderer.TemporalReconstruction = true;
+        renderer.Dx12Effect = effect;
+    }
+
+    void Apply(Config config)
+    {
+        reversed = config.Reversed != 0;
+        ModeId = config.Mode;
+        OutputWidth = config.Width;
+        OutputHeight = config.Height;
+        RenderWidth = config.State.Width;
+        RenderHeight = config.State.Height;
+        // Eight samples per output pixel. Round up to an even cycle.
+        JitterPhases = 2 * (int)Math.Ceiling(4.0 * OutputWidth * OutputHeight / (RenderWidth * RenderHeight));
+        renderer.SetReconstructionJitter(JitterPhases);
+    }
+
+    static void Validate<TMode>(int width,int height,TMode mode) where TMode : struct, Enum
+    {
+        if (!Enum.IsDefined(mode)) throw new ArgumentOutOfRangeException(nameof(mode));
+        if (width is < 1 or > 8192 || height is < 1 or > 8192 || width*height > 16_777_216)
+            throw new ArgumentOutOfRangeException(nameof(width));
+    }
+
+    /// <summary>Call between frames after changing output size, quality or ReversedZ.
+    /// No-op for the current configuration. Failure retains the previous feature.</summary>
+    private protected bool Configure<TMode>(int width,int height,TMode mode,out string reason) where TMode : struct, Enum
+    {
+        ObjectDisposedException.ThrowIf(module == 0, this);
+        Validate(width,height,mode);
+        if (renderer.Dx12Effect != effect) throw new InvalidOperationException("Reconstruction effect was replaced");
+        reason = "";
+        if (width == OutputWidth && height == OutputHeight && Convert.ToInt32(mode) == ModeId && renderer.ReversedZ == reversed)
+            return true;
+        FrameRenderer.DrainDx12();
+        Config cfg = new() { Size = sizeof(Config), Mode = Convert.ToInt32(mode), Width = width, Height = height,
+            Reversed = renderer.ReversedZ ? 1 : 0, Session = effect.Context };
+        if (configure(&cfg) == 0) { reason = cfg.State.Describe(); return false; }
+        Apply(cfg);
+        return true;
+    }
+
+    private protected static bool Start<TMode,T>(FrameRenderer renderer, string library, Guid? project,
+        string prefix, string runtime, int width, int height, TMode mode, Func<FrameRenderer,Binding,T> create,
+        [NotNullWhen(true)] out T? session, out string reason)
+        where TMode : struct, Enum where T : ReconstructionSession
+    {
+        ArgumentNullException.ThrowIfNull(renderer);
+        if (!Path.IsPathFullyQualified(library)) throw new ArgumentException("Expected absolute module path", nameof(library));
+        if (project == Guid.Empty) throw new ArgumentException("Expected project GUID", nameof(project));
+        Validate(width,height,mode);
+        session = null;
+        if (!OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture != Architecture.X64)
+        { reason = "Requires Windows x64"; return false; }
+        if (renderer.Dx12Effect.Record != 0 || renderer.VulkanEffect.Record != 0)
+        { reason = "A native effect is already installed"; return false; }
+        string directory = Path.GetDirectoryName(library)!;
+        if (!File.Exists(library) || !File.Exists(Path.Combine(directory, runtime)))
+        { reason = "Reconstruction module or runtime missing"; return false; }
+        nint module = 0, close = 0;
+        Config cfg = default;
+        try
+        {
+            string? cache = project.HasValue ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "Forge", "NGX", project.Value.ToString("N")) : null;
+            if (cache != null) Directory.CreateDirectory(cache);
+            module = NativeLibrary.Load(library);
+            nint visitor = NativeLibrary.GetExport(module, prefix+"prepare");
+            nint record = NativeLibrary.GetExport(module, prefix+"record");
+            nint read = NativeLibrary.GetExport(module, prefix+"state");
+            nint configure = NativeLibrary.GetExport(module, prefix+"configure");
+            close = NativeLibrary.GetExport(module, prefix+"close");
+            fixed (byte* id = project.HasValue ? Encoding.ASCII.GetBytes(project.Value.ToString("D") + "\0") : null)
+            fixed (char* folder = directory, data = cache)
+            {
+                cfg = new Config { Size = sizeof(Config), Mode = Convert.ToInt32(mode), Width = width, Height = height,
+                    Reversed = renderer.ReversedZ ? 1 : 0, Project = id, Directory = folder, Cache = data };
+                if (forge_renderer_visit_dx12(visitor, &cfg) != 0)
+                { reason = "Prepare Forge with WGPU_BACKEND=dx12 before enabling reconstruction"; return false; }
+            }
+            if (cfg.Session == 0) { reason = cfg.State.Describe(); return false; }
+            session = create(renderer, new Binding(module, cfg, record, read, close, configure));
+            reason = "";
+            return true;
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException
+            or IOException or UnauthorizedAccessException)
+        { reason = ex.Message; return false; }
+        finally
+        {
+            if (session == null && module != 0)
+            {
+                if (cfg.Session != 0) ((delegate* unmanaged[Cdecl]<nint,void>)close)(cfg.Session);
+                NativeLibrary.Free(module);
+            }
+        }
+    }
+
+    public void Dispose()
+    {
+        if (module == 0) return;
+        if (renderer.Dx12Effect == effect)
+        {
+            renderer.Dx12Effect = default;
+            renderer.TemporalReconstruction = previousTemporal;
+            renderer.SetReconstructionJitter(0);
+        }
+        FrameRenderer.DrainDx12();
+        close(effect.Context);
+        NativeLibrary.Free(module);
+        module = 0;
+    }
+}

@@ -9,22 +9,14 @@
 #include <string>
 #include <nvsdk_ngx_helpers.h>
 #include "forge_renderer.h"
+#include "forge_reconstruction.h"
 
 using Microsoft::WRL::ComPtr;
 #define EXPORT extern "C" __declspec(dllexport)
 
 namespace {
-struct State {
-    uint32_t stage, result, width, height, evaluations, resets;
-};
-struct Config {
-    uint32_t size, mode, width, height, reversed;
-    const char* project;
-    const wchar_t* directory;
-    const wchar_t* cache;
-    void* session;
-    State state;
-};
+using forge::Config;
+using forge::State;
 
 constexpr NVSDK_NGX_PerfQuality_Value modes[] = {
     NVSDK_NGX_PerfQuality_Value_DLAA, NVSDK_NGX_PerfQuality_Value_MaxQuality,

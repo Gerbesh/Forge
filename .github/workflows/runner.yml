@@ -17,6 +17,7 @@ on:
       - 'tests/Audio/**'
       - 'managed/Forge.Rendering/**'
       - 'tests/Rendering/**'
+      - 'tests/Dlss/**'
       - 'managed/Forge.Cli/**'
       - 'managed/Forge.Runner/**'
       - 'managed/Forge.Play/**'
@@ -90,6 +91,9 @@ jobs:
         run: python -B tools/build_runner.py ${{ runner.os == 'Linux' && '--player' || '' }}
       - name: Check CPU frame attribution, bounded retention and asynchronous GPU tickets
         run: dotnet run --project tests/Rendering -c Release -- --timeline-only
+      - name: Check DLSS and XeSS configuration without vendor runtimes
+        if: runner.os == 'Windows'
+        run: dotnet run --project tests/Dlss -c Release -- --policy
       - name: Validate stereo effects, mute and replay suppression
         run: dotnet run --project tests/Audio -c Release
       - name: Match stereo PCM against SDL disk output and test an unavailable audio driver

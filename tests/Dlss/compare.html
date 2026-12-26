@@ -2,7 +2,7 @@
 <html lang="ru">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Forge · Линия 8 · DLSS и DLAA</title>
+<title>Forge · Линия 8 · DLSS, DLAA и XeSS</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;background:#101519;color:#f1f5f6;font:16px/1.4 "Segoe UI",sans-serif}
@@ -26,7 +26,7 @@ footer{justify-content:space-between;margin-top:12px}a{color:#8ce4c5}#error{colo
 @media(max-width:950px){header{height:auto;padding:14px 0}.group{gap:5px}button,select{font-size:14px;padding:7px}.tag{font-size:12px}}
 </style>
 <main>
-<header><b><span>FORGE</span>Линия 8</b><small>DirectX 12　/　NVIDIA NGX</small></header>
+<header><b><span>FORGE</span>Линия 8</b><small>DirectX 12　/　Сравнение кадров</small></header>
 <nav>
 <div class="group"><select aria-label="Слева" id="a"></select><button id="swap" title="Поменять стороны" aria-label="Поменять стороны">⇄</button><select aria-label="Справа" id="b"></select></div>
 <div class="group"><select aria-label="Разрешение" id="size"><option value="live-qhd">2560 × 1440</option><option value="live-fhd">1920 × 1080</option></select>
@@ -43,14 +43,34 @@ footer{justify-content:space-between;margin-top:12px}a{color:#8ce4c5}#error{colo
 <script>
 const $=id=>document.getElementById(id), v=$('view'), a=$('a'), b=$('b');
 const labels={TAA:"Forge TAA",Dlaa:"DLAA",Quality:"DLSS Quality",Balanced:"DLSS Balanced",Performance:"DLSS Performance",UltraPerformance:"DLSS Ultra Performance","Quality-reversed":"DLSS Quality · Reverse Z"};
-for(const s of [a,b])for(const [id,title] of Object.entries(labels))s.add(new Option(title,id));
-b.value="Quality";
+const intel={NativeAA:"XeSS Native AA",UltraQualityPlus:"XeSS Ultra Quality+",UltraQuality:"XeSS Ultra Quality",
+   Quality:"XeSS Quality",Balanced:"XeSS Balanced",Performance:"XeSS Performance",
+   UltraPerformance:"XeSS Ultra Performance","Quality-reversed":"XeSS Quality · Reverse Z"};
+const path=(key,mode)=>key+'/'+mode+'.png';
+const probe=url=>new Promise(resolve=>{const im=new Image();im.onload=()=>resolve(true);im.onerror=()=>resolve(false);im.src=url});
+let request=0;
+async function setup(){
+  const job=++request,key=$('size').value,xe=key.replace('live','xess');
+  const [nv,hasXe]=await Promise.all([probe(path(key,"Dlaa")),probe(path(xe,"NativeAA"))]);
+  if(job!==request)return;
+  for(const s of [a,b]){
+    const last=s.value;
+    s.replaceChildren(new Option("Forge TAA","TAA"));
+    if(nv)for(const [id,title] of Object.entries(labels))if(id!=="TAA")s.add(new Option(title,id));
+    if(hasXe)for(const [id,title] of Object.entries(intel))s.add(new Option(title,'xe/'+id));
+    s.value=last;
+    if(s.selectedIndex<0)s.value=s===a?"TAA":nv?"Quality":hasXe?"xe/Quality":"TAA";
+  }
+  load();
+}
 function load(){
   $('error').textContent='';
   for(const [s,image,side,link] of [[a,'imA','left','openA'],[b,'imB','right','openB']]){
-    $(side).textContent=labels[s.value];
-    $(image).onerror=()=>$('error').textContent='Нет файла. Проверьте папки live-fhd и live-qhd.';
-    $(link).href=$(image).src=$('size').value+'/'+s.value+$('pose').value+'.png';
+    $(side).textContent=s.selectedOptions[0].textContent;
+    $(image).onerror=()=>$('error').textContent='Кадр отсутствует. Проверьте папки со снимками.';
+    const xe=s.value.startsWith('xe/')||(s.value==='TAA'&&!s.querySelector('option[value=Dlaa]'));
+    const key=xe?$('size').value.replace('live','xess'):$('size').value;
+    $(link).href=$(image).src=path(key,s.value.replace('xe/','')+$('pose').value);
   }
 }
 let pos=50;
@@ -69,9 +89,10 @@ v.onkeydown=e=>{
   const n={ArrowLeft:pos-2,ArrowRight:pos+2,Home:0,End:100}[e.key];
   if(n!==undefined){split(n);e.preventDefault()}
 };
-for(const el of [a,b,$('size'),$('pose')])el.onchange=load;
+for(const el of [a,b,$('pose')])el.onchange=load;
+$('size').onchange=setup;
 $('zoom').onchange=()=>v.style.setProperty('--mag',$('zoom').value);
 $('swap').onclick=()=>{[a.value,b.value]=[b.value,a.value];load()};
-load();split(50)
+setup();split(50)
 </script>
 </html>
