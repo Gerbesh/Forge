@@ -1239,6 +1239,29 @@ fn drain_native(_backend: Backend) -> i32 {
 pub unsafe extern "C" fn forge_renderer_capture(bgra: *mut u8, width: u32, height: u32) -> i32 {
     call(|gpu| unsafe { gpu.read_screen(bgra, width, height) })
 }
+/// Download the actual scene depth that was sampled by the screen compositor.
+/// # Safety
+/// depth must be writable for width * height floats.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn forge_renderer_capture_depth(
+    depth: *mut f32,
+    width: u32,
+    height: u32,
+    token: u64,
+) -> i32 {
+    call(|gpu| {
+        if gpu.submitted
+            || gpu.screen.is_none()
+            || gpu.flags & super::DIRECT == 0
+            || token != gpu.motion_token
+        {
+            return Err("No matching presented scene".into());
+        }
+        let scene = gpu.surface.as_ref().ok_or("Missing scene depth")?;
+        unsafe { gpu.download(&scene.depth, depth.cast(), width, height, 4) }
+    })
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn forge_renderer_detach() {
     if let Some(gpu) = crate::GPU

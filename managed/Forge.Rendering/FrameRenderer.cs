@@ -63,7 +63,7 @@ public sealed partial class FrameRenderer
     Vector3 origin;
     float scale = 1;
     Matrix4x4 projection, inverse, lastCamera;
-    bool canReplay;
+    bool canReplay, lastReversedZ;
     byte[] bgra = [];
     uint[] ids = [];
     float[] depth = [];
@@ -297,6 +297,7 @@ public sealed partial class FrameRenderer
         projection = world;
         inverse = inv;
         lastCamera = vp;
+        lastReversedZ = ReversedZ;
         canReplay = true;
     }
 

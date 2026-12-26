@@ -87,8 +87,16 @@ internal static class TemporalTests
             Frame(r);
             History("recovered",true);
 
-            r.ReadPicking();
             int x=5*sw/8,y=sh/2;
+            var z=r.CaptureDepth(new float[sw*sh]);
+            var shiftedHit=new Vector3(16*(x+.5f-r.SampleOffset.X)/sw-8,4.5f-9*(y+.5f-r.SampleOffset.Y)/sh,-6);
+            Require(z.Offset==r.SampleOffset && z.SurfaceAt(x,y) is Vector3 surface &&
+                Vector3.Distance(surface,shiftedHit)<.00025f && z.SurfaceAt(-1,0)==null,
+                "depth readback missed the raster sample");
+            Require(r.Ids.IsEmpty && r.Depth.IsEmpty,"depth readback populated centered picks");
+            try { r.CaptureDepth(new float[1]); throw new Exception("accepted short depth output"); }
+            catch (ArgumentException) {}
+            r.ReadPicking();
             var hit=new Vector3(16*(x+.5f)/sw-8,4.5f-9*(y+.5f)/sh,-6);
             Require(r.IdAt(x,y)==10 && r.SurfaceAt(x,y) is Vector3 p && Vector3.Distance(p,hit)<.00025f,
                 "picking replay missed the unjittered pixel center");

@@ -216,6 +216,48 @@ public sealed partial class FrameRenderer
         fixed (byte* pixels=bgraPixels) CheckWindow(forge_renderer_capture(pixels,PresentedWidth,PresentedHeight));
     }
 
+    [DllImport("forge_renderer")] static extern unsafe int forge_renderer_capture_depth(float* depth,int w,int h,ulong token);
+
+    /// <summary>Synchronously read the scene depth used by the compositor, before any other submission.
+    /// Use scene dimensions, even for scaled presentation. Does not replay geometry or alter picking.</summary>
+    public unsafe RasterDepth CaptureDepth(Span<float> destination)
+    {
+        if (!onGpu || !canReplay || PresentedWidth==0 || destination.Length!=Width*Height)
+            throw new ArgumentException("Expected a complete scene depth plane after presentation");
+        fixed (float* samples=destination)
+            CheckWindow(forge_renderer_capture_depth(samples,Width,Height,motionToken));
+        return new RasterDepth(destination,Width,Height,inverse,submittedTemporal.Offset,lastReversedZ);
+    }
+
+    /// <summary>A view of caller-owned device depth, with the original camera and temporal sample shift.</summary>
+    public readonly ref struct RasterDepth
+    {
+        public ReadOnlySpan<float> Samples { get; }
+        public int Width { get; }
+        public int Height { get; }
+        public Vector2 Offset { get; }
+        readonly Matrix4x4 inverse;
+        readonly float clear;
+
+        internal RasterDepth(ReadOnlySpan<float> data,int width,int height,Matrix4x4 inv,Vector2 shift,bool reversed)
+        {
+            Samples=data;
+            Width=width;
+            Height=height;
+            Offset=shift;
+            inverse=inv;
+            clear=reversed?0:1;
+        }
+
+        public Vector3? SurfaceAt(int x,int y)
+        {
+            if ((uint)x>=Width || (uint)y>=Height) return null;
+            float z=Samples[y*Width+x];
+            if (z==clear) return null;
+            return TransformPoint(new Vector3(2*(x+.5f-Offset.X)/Width-1,1-2*(y+.5f-Offset.Y)/Height,z),inverse);
+        }
+    }
+
     public static void DetachWindow()=>forge_renderer_detach();
     [DllImport("forge_renderer")] static extern int forge_renderer_queue_preview(int w,int h);
     [DllImport("forge_renderer")] static extern unsafe int forge_renderer_poll_preview(byte* rgba,int w,int h,out uint ready);
