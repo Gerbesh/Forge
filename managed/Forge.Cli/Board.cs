@@ -131,7 +131,11 @@ internal sealed partial class Player
                 bool active = session.Branch == name;
                 Button(name, 421 + k * 62, 16, 56, 36, () => Switch(name), active ? accent : Slate, active ? Deep : Ink); k++;
             }
-            Button(T("add"), 432 + k * 62, 16, 101, 36, Fork);
+            if (k==5) Button("+",731,16,36,36,Fork);
+            else Button(T("add"), 432 + k * 62, 16, 101, 36, Fork);
+#if !PLAYER
+            Button(Russian?"Код   F8":"Code   F8",774,16,99,36,OpenSource,Slate,Ink,14);
+#endif
         }
         Dot(1093, 34, 4, paused ? Sun : accent); TextAt(paused ? T("paused") : T("running"), 1105, 19, 15, Ink, true);
         Button(T("reset"), 1222, 16, 124, 36, Camera, Slate, Ink, 14);

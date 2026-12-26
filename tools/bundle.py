@@ -28,6 +28,25 @@ def require(condition, msg):
         raise RuntimeError(msg)
 
 
+def sample_sources(sample, project):
+    # Explicitly ship only the public examples' linked files, only in Studio.
+    # This is not part of the generic packaging path for user games.
+    module = hashlib.sha256((project/'Game.dll').read_bytes()).hexdigest().upper()
+    target = project/'authoring/sources'/module
+    for entity in (sample/'entities').glob('*.json'):
+        for refs in json.loads(entity.read_text(encoding='utf-8-sig'))['links'].values():
+            for ref in refs:
+                name = ref.split('#')[0]
+                if not name.startswith('code/') or not name.endswith('.cs'):
+                    continue
+                src = (sample/name).resolve(strict=True)
+                require(src.is_relative_to(sample/'code') and '..' not in Path(name).parts, 'Bad sample source')
+                dest = target/name
+                if not dest.exists():
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(src, dest)
+
+
 def smoke(root, profile):
     studio, depot = root / 'Studio', root / 'Depot'
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith(('DOTNET_', 'CARGO_', 'RUSTUP_'))}
@@ -49,6 +68,11 @@ def smoke(root, profile):
     command('snapshot', 'carrying')
     a = command('simulate', '--ticks', '17')
     require(a['world']['blockedBy'] == 18, 'Missing obstacle')
+    source = command('context','7','--code','1')
+    require(source['location']['status']=='archived' and source['location']['symbol']=='Plan'
+            and source['tick']==40, 'Missing source of blocked courier decision')
+    for folder in ('Depot','Cleanup','Orbit','Line'):
+        require(not any((root/folder).rglob('*.cs')), 'Unexpected source in '+folder)
     command('fork', 'B', '--point', 'carrying')
     command('command', 'clear')
     b = command('simulate', '--ticks', '73')
@@ -183,6 +207,8 @@ def main():
             for name in ('entities','worlds','materials','assets','shaders','localization','ui','scenarios','mods','animations'):
                 if (player/name).is_dir():
                     shutil.copytree(player/name,project/name)
+            sample_sources(ROOT/'samples'/sample, project)
+        sample_sources(SAMPLE, root/'Studio')
         shutil.copytree(EXE.parent/'templates', root/'Studio/templates')
         shutil.copy2(ROOT/'docs/START.txt',root/'START.txt')
         smoke(root, Path(work)/'profile')

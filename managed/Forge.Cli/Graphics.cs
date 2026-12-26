@@ -111,7 +111,7 @@ internal sealed partial class View
 
 // A capture is immutable. It can still be inspected when the game and camera have moved.
 internal record Layout(string Name, int X, int Y, int Width, int Height);
-internal record FrameOverlay(int Width, int Height, Action<string> Save, object? Highlight = null, object? Sketch = null);
+internal record FrameOverlay(int Width, int Height, Action<string> Save, object? Highlight = null, object? Sketch = null, object? SourceView = null);
 internal static class Frames
 {
     public static object Capture(Session s, string root, int w, int h, StudioDesign design, float angle = 0, float zoom = 1, uint selected = 0, bool layers = false)
@@ -183,6 +183,7 @@ internal static class Frames
             selected,
             highlight = canvas?.Highlight,
             sketch = canvas?.Sketch,
+            sourceView = canvas?.SourceView,
             worldHash = game.Hash(),
             contract = s.Contract,
             design = view.Design?.Report,

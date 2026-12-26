@@ -77,6 +77,8 @@ internal sealed partial class Player : Form
                 current.Render(World, 1920, 1080, selected, angle, zoom, layers: a.Layers);
                 return Frames.Store(session, host.State, World, current, angle, zoom, selected, null, new(0, 0, 1920, 1080), []);
             }
+            if (a.Op=="context" && a.Has("code") && !a.Has("branch"))
+                return host.Source(World,a[1]).Excerpt(a.Int("code",1));
             var r = host.Execute(a); if (a.Op is "command" or "simulate" or "fork" or "switch") { ToLive(); paused = true; Changed(); }
             return r;
         });
@@ -123,7 +125,7 @@ internal sealed partial class Player : Form
         double seconds = watch.Elapsed.TotalSeconds; watch.Restart();
         if (note != "" && Environment.TickCount64 > clearNote) { note = ""; Invalidate(); }
 #if !PLAYER
-        if (measuring || sketch != null) return;
+        if (measuring || sketch != null || sourcePane != null) return;
 #endif
         ReadControllers();
         if (paused) return;
@@ -224,6 +226,7 @@ internal sealed partial class Player : Form
     {
         UseDevice(Device.Keyboard);
 #if !PLAYER
+        if (sourcePane!=null) { if (e.Button==MouseButtons.Left) SourceClick(e.Location); return; }
         if (sketch != null)
         {
             Guard(()=>StartStroke(e));
@@ -242,6 +245,7 @@ internal sealed partial class Player : Form
     protected override void OnMouseMove(MouseEventArgs e)
     {
 #if !PLAYER
+        if (sourcePane!=null) return;
         if (sketch != null)
         {
             if (sketch.Dragging) Guard(()=>ExtendStroke(e.Location));
@@ -256,6 +260,7 @@ internal sealed partial class Player : Form
     protected override void OnMouseUp(MouseEventArgs e)
     {
 #if !PLAYER
+        if (sourcePane!=null) return;
         if (sketch != null)
         {
             if (e.Button==MouseButtons.Left && sketch.Dragging)
@@ -278,6 +283,7 @@ internal sealed partial class Player : Form
     protected override void OnMouseWheel(MouseEventArgs e)
     {
 #if !PLAYER
+        if (sourcePane!=null) { SourceWheel(e); return; }
         if (measuring || sketch != null) return;
 #endif
         Wheel(Math.Sign(e.Delta));
@@ -291,7 +297,7 @@ internal sealed partial class Player : Form
         {
             UseDevice(Device.Keyboard);
 #if !PLAYER
-            if (RouteKey(e) || RegionKey(e)) return;
+            if (SourceKey(e) || RouteKey(e) || RegionKey(e)) return;
 #endif
             switch (e.KeyCode)
             {
@@ -340,6 +346,7 @@ internal sealed partial class Player : Form
 #if !PLAYER
         DrawRegion(e.Graphics);
         DrawSketch(e.Graphics);
+        DrawSource(e.Graphics);
 #endif
     }
     internal static object Preview(Session s, Host h, int w, int height, Args a)
@@ -368,7 +375,8 @@ internal sealed partial class Player : Form
 #if PLAYER
         var overlay = new FrameOverlay(bmp.Width,bmp.Height,path => bmp.Save(path,System.Drawing.Imaging.ImageFormat.Png));
 #else
-        var overlay = sketch == null ? RegionCapture(bmp,g) : SketchCapture(bmp,g);
+        var overlay = sourcePane!=null ? SourceCapture(bmp,g,sourcePane)
+            : sketch == null ? RegionCapture(bmp,g) : SketchCapture(bmp,g);
 #endif
         return Frames.Store(session, h.State, World, view, angle, zoom, selected, overlay, viewport, elements.ToArray());
     }

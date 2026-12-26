@@ -75,9 +75,9 @@ internal sealed partial class Player
         // Suppress OS auto-repeat for the commit key, including repeats after a state change.
         if (m.Msg==0x100 && m.WParam==(nint)Keys.Enter && (m.LParam.ToInt64() & (1L<<30))!=0) return;
 #if !PLAYER
-        if (m.Msg==0x100 && (m.WParam==(nint)Keys.F6 || m.WParam==(nint)Keys.F7) &&
+        if (m.Msg==0x100 && (m.WParam==(nint)Keys.F6 || m.WParam==(nint)Keys.F7 || m.WParam==(nint)Keys.F8) &&
             (m.LParam.ToInt64() & (1L<<30))!=0) return;
-        if ((measuring || sketch!=null) && m.Msg is Down or Update or Up or CaptureChanged) return;
+        if ((measuring || sketch!=null || sourcePane!=null) && m.Msg is Down or Update or Up or CaptureChanged) return;
 #endif
         if (m.Msg is Down or Update or Up or CaptureChanged)
         {

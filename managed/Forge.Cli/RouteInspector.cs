@@ -27,6 +27,7 @@ internal sealed partial class Player
 
     void CloseTools()
     {
+        CloseSource();
         if (sketch!=null)
         {
             sketch=null;

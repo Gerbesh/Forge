@@ -39,6 +39,8 @@ From PowerShell in the repository root, run
 
 Press **D** to depart, **X** at the market and **G** at the park. You should get 26 passengers to the ferry. Reverse the two decisions and 19 make it. Stop at both and the boat leaves before you arrive. The three other samples are `depot`, `cleanup` and `orbit`.
 
+In a kit built from this checkout, open `Studio\Compare.cmd` and press **F8** to see how the blocked courier plans a route. Click a declaration or use Tab. Scroll through the code with the arrow keys and press Home to return to the declaration. Esc returns to the paused game. F8 also opens the highlighted object in an F6 selection. The viewer reads a snapshot and cannot modify your files. From a project with source files, `forge context 7 --code 1 --project samples/depot` returns the corresponding excerpt.
+
 Studio and the standalone windowed players target Windows x64. To make a local kit with all four games, use `python -B tools/bundle.py --name Forge-local`. Build outputs live under `out` and are excluded from Git. The optional Heal it adapters require a separate installation. The four samples work independently.
 
 ## Verification
