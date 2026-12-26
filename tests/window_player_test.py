@@ -256,7 +256,12 @@ def exercise(work, sample, size, locale, frames, capture_audio, pick_pairs=1):
                     selected = shot(40)
                     assert region(selected, width, entity) != region(blocked, width, entity)
                 pick(653, 477)  # courier
-            assert region(shot(40), width, entity) == region(blocked, width, entity)
+            restored = shot(40)
+            assert region(restored, width, entity) == region(blocked, width, entity)
+            # Selecting the crate adds geometry, then returning to the courier
+            # restores the previous scene as well as the card.
+            assert region(selected, width, view) != region(blocked, width, view)
+            assert region(restored, width, view) == region(blocked, width, view)
             send('d')  # Disabled while waiting. Must not append a second dispatch.
             # Click the centre of "clear" in the declarative order card.
             send((round(width*1250/1440), round(height*605/810)))
@@ -287,6 +292,9 @@ def exercise(work, sample, size, locale, frames, capture_audio, pick_pairs=1):
             assert sample_pick["tick"] == 40 and sample_pick["hit"] == (sample_pick["frame"] != responses[0])
             assert sample_pick["queueMs"] is not None
             if row := by_frame.get(sample_pick["frame"]):
+                # The first crate selection changes the geometry. Later
+                # switches on the paused world can reuse both texture and IDs.
+                assert row["reused"] == (sample_pick["frame"] != responses[1])
                 assert row["phasesMs"]["Screenshot"] == 0 and row["phasesMs"]["Events"] >= sample_pick["lookupMs"]
                 assert row["phasesMs"]["Present"] <= sample_pick["toPresentMs"] <= row["wallMs"]
     else:

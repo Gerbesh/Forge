@@ -92,7 +92,7 @@ internal sealed class StreamingLayer(nint renderer) : IDisposable
     nint texture;
     int width, height;
 
-    internal unsafe void Upload(byte[] pixels, int w, int h)
+    internal unsafe void Upload(ReadOnlySpan<byte> pixels, int w, int h)
     {
         if (pixels.Length != checked(w * h * 4)) throw new ArgumentException("Expected BGRA");
         if (texture == 0 || w != width || h != height)
@@ -106,9 +106,9 @@ internal sealed class StreamingLayer(nint renderer) : IDisposable
         {
             int row = w * 4;
             if (pitch < row) throw new InvalidDataException("Short SDL texture row");
-            if (pitch == row) pixels.AsSpan().CopyTo(new Span<byte>((void*)dest, pixels.Length));
+            if (pitch == row) pixels.CopyTo(new Span<byte>((void*)dest, pixels.Length));
             else for (int y = 0; y < h; y++)
-                pixels.AsSpan(y * row, row).CopyTo(new Span<byte>((void*)(dest + pitch * y), row));
+                pixels.Slice(y * row, row).CopyTo(new Span<byte>((void*)(dest + pitch * y), row));
         }
         finally { Sdl.SDL_UnlockTexture(texture); }
     }

@@ -54,6 +54,49 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
         }
     }
 
+    // The paused world can have different geometry for different selections.
+    // Always swap the texture and its ID map together. BGRA is scratch space
+    // for the next upload. The second layer allocates only on a selection change.
+    sealed class PausedViews(nint renderer) : IDisposable
+    {
+        StreamingLayer current = new(renderer), spare = new(renderer);
+        uint[] spareIds = [];
+        uint? visible, alternate;
+        (int Width, int Height, float Angle, float Zoom) camera;
+
+        internal void Invalidate() => visible = alternate = null;
+
+        internal bool Prepare(View view, UiRect viewport, float angle, float zoom, uint selection, bool paused)
+        {
+            var next = (viewport.Width, viewport.Height, angle, zoom);
+            if (!paused || next != camera)
+            {
+                Invalidate();
+                camera = next;
+            }
+            if (!paused) return false;
+            if (visible == selection) return true;
+            bool reuse = alternate == selection;
+            if (visible.HasValue)
+            {
+                (current, spare) = (spare, current);
+                (view.Ids, spareIds) = (spareIds, view.Ids);
+            }
+            alternate = visible;
+            visible = selection;
+            return reuse;
+        }
+
+        internal void Upload(View view) => current.Upload(view.Bgra, view.Width, view.Height);
+        internal void Draw(UiRect rect) => current.Draw(rect);
+        public void Dispose()
+        {
+            current.Dispose();
+            spare.Dispose();
+        }
+    }
+
+    readonly PausedViews views = new(renderer);
     readonly View view = new() { Design = project.Design };
     readonly Stopwatch clock = new();
     FrameTimeline? trace;
@@ -79,7 +122,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
     object Loop(int keep)
     {
         using var ui = new WindowUi();
-        using var scene = new StreamingLayer(renderer);
+        using var scene = views;
         using var card = new StreamingLayer(renderer);
         using var top = new StreamingLayer(renderer);
         using var bottom = new StreamingLayer(renderer);
@@ -98,6 +141,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
                 while (elapsed >= 1)
                 {
                     elapsed--;
+                    scene.Invalidate();
                     session.Advance(1);
                     redraw = true;
                     if (!Game.Active && session.Head().GetProperty("pending").GetInt32() == 0)
@@ -113,9 +157,10 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
             if (redraw && Size())
             {
                 redraw = false;
-                view.Render(Game, viewport.Width, viewport.Height, selected, angle, zoom, depth:false);
+                bool reused = scene.Prepare(view, viewport, angle, zoom, selected, paused);
+                if (!reused) view.Render(Game, viewport.Width, viewport.Height, selected, angle, zoom, depth:false);
                 trace?.Mark((int)Phase.World);
-                scene.Upload(view.Bgra, viewport.Width, viewport.Height);
+                if (!reused) scene.Upload(view);
                 trace?.Mark((int)Phase.Upload);
                 var state = PanelState.From(Game, Design, selected, false, default);
                 if (notice != null) state = state with { Hint = notice };
@@ -164,7 +209,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
                 SDL_SetWindowTitle(window, $"{Game.Info.Name}   /   {session.Branch}{pickMarker}   /   {T("step")} {Game.Tick}   /  Forge");
                 if (frames == 1) host.Save();
                 trace?.Mark((int)Phase.Checkpoint);
-                trace?.Finish(Game.Tick);
+                trace?.Finish(Game.Tick, reused);
             }
             int ms = paused ? 100 : Math.Clamp((int)(1000 * ((1 - elapsed) / session.Hz - clock.Elapsed.TotalSeconds)), 1, 16);
             bool gotEvent = SDL_WaitEventTimeout(out var ev, ms) != 0;
@@ -304,6 +349,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
                 var taken = session.List().EnumerateArray().Select(b => b.GetProperty("branch").GetString()).ToHashSet();
                 int n = 1;
                 while (taken.Contains("run" + n)) n++;
+                views.Invalidate();
                 session.Fork("run" + n, point:"origin");
                 sound.Observe(Game, session.Branch, false);
                 selected = Game.Info.Actor;
@@ -319,6 +365,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
     void Issue(Input input)
     {
         if (!Game.CanApply(input.Action)) return;
+        views.Invalidate();
         try { session.Submit(input); }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
         {

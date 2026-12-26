@@ -10,6 +10,7 @@ internal sealed class WindowUi : IDisposable
 {
     readonly Dictionary<(int Size, bool Bold), nint> fonts = [];
     readonly UiRenderer renderer = new();
+    byte[] mask = [], bgra = [];
     readonly string regular, bold;
     readonly UiTemplate fallback;
     public WindowUi()
@@ -44,8 +45,17 @@ internal sealed class WindowUi : IDisposable
 
     internal void Paint(StreamingLayer layer, UiLayout layout, string? focus = null)
     {
-        int count = layout.Width * layout.Height;
-        byte[] coverage = new byte[count], pixels = new byte[count * 4];
+        // Upload copies into the layer before the next panel is painted.
+        // Share scratch buffers across the card, header and footer.
+        int count = checked(layout.Width * layout.Height);
+        if (mask.Length < count)
+        {
+            mask = new byte[count];
+            bgra = new byte[checked(count * 4)];
+        }
+        var coverage = mask.AsSpan(0, count);
+        coverage.Clear();
+        var pixels = bgra.AsSpan(0, count * 4);
         foreach (var e in layout.Elements)
             if (!string.IsNullOrEmpty(e.Text)) Glyphs(layout, e, coverage);
         renderer.Render(layout, coverage, pixels, focus);
@@ -62,7 +72,7 @@ internal sealed class WindowUi : IDisposable
         layer.Upload(pixels, layout.Width, layout.Height);
     }
 
-    unsafe void Glyphs(UiLayout layout, UiElement e, byte[] coverage)
+    unsafe void Glyphs(UiLayout layout, UiElement e, Span<byte> coverage)
     {
         var r = e.Content;
         int target = Math.Max(6, (int)Math.Round(e.Node.Size * layout.Scale));
@@ -90,7 +100,7 @@ internal sealed class WindowUi : IDisposable
                 for (int row = 0; row < surface.Height; row++)
                 {
                     var src = (byte*)surface.Pixels + row * surface.Pitch;
-                    var dest = coverage.AsSpan((y + row) * layout.Width + x, surface.Width);
+                    var dest = coverage.Slice((y + row) * layout.Width + x, surface.Width);
                     for (int col = 0; col < dest.Length; col++) dest[col] = src[4 * col + 3];
                 }
                 return;
