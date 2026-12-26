@@ -8,6 +8,15 @@ namespace Forge;
 internal sealed partial class Player : Form
 {
     readonly Session session;
+#if PLAYER
+    readonly Forge.Telemetry.Collector? Metrics;
+    void DiscardMetrics()
+    {
+        if (Metrics?.Active != true) return;
+        Metrics.Discard();
+        Notice(Design.Locale == "ru" ? "Сбор отключён. Счётчики очищены." : "Collection off. Counters cleared.");
+    }
+#endif
     readonly Host? host;
     Project project;
     readonly GameAudio audio = new();
@@ -37,8 +46,12 @@ internal sealed partial class Player : Form
 #if !PLAYER
     IDisposable? channel;
 #endif
-    internal Player(Session s, Host? dev, Project version, bool compare = false, bool route = false, bool pose = false)
+    internal Player(Session s, Host? dev, Project version, bool compare = false, bool route = false,
+                    bool pose = false, Forge.Telemetry.Collector? metrics = null)
     {
+#if PLAYER
+        Metrics = metrics;
+#endif
         showPose=dev!=null && pose;
         showComparison = dev != null && compare;
         showRoute = dev != null && route;
@@ -61,6 +74,11 @@ internal sealed partial class Player : Form
     protected override void OnShown(EventArgs e)
     {
         base.OnShown(e);
+#if PLAYER
+        if (Metrics?.Active == true)
+            Notice(Design.Locale == "ru" ? "Статистика хранится локально. F9 отключит сбор и очистит счётчики."
+                : "Local statistics enabled. Press F9 to stop and clear counters.");
+#endif
 #if !PLAYER
         if (host != null) channel = new Bridge(host.Root, session.Name, this, a =>
         {
@@ -143,7 +161,7 @@ internal sealed partial class Player : Form
             for (int i = 0; i < n; i++)
             {
 #if PLAYER
-                Diagnostics.StepPlayer(project, session);
+                Diagnostics.StepPlayer(project, session, Metrics);
 #else
                 session.Advance(1);
 #endif
@@ -190,11 +208,17 @@ internal sealed partial class Player : Form
         if (seek.HasValue) Fork();
 #if PLAYER
         try { session.Submit(command); }
-        catch (Exception ex) when (ex is not (ArgumentException or InvalidOperationException))
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            Metrics?.Command(false);
+            throw;
+        }
+        catch (Exception ex)
         {
             Diagnostics.CaptureFailure(ex, "command", project, session, command);
             throw;
         }
+        Metrics?.Command(true);
 #else
         session.Submit(command);
 #endif
@@ -207,6 +231,9 @@ internal sealed partial class Player : Form
     void Restart()
     {
         session.Fork(Unique(true), point: "origin"); ToLive(); paused = true; selected = World.Info.Actor; host?.Save(); Changed();
+#if PLAYER
+        Metrics?.Restart();
+#endif
     }
     void Wheel(int dir) { zoom = Math.Clamp(zoom + dir * .1f, .65f, 2.4f); Changed(); }
     PointF Local(Point pos) => new((pos.X - ox) / scale, (pos.Y - oy) / scale);
@@ -315,6 +342,9 @@ internal sealed partial class Player : Form
 #endif
             switch (e.KeyCode)
             {
+#if PLAYER
+                case Keys.F9 when Metrics?.Active == true: DiscardMetrics(); return;
+#endif
                 case Keys.Space: Toggle(); return;
                 case Keys.Home: Camera(); return;
                 case Keys.R: Restart(); return;

@@ -136,8 +136,28 @@ class Editions(unittest.TestCase):
             ed.prepare(self.source)
         self.assertFalse(ch.CHANNELS.exists())
 
+    def test_no_local_reports_in_templates(self):
+        import build
+        source = self.root / "samples/test/assets"
+        source.mkdir(parents=True)
+        for name in ("local.DMP", "local.dmp.part", "local.crash.json", "local.crash.json.1.tmp",
+                     "run.Telemetry.json", "local.telemetry.json.1.tmp", "data.json"):
+            (source/name).write_text("synthetic test marker")
+        templates = self.root / "templates"
+        with patch.object(build, "root", self.root):
+            build.copy_template("test", templates)
+            target = templates / "test/assets"
+            self.assertEqual(list(target.iterdir()), [target/"data.json"])
+            stale = target / "stale.run.telemetry.json"
+            stale.write_text("preserve")
+            with self.assertRaisesRegex(ValueError, "Move local reports"):
+                build.copy_template("test", templates)
+            self.assertEqual(stale.read_text(), "preserve")
+            self.assertEqual(len(list(source.iterdir())), 7)
+
     def test_no_local_diagnostics_in_editions(self):
-        for name in ("local.DMP", "local.dmp.part", "local.crash.json", "local.crash.json.1.tmp"):
+        for name in ("local.DMP", "local.dmp.part", "local.crash.json", "local.crash.json.1.tmp",
+                     "run.telemetry.json", "local.telemetry.json.1.tmp"):
             with self.subTest(name=name):
                 artifact = self.source/"Depot"/"ui"/name
                 artifact.write_bytes(b"synthetic test marker")

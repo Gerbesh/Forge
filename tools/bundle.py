@@ -11,8 +11,10 @@ import tempfile
 import zipfile
 
 if __package__:
+    from .local_reports import is_local_report
     from . import distribution_notices
 else:
+    from local_reports import is_local_report
     import distribution_notices
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -39,6 +41,8 @@ def sample_sources(sample, project):
     module = hashlib.sha256((project/'Game.dll').read_bytes()).hexdigest().upper()
     target = project/'authoring/sources'/module
     for entity in (sample/'entities').glob('*.json'):
+        if is_local_report(entity):
+            continue
         for refs in json.loads(entity.read_text(encoding='utf-8-sig'))['links'].values():
             for ref in refs:
                 name = ref.split('#')[0]
@@ -221,6 +225,8 @@ def main():
         subprocess.run([sys.executable, '-B', ROOT/'tools/sample_sources.py', root, '--create'],
                        cwd=ROOT, check=True, stdout=sys.stderr)
         smoke(root, Path(work)/'profile')
+        require(not any(is_local_report(p) for p in root.rglob('*') if p.is_file()),
+                'Local report in bundle')
         shutil.copytree(root, dest, ignore=shutil.ignore_patterns('*.lock'))
     with zipfile.ZipFile(archive, 'x', zipfile.ZIP_DEFLATED, compresslevel=3) as z:
         for path in sorted(dest.rglob('*')):

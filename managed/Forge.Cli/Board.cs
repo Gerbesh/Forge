@@ -46,7 +46,13 @@ internal sealed partial class Player
         if (refresh || dest != viewport || readDepth)
         {
             viewport = dest;
+#if PLAYER
+            long start = Metrics?.Timing == true ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+#endif
             view.Render(World, dest.Width, dest.Height, selected, angle, zoom, true, readDepth, layers: layers);
+#if PLAYER
+            if (Metrics?.Timing == true) Metrics.Render(System.Diagnostics.Stopwatch.GetElapsedTime(start));
+#endif
             refresh = false;
         }
         view.Draw(g, dest);
@@ -294,8 +300,17 @@ internal sealed partial class Player
         }
         else
         {
+            int hintWidth = 850;
+#if PLAYER
+            if (Metrics?.Active == true)
+            {
+                hintWidth = 750;
+                Button(Design.Locale == "ru" ? "Отключить сбор   F9" : "Stop collection   F9",
+                       1160, 734, 243, 45, DiscardMetrics, Slate, Ink);
+            }
+#endif
             if (device!=Device.Touch)
-                TextAt(T(device==Device.Controller?"pad":"controls"), 388, 740, 16, Quiet, false, 850);
+                TextAt(T(device==Device.Controller?"pad":"controls"), 388, 740, 16, Quiet, false, hintWidth);
         }
         if (dev && focused!=null && device!=Device.Touch)
             TextAt(T(device==Device.Controller?"pad":"focus"), 812, 726, 12, Quiet, false, 240, 24);

@@ -160,7 +160,8 @@ def check(work, desktop, references):
     # artifacts out of copied assets and the player contract.
     local = project / "assets/private"
     local.mkdir()
-    for name in ("local.DMP", "local.dmp.part", "local.crash.json", "local.crash.json.1.tmp"):
+    for name in ("local.DMP", "local.dmp.part", "local.crash.json", "local.crash.json.1.tmp",
+                 "run.telemetry.json", "local.telemetry.json.1.tmp"):
         (local / name).write_text(SECRET)
     fixed = Path(run(CLI, "build", "windows", "--release", "--project", project)["exe"])
     assert not list((fixed.parent / "assets/private").glob("*"))

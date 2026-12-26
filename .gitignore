@@ -9,6 +9,8 @@ out/
 signing.pem
 *.crash.json
 *.crash.json.*.tmp
+*.telemetry.json
+*.telemetry.json.*.tmp
 *.dmp
 *.dmp.part
 .vs/

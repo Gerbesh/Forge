@@ -1,6 +1,10 @@
 """Independent, repeatable CLI and optional standalone player build."""
 from pathlib import Path
 import os, shutil, subprocess, sys
+if __package__:
+    from .local_reports import is_local_report
+else:
+    from local_reports import is_local_report
 root = Path(__file__).resolve().parents[1]
 os.chdir(root)
 env = dict(os.environ, DOTNET_CLI_TELEMETRY_OPTOUT='1', DOTNET_NOLOGO='1')
@@ -51,12 +55,16 @@ def copy_template(name, destination=root/'out/cli/templates'):
     for folder,dirs,files in os.walk(sample):
         dirs[:]=[d for d in dirs if d not in {'bin','obj','.forge','dist','.git'}]
         for name in files:
+            if is_local_report(name):
+                continue
             f=Path(folder)/name
             dest=template/f.relative_to(sample)
             if not current(dest,[f]):
                 dest.parent.mkdir(parents=True,exist_ok=True)
                 shutil.copy2(f,dest)
     for f in template.rglob('*'):
+        if is_local_report(f) and f.is_file():
+            raise ValueError(f"Move local reports out of generated template {template.name} before building")
         if f.is_file() and not (sample/f.relative_to(template)).is_file():
             f.unlink()
 if __name__=='__main__':

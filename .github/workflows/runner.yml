@@ -8,12 +8,16 @@ on:
       - 'global.json'
       - 'native/**'
       - 'managed/Forge.SDK/**'
+      - 'managed/Forge.Telemetry/**'
+      - 'tests/Telemetry/**'
+      - 'tests/telemetry_test.py'
       - 'managed/Forge.Rendering/**'
       - 'tests/Rendering/**'
       - 'managed/Forge.Cli/**'
       - 'managed/Forge.Runner/**'
       - 'samples/**'
       - 'tools/build.py'
+      - 'tools/local_reports.py'
       - 'third_party/rust/**'
       - 'tools/notices.py'
       - 'tests/notices_test.py'
@@ -88,6 +92,12 @@ jobs:
       - name: Check Steam and itch staging with offline test tools
         if: runner.os == 'Windows'
         run: python -B tests/store_test.py
+      - name: Verify consent, report schema and offline adapter
+        run: dotnet run --project tests/Telemetry -c Release
+      - name: Build sample analytics consumer
+        run: dotnet build samples/telemetry-insights -c Release -v:q
+      - name: Check aggregate review, confirmed export and player defaults
+        run: python -B tests/telemetry_test.py
       - name: Check local Windows crash consent, minidump structure and recovery
         if: runner.os == 'Windows'
         run: python -B tests/crash_test.py

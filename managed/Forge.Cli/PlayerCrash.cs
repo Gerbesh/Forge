@@ -1,4 +1,6 @@
 #if PLAYER
+using System.Diagnostics;
+using Forge.Telemetry;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using Microsoft.Win32.SafeHandles;
@@ -11,42 +13,59 @@ internal static partial class Diagnostics
     static bool includeInputs, includeDump;
     static int captured;
 
-    internal static void ConfigurePlayer(ref string[] args)
+    internal static void CheckLocalFolder(string root)
     {
-        bool headless = args.Contains("--headless");
-        if (headless && !args.Contains("--smoke")) throw new ArgumentException("Expected --smoke with --headless");
-        if (!args.Contains("--diagnostics"))
-        {
-            if (args.Contains("--inputs") || args.Contains("--minidump"))
-                throw new ArgumentException("Expected --diagnostics DIRECTORY");
-            if (headless) args = ["--smoke", "--headless"];
-            return;
-        }
-        var options = new Args(args.Where(x => x is not ("--smoke" or "--headless" or "--minidump")).ToArray());
-        options.Expect(0, "diagnostics", "inputs");
-        var root = options.Get("diagnostics")!;
-        if (!Path.IsPathFullyQualified(root) ||
-            root.Length < 3 || !char.IsAsciiLetter(root[0]) || root[1] != ':' ||
-            new DriveInfo(root[..1]).DriveType != DriveType.Fixed)
-            throw new ArgumentException("Expected an absolute local path for diagnostics");
+        if (!Path.IsPathFullyQualified(root) || root.Length < 3 || !char.IsAsciiLetter(root[0]) ||
+            root[1] != ':' || new DriveInfo(root[..1]).DriveType != DriveType.Fixed)
+            throw new ArgumentException("Expected an absolute local path for diagnostics or telemetry");
         for (var folder = new DirectoryInfo(root); folder != null; folder = folder.Parent)
             if (!folder.Exists || (folder.Attributes & FileAttributes.ReparsePoint) != 0)
-                throw new ArgumentException("Expected an existing diagnostics directory without links");
-        includeInputs = options.Has("inputs");
-        includeDump = args.Contains("--minidump");
-        directory = root;
-        args = headless ? ["--smoke", "--headless"] : args.Contains("--smoke") ? ["--smoke"] : [];
-        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
-        {
-            if (e.ExceptionObject is Exception error) CaptureFailure(error, "background");
-        };
-        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
+                throw new ArgumentException("Expected an existing local directory without links");
     }
 
-    internal static void StepPlayer(Project project, Session session)
+    internal static PlayerMetrics? ConfigurePlayer(ref string[] args)
     {
+        if (args is ["--check-transfer", _, _]) return null;
+        bool headless = args.Contains("--headless"), smoke = args.Contains("--smoke");
+        if (headless && !smoke) throw new ArgumentException("Expected --smoke with --headless");
+        if (!args.Any(a => a is "--telemetry" or "--metrics" or "--diagnostics" or "--inputs" or "--minidump"))
+        {
+            if (headless) args = ["--smoke", "--headless"];
+            return null;
+        }
+        var options = new Args(args.Where(x => x is not ("--smoke" or "--headless" or "--minidump")).ToArray());
+        options.Expect(0, "diagnostics", "inputs", "telemetry", "metrics");
+        PlayerMetrics? metrics = null;
+        if (options.Has("telemetry") || options.Has("metrics"))
+        {
+            string path = options.Get("telemetry") ?? throw new ArgumentException("Expected --telemetry DIRECTORY");
+            CheckLocalFolder(path);
+            metrics = new PlayerMetrics(path, TelemetryCommands.Selection(options));
+        }
+        if (options.Get("diagnostics") is string root)
+        {
+            CheckLocalFolder(root);
+            includeInputs = options.Has("inputs");
+            includeDump = args.Contains("--minidump");
+            directory = root;
+            AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+            {
+                if (e.ExceptionObject is Exception error) CaptureFailure(error, "background");
+            };
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
+        }
+        else if (options.Has("inputs") || args.Contains("--minidump"))
+            throw new ArgumentException("Expected --diagnostics DIRECTORY");
+        args = headless ? ["--smoke", "--headless"] : smoke ? ["--smoke"] : [];
+        return metrics;
+    }
+
+    internal static void StepPlayer(Project project, Session session, Collector? metrics)
+    {
+        long start = metrics?.Timing == true ? Stopwatch.GetTimestamp() : 0;
         try { session.Advance(1); }
         catch (Exception ex) { CaptureFailure(ex, "step", project, session); throw; }
+        if (metrics != null) metrics.Step(metrics.Timing ? Stopwatch.GetElapsedTime(start) : default);
     }
 
     // Only the simulation thread can read the timeline, after rollback and

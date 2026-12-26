@@ -15,13 +15,15 @@ GAMES = ("Depot", "Cleanup", "Line", "Orbit")
 INDEX = "RESOURCE-SOURCES.json"
 
 
-def tree(folder):
+def tree(folder, *, source=False):
     ch.require(ch.directory(folder), f"Invalid project folder {folder.name}")
     result = {}
     for area in editions.AREAS:
         parent = folder / area
         if parent.exists() or parent.is_symlink():
             for rel in ch.files(parent):
+                if source and editions.is_local_report(rel):
+                    continue
                 result[f"{area}/{rel}"] = ch.digest(parent / rel)
     return result
 
@@ -37,7 +39,7 @@ def game_sources(root, name):
     project = name.lower()
     source = ch.ROOT / "samples" / project
     player, studio = root / name, root / "Studio"
-    resources = tree(source)
+    resources = tree(source, source=True)
     compare(resources, player)
     compare(resources, studio if name == "Depot" else studio / project)
     compare(resources, studio / "templates" / project)
