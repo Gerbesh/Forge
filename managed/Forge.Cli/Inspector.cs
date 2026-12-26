@@ -7,7 +7,7 @@ namespace Forge;
 internal sealed partial class Player
 {
     string[] VisibleActions => Design.Custom ? Design.Card.Actions :
-        World.Actions.Where(a => !a.TakesCell).Take(3).Select(a => a.Id).ToArray();
+        World.Actions.Where(a => !a.TakesCell && !a.TakesPath).Take(3).Select(a => a.Id).ToArray();
     string[] FocusOrder => (Design.Custom ? Design.Card.Focus : VisibleActions).Where(World.CanApply).ToArray();
     void ToggleSound() { audio.Enabled = !audio.Enabled; Invalidate(); }
     void CycleLocale() => UpdateProject(Design.Overrides with { Locale = Design.Locale == "ru" ? "en" : "ru" });

@@ -20,7 +20,8 @@ public sealed partial class World
     // The path is derived from the floor, crate, order and current edge. Store only
     // integer simulation data, including the edge fraction at the snapshot tick.
     private sealed record Snapshot(int Schema, int Seed, long Tick, int Delivered, Leg Leg,
-        Cell From, Cell Heading, int Progress, Cell Crate, long? BlockedSince, Decision[] History);
+        Cell From, Cell Heading, int Progress, Cell Crate, long? BlockedSince, Decision[] History,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Cell[]? Via = null);
     private static readonly JsonSerializerOptions Format = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -29,7 +30,7 @@ public sealed partial class World
     };
 
     public byte[] Save() => JsonSerializer.SerializeToUtf8Bytes(new Snapshot(Schema, _seed, Tick, Delivered,
-        _leg, _from, _heading, _progress, _box, _blockedSince, _history.ToArray()), Format);
+        _leg, _from, _heading, _progress, _box, _blockedSince, _history.ToArray(), _via.Count == 0 ? null : _via.ToArray()), Format);
 
     public string Hash() => Convert.ToHexStringLower(SHA256.HashData(Save()));
 
@@ -54,6 +55,18 @@ public sealed partial class World
             _heading = data.Heading, _progress = data.Progress, _box = data.Crate, _blockedSince = data.BlockedSince
         };
         world.ValidateSnapshot();
+        if (data.Via is { } via)
+        {
+            if (data.Leg == Leg.None || via.Length is 0 or > Forge.GridRoute.Limit ||
+                world.PlanningStart == world.Goal || (data.Progress == 0 && via[0] == data.From))
+                throw new InvalidDataException("Invalid route progress.");
+            for (int i = 0; i < via.Length; i++)
+            {
+                if (!IsFloor(via[i]) || via[i] == world.Goal || (i > 0 && via[i] == via[i-1]))
+                    throw new InvalidDataException("Invalid route waypoint.");
+                world._via.Enqueue(via[i]);
+            }
+        }
         if (data.History is not { Length: > 0 and <= HistoryLimit })
             throw new InvalidDataException("Missing or excessive depot history.");
         long last = 0;
@@ -106,6 +119,7 @@ public sealed partial class World
                 courierX = CourierX, courierZ = CourierZ, boxX = BoxX, boxZ = BoxZ, carrying = Carrying,
                 moving = Moving, facing = Facing, position = Point(CourierX, CourierZ),
                 route = _route.Select(c => Point(c.X, c.Z)).ToArray(),
+                via = _via.Select(c => new[] { c.X, c.Z }).ToArray(),
                 search = InspectSearch(),
                 navigation = _blockedSince.HasValue ? "blocked" : _obstructed ? "approaching_obstacle"
                     : Moving ? "open" : "idle",

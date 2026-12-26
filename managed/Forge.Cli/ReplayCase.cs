@@ -33,9 +33,11 @@ internal static partial class Diagnostics
         foreach(var cmd in p.Inputs)
         {
             if(cmd==null || cmd.Issued<prev || cmd.Issued>p.Tick || cmd.At<cmd.Issued || cmd.At>MaxCaseTick ||
-               !game.Actions.Any(a=>a.Id==cmd.Action && (a.TakesCell || cmd.X==0 && cmd.Z==0)))
+               !game.Actions.Any(a=>a.Id==cmd.Action && a.TakesPath==cmd.Via.HasValue &&
+                   (a.TakesCell || cmd.X==0 && cmd.Z==0)))
                 throw new InvalidDataException("Invalid case action or scheduled tick");
             Check.Id(cmd.Action);
+            if(cmd.Via.HasValue) cmd.ToInput();
             prev=cmd.Issued;
         }
     }
@@ -52,7 +54,7 @@ internal static partial class Diagnostics
             while(i<events.Length && events[i].Issued==tick)
             {
                 var e=events[i++];
-                session.Submit(new Input(e.Action,e.X,e.Z),"event-"+i,at:e.At);
+                session.Submit(e.ToInput(),"event-"+i,at:e.At);
             }
             hashes[tick]=session.Game.Hash();
             if(!Digest(hashes[tick])) throw new InvalidDataException("Expected a hexadecimal SHA-256 world hash");

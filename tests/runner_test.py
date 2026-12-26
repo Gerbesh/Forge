@@ -12,6 +12,7 @@ ROOT=Path(__file__).resolve().parents[1]
 # Windows reference runs. Contracts include native binaries, world digests do not.
 EXPECTED={
     'delivery':('depot',1,120,'d11b3385660d42cd610d8e0b56a8f73a17abbdc9ce35fe96414e57dd8388f5d1'),
+    'waypoints':('depot',1,320,'5559e2a8e225ac76683857f019ad056375552a6cd51ab385680f6c8a83b10a53'),
     'exit':('cleanup',75,320,'11F408A10C994ADCCD66A8C01DDBFF086ACE899569A0758EAFD2A754BB8E7D84'),
     'cafe':('cleanup',56,320,'CC537387A93A2D30C22FCE6DEE272B671A4A169A8330DB3FE6D23F059173D0D6'),
     'orbit':('orbit',84,240,'E9EE3EB72BC07C3E8E73AF5F121272FFC9442D0ADDC28F0E1B357254ED81B720'),
@@ -60,6 +61,26 @@ def exercise(root,render):
         assert 'unused' in call('scenario',name,*dest,ok=False)['error']
         assert call('inspect','world',*dest)['hash']==digest
         cases[name]=observed['hash']
+    path=['--project','depot','--session','draw']
+    flags=['command','route','--via']
+    points=[[-5,-3],[-2,-3],[-1,0],[2,1],[5,3]]
+    for data in ('[[0,1]]','[[1]]','[[1,2],[1,2]]','[[1,2.1]]'):
+        call(*flags,data,*path,ok=False)
+    assert call('inspect','world',*path)['revision']==0
+    send=[*flags,json.dumps(points),'--id','drawn','--expected',0,*path]
+    assert not call(*send)['receipt']['duplicate']
+    assert call(*send)['receipt']['duplicate']
+    call('simulate','--ticks',120,*path)
+    call('command','clear',*path)
+    assert call('simulate','--ticks',200,*path)['hash']==cases['waypoints']
+    packet=call('support','preview','--inputs',*path)['packet']
+    assert packet['inputs'][0]['via']==points and 'via' not in packet['inputs'][1]
+    report=root/'path.json'
+    report.write_text(json.dumps(packet),encoding='utf-8')
+    assert call('support','replay',report,*path)['matches']
+    packet['inputs'][0]['via']=[{'note':'not a coordinate'}]
+    report.write_text(json.dumps(packet),encoding='utf-8')
+    call('support','replay',report,*path,ok=False)
     dest=['--project','line','--session','ferry']
     call('fork','market','--tick',99,*dest)
     for op,arg in [('simulate','1'),('command','board'),('simulate','120'),('command','pass'),('simulate','80')]:

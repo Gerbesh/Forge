@@ -34,7 +34,7 @@ internal sealed class Args
 #if WINDOWS
 internal static class Program
 {
-    internal static readonly string[] Commands = ["doctor", "create NAME [--2d|--3d] [--sample depot|cleanup|orbit|line]", "validate", "run", "actions", "inspect world", "inspect entity ID", "command ACTION [--x X --z Z] [--expected REV] [--id KEY] [--at TICK]", "simulate --ticks N | --days N", "capture [--ui]", "inspect pixel X Y --frame ID", "inspect region X Y WIDTH HEIGHT --frame ID [--limit N]", "snapshot NAME", "fork NAME [--point POINT | --tick N]", "switch NAME", "branches", "replay", "context ID", "profile --duration N", "benchmark --render --frames N", "mcp", "build windows --release | --dev"];
+    internal static readonly string[] Commands = ["doctor", "create NAME [--2d|--3d] [--sample depot|cleanup|orbit|line]", "validate", "run", "actions", "inspect world", "inspect entity ID", "command ACTION [--x X --z Z | --via JSON] [--expected REV] [--id KEY] [--at TICK]", "simulate --ticks N | --days N", "capture [--ui]", "inspect pixel X Y --frame ID", "inspect region X Y WIDTH HEIGHT --frame ID [--limit N]", "snapshot NAME", "fork NAME [--point POINT | --tick N]", "switch NAME", "branches", "replay", "context ID", "profile --duration N", "benchmark --render --frames N", "mcp", "build windows --release | --dev"];
     [STAThread]
     static int Main(string[] args)
     {
@@ -183,7 +183,12 @@ internal sealed partial class Host(Project p, Session s, string state, string fi
                 var spec = s.Game.Actions.FirstOrDefault(c => c.Id == a[1]) ?? throw new ArgumentException("Unknown game action");
                 if (a.Has("x") != spec.TakesCell || a.Has("z") != spec.TakesCell)
                     throw new ArgumentException(spec.TakesCell ? "Action needs --x and --z" : "Action takes no coordinates");
-                var receipt = s.Submit(new Input(a[1], a.Int("x", 0), a.Int("z", 0)), a.Get("id"), a.Number("expected"), a.Number("at"));
+                if (a.Has("via") != spec.TakesPath)
+                    throw new ArgumentException(spec.TakesPath ? "Expected --via [[x,z],...]" : "Action takes no path");
+                var input = a.Get("via") is { } via
+                    ? GridRoute.Create(spec.Id, GridRoute.Read(JsonSerializer.Deserialize<JsonElement>(via)))
+                    : new Input(spec.Id, a.Int("x", 0), a.Int("z", 0));
+                var receipt = s.Submit(input, a.Get("id"), a.Number("expected"), a.Number("at"));
                 return new { receipt, result = s.Report() };
             case "simulate":
                 long n = a.Number("ticks") ?? checked((a.Number("days") ?? 0) * 86400 * s.Hz);

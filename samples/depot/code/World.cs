@@ -54,12 +54,7 @@ public sealed partial class World
         switch (action)
         {
             case "dispatch":
-                if (_leg != Leg.None)
-                    throw new InvalidOperationException("У курьера уже есть заказ. Дождитесь доставки.");
-                if (Delivered == int.MaxValue)
-                    throw new InvalidOperationException("Закончились номера заказов.");
-                _leg = _from == Pickup ? Leg.Deliver : Leg.Collect;
-                Record("Dispatched", Carrying ? "Parcel collected at pickup." : "Returning to collect a new parcel.");
+                BeginOrder();
                 Plan();
                 return;
             case "block": MoveBox(Gate); return;
@@ -67,6 +62,16 @@ public sealed partial class World
             case "move": MoveBox(new(x, z)); return;
             default: throw new ArgumentException($"Unknown depot action '{action}'.", nameof(action));
         }
+    }
+
+    private void BeginOrder()
+    {
+        if (_leg != Leg.None)
+            throw new InvalidOperationException("У курьера уже есть заказ. Дождитесь доставки.");
+        if (Delivered == int.MaxValue)
+            throw new InvalidOperationException("Закончились номера заказов.");
+        _leg = _from == Pickup ? Leg.Deliver : Leg.Collect;
+        Record("Dispatched", Carrying ? "Parcel collected at pickup." : "Returning to collect a new parcel.");
     }
 
     private void MoveBox(Cell destination)
@@ -92,6 +97,11 @@ public sealed partial class World
 
             _from = _route.Dequeue();
             _progress = 0;
+            if (_via.TryPeek(out var point) && point == _from)
+            {
+                _via.Dequeue();
+                _cachedSearch = null;
+            }
             if (_from == Goal) Arrive();
             else FaceNextCell();
         }

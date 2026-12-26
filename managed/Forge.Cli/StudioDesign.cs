@@ -142,7 +142,7 @@ internal sealed class StudioDesign
             throw new InvalidDataException("Deferred lighting requires a 3D project");
         if (!Custom) return;
         foreach (var id in Card.Actions)
-            if (game.Actions.Count(a => a.Id == id && !a.TakesCell) != 1)
+            if (game.Actions.Count(a => a.Id == id && !a.TakesCell && !a.TakesPath) != 1)
                 throw new InvalidDataException($"ui/order.json {id}: expected one keyboard action");
 #if WINDOWS
         // Use the same typeface and bounds as the interactive card. No GPU is opened.

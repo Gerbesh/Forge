@@ -20,7 +20,11 @@ internal sealed class Mcp(IReadOnlyList<ActionSpec> actions)
     // values, never command names, option names or filesystem paths.
     sealed record Field(string Name, bool Required, bool Positional, long? Min, long Max, string[]? Choices = null)
     {
-        public object Schema => Min.HasValue
+        public object Schema => Name == "via"
+            ? new { type = "array", maxItems = GridRoute.Limit, items = new {
+                type = "array", minItems = 2, maxItems = 2,
+                items = new { type = "integer", minimum = int.MinValue, maximum = int.MaxValue } } }
+            : Min.HasValue
             ? new { type = "integer", minimum = Min.Value, maximum = Max }
             : Choices != null ? new { type = "string", @enum = Choices }
             : Name == "entity" ? new { type = "string", minLength = 1, maxLength = Max, pattern = "^[a-zA-Z0-9_][a-zA-Z0-9_-]*([.][a-zA-Z0-9_][a-zA-Z0-9_-]*)*$" }
@@ -28,6 +32,11 @@ internal sealed class Mcp(IReadOnlyList<ActionSpec> actions)
 
         public string Read(JsonElement value)
         {
+            if (Name == "via")
+            {
+                GridRoute.Read(value);
+                return value.GetRawText();
+            }
             if (Min.HasValue)
             {
                 if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt64(out long n) || n < Min || n > Max)
@@ -85,7 +94,10 @@ internal sealed class Mcp(IReadOnlyList<ActionSpec> actions)
             if (Has("point") && Has("tick")) throw new ArgumentException("Use point or tick, not both");
             if (Name == "forge_command")
             {
-                bool move = specs.Single(s => s.Id == args.GetProperty("action").GetString()).TakesCell;
+                var spec = specs.Single(s => s.Id == args.GetProperty("action").GetString());
+                if (Has("via") != spec.TakesPath)
+                    throw new ArgumentException(spec.TakesPath ? "Expected via waypoints" : "Action takes no path");
+                bool move = spec.TakesCell;
                 if (Has("x") != move || Has("z") != move)
                     throw new ArgumentException(move ? "Expected x and z" : "Action takes no coordinates");
             }
@@ -127,9 +139,10 @@ internal sealed class Mcp(IReadOnlyList<ActionSpec> actions)
             Token("left",true,true),Token("right",true,true)),
         new("forge_simulate", "Advance this branch by a fixed number of ticks.", ["simulate"], Number("ticks", 1, MaxTick, true), Branch),
         new("forge_command", "Submit a game action. Optional id deduplicates, expected checks revision, at schedules a tick. " +
-            string.Join(", ", actions.Select(a => a.Id + (a.TakesCell ? "(x,z)" : "") + " = " + a.Title)), ["command"],
+            string.Join(", ", actions.Select(a => a.Id + (a.TakesCell ? "(x,z)" : a.TakesPath ? "(via [[x,z],...])" : "") + " = " + a.Title)), ["command"],
             new Field("action", true, true, null, 96, actions.Select(a => a.Id).ToArray()),
             Number("x", int.MinValue, int.MaxValue), Number("z", int.MinValue, int.MaxValue),
+            new Field("via", false, false, null, GridRoute.Limit),
             Number("expected", 0, 9_007_199_254_740_991), Token("id"), Number("at"), Branch),
         new("forge_snapshot", "Save a named snapshot of the current simulation.", ["snapshot"], Token("name", true, true), Branch),
         new("forge_fork", "Create and select a new branch at a snapshot point or tick. Omit both to use the head.", ["fork"],

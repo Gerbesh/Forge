@@ -1,0 +1,7 @@
+{
+  "ticks": 320,
+  "commands": [
+    { "at": 0, "input": { "action": "route", "data": [[-5,-3],[-2,-3],[-1,0],[2,1],[5,3]] } },
+    { "at": 120, "input": { "action": "clear" } }
+  ]
+}

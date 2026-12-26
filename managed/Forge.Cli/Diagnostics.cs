@@ -8,7 +8,16 @@ namespace Forge;
 // names, raw game snapshots, free text, client keys or network operations.
 internal static partial class Diagnostics
 {
-    sealed record Event(long Issued, long At, string Action, int X, int Z);
+    sealed record Event(long Issued, long At, string Action, int X, int Z,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] JsonElement? Via = null)
+    {
+        public Input ToInput()
+        {
+            if (Via is null) return new Input(Action, X, Z);
+            if (X != 0 || Z != 0) throw new InvalidDataException("A route cannot take a separate cell");
+            return GridRoute.Create(Action, GridRoute.Read(Via.Value));
+        }
+    }
     sealed record Packet(int Schema, string Project, string Contract, int Hz, string Navigation, long Tick, string Hash, Event[]? Inputs);
     static readonly JsonSerializerOptions Strict = new(Wire.Json)
     {
@@ -30,8 +39,15 @@ internal static partial class Diagnostics
                 .EnumerateArray().Select(e =>
                 {
                     var cmd = e.GetProperty("input").Deserialize<Input>(Wire.Json)!;
-                    if (cmd.Data.HasValue) throw new InvalidDataException("Custom payloads cannot be included");
-                    return new Event(e.GetProperty("issued").GetInt64(), e.GetProperty("at").GetInt64(), Check.Id(cmd.Action), cmd.X, cmd.Z);
+                    if (cmd.Data.HasValue)
+                    {
+                        if (!session.Game.Actions.Any(a => a.Id == cmd.Action && a.TakesPath))
+                            throw new InvalidDataException("Custom payloads cannot be included");
+                        // Export only canonical integer pairs, never arbitrary game data.
+                        cmd = GridRoute.Create(cmd.Action, GridRoute.Read(cmd));
+                    }
+                    return new Event(e.GetProperty("issued").GetInt64(), e.GetProperty("at").GetInt64(),
+                        Check.Id(cmd.Action), cmd.X, cmd.Z, cmd.Data);
                 }).ToArray();
         }
         var packet = new Packet(1, project.Id, project.Contract, project.Hz, project.Design.Navigation, session.Game.Tick, session.Game.Hash(), inputs);
@@ -62,10 +78,11 @@ internal static partial class Diagnostics
         foreach (var cmd in packet.Inputs)
         {
             if (cmd.Issued < test.Game.Tick || cmd.Issued > packet.Tick || cmd.At < cmd.Issued ||
-                !test.Game.Actions.Any(a => a.Id == cmd.Action && (a.TakesCell || cmd.X == 0 && cmd.Z == 0)))
+                !test.Game.Actions.Any(a => a.Id == cmd.Action && a.TakesPath == cmd.Via.HasValue &&
+                    (a.TakesCell || cmd.X == 0 && cmd.Z == 0)))
                 throw new InvalidDataException("Invalid input time or action");
             test.Advance(cmd.Issued - test.Game.Tick);
-            test.Submit(new Input(cmd.Action, cmd.X, cmd.Z), at: cmd.At);
+            test.Submit(cmd.ToInput(), at: cmd.At);
         }
         test.Advance(packet.Tick - test.Game.Tick);
         return test.Game.Hash();

@@ -13,6 +13,7 @@ public sealed partial class World
     private const int Width = 17, Height = 9, Area = Width * Height;
     private static readonly Cell[] Racks = Enumerable.Range(0, Area).Select(Cell.At).Where(IsRack).ToArray();
     private readonly Queue<Cell> _route = new();
+    private readonly Queue<Cell> _via = new();
     private bool _obstructed;
     private sealed record Search(Cell Start, Cell Goal, Cell Box, bool PositiveZ, int[] Path, bool Obstructed,
         int Expanded, int FallbackExpanded);
@@ -50,6 +51,40 @@ public sealed partial class World
             index => index != _box.Index() && IsFloor(Cell.At(index))));
         return new(goal != _from && goal != start, path.Cells != null, path.Cells?.Length);
     }
+
+    internal void SetRoute(Forge.Cell[] points)
+    {
+        if (points.Length > Forge.GridRoute.Limit) throw new ArgumentException("Too many waypoints.");
+        bool dispatch = _leg == Leg.None;
+        if (dispatch && points.Length == 0) return;
+        // A route applies to the present leg only. After the first delivery the next
+        // trip starts by going back to pickup, before the next parcel is collected.
+        var goal = dispatch ? (_from == Pickup ? Destination : Pickup) : Goal;
+        var pending = new List<Cell>(points.Length);
+        for (int i = 0; i < points.Length; i++)
+        {
+            var point = new Cell(points[i].X, points[i].Z);
+            if (!IsFloor(point)) throw new ArgumentException($"Waypoint {i+1} is not on the depot floor.");
+            if (i > 0 && points[i] == points[i-1]) throw new ArgumentException("Repeated adjacent waypoints.");
+            if (i == 0 && point == PlanningStart) continue;
+            if (point == goal && i == points.Length-1) continue;
+            if (point == goal || PlanningStart == goal)
+                throw new ArgumentException("The counter ends this leg of the trip.");
+            pending.Add(point);
+        }
+        // Validate the entire request before altering the order or history.
+        if (dispatch) BeginOrder();
+        _via.Clear();
+        foreach (var point in pending) _via.Enqueue(point);
+        _cachedSearch = null;
+        Record(points.Length == 0 ? "WaypointsCleared" : "WaypointsSet",
+            points.Length == 0 ? "Automatic routing restored." : $"Follow {pending.Count} waypoints before reaching the counter.");
+        Plan();
+    }
+
+    internal Forge.RoutePreview Preview() => new(new(CourierX, 0, CourierZ),
+        _route.Select(c => new Forge.Cell(c.X,c.Z)).ToArray(), new(Goal.X,Goal.Z),
+        _obstructed ? new Forge.Cell(_box.X,_box.Z) : null);
 
     private void Plan(bool restoring = false)
     {
@@ -94,17 +129,41 @@ public sealed partial class World
             && cached.Box == _box && cached.PositiveZ == positiveZ)
             return cached;
 
-        int crate = _box.Index();
-        var query = new Forge.GridQuery(Width, Height, start.Index(), Goal.Index(),
-            index => index != crate && IsFloor(Cell.At(index)), positiveZ);
-        var primary = _navigation.Search(query);
-        Forge.GridPath fallback = default;
-        // Attribute the blockage to the crate only after proving the route exists without it.
-        if (primary.Cells is null)
-            fallback = _navigation.Search(query with { CanEnter = static index => IsFloor(Cell.At(index)) });
-        var path = primary.Cells ?? fallback.Cells ?? throw new InvalidOperationException("Disconnected depot floor.");
-        return _cachedSearch = new(start, Goal, _box, positiveZ, path, primary.Cells is null,
-            primary.Expanded, fallback.Expanded);
+        int crate = _box.Index(), finish = Goal.Index();
+        var current = start;
+        int expanded = 0, fallbackExpanded = 0;
+        bool obstructed = false;
+        List<int>? segments = _via.Count == 0 ? null : new();
+        int[] path = [];
+        void Segment(Cell target)
+        {
+            if (current == target) return;
+            // Do not complete an order on the way to an intermediate point.
+            bool Floor(int index) => (index != finish || target.Index() == finish) && IsFloor(Cell.At(index));
+            var query = new Forge.GridQuery(Width, Height, current.Index(), target.Index(),
+                index => index != crate && Floor(index), positiveZ);
+            var result = _navigation.Search(query);
+            expanded += result.Expanded;
+            if (result.Cells is null)
+            {
+                // A required point can itself be under the crate. Approach it and
+                // wait in the last reachable cell, keeping the remaining intent.
+                result = _navigation.Search(query with { CanEnter = Floor });
+                fallbackExpanded += result.Expanded;
+                obstructed = true;
+            }
+            path = result.Cells ?? throw new InvalidOperationException("Disconnected depot floor.");
+            segments?.AddRange(path);
+            current = target;
+        }
+        foreach (var point in _via)
+        {
+            Segment(point);
+            if (obstructed) break;
+        }
+        if (!obstructed) Segment(Goal);
+        return _cachedSearch = new(start, Goal, _box, positiveZ, segments?.ToArray() ?? path,
+            obstructed, expanded, fallbackExpanded);
     }
 
     // Report the query from the current planning cell, even after restoring mid-stride.

@@ -86,6 +86,11 @@ def main():
         "bad action": call("command", action="play"),
         "bad type": call("simulate", ticks="40"),
         "bad coordinates": call("command", action="move", x=-3),
+        "missing via": call("command", action="route"),
+        "bad point": call("command", action="route", via=[[2, 0.1]]),
+        "extra point field": call("command", action="route", via=[[2, 0, "name"]]),
+        "long route": call("command", action="route", via=[[i, 0] for i in range(65)]),
+        "unexpected via": call("command", action="clear", via=[[1, 0]]),
         "outside session": call("inspect_world", session="other"),
         "outside project": call("command", action="clear", project="other"),
         "file option": call("capture", path="test.png"),
@@ -236,6 +241,26 @@ def main():
     assert {"name": "blocked", "tick": 40} in branches["A"]["points"]
     assert branches["A"]["inputs"] == 1 and branches["B"]["inputs"] == 2
     assert (state / "session.json").exists()
+    spec = next(t for t in first["catalog"]["result"]["tools"] if t["name"] == "forge_command")
+    assert spec["inputSchema"]["properties"]["via"]["maxItems"] == 64
+    points = [[-5,-3],[-2,-3],[-1,0],[2,1],[5,3]]
+    reroute = call("command", action="route", via=points, id="draw", expected=0)
+    demo = exchange(session+"-via", {
+        "apply": reroute, "retry": reroute,
+        "queue": call("command", action="clear", at=120),
+        "stride": call("simulate", ticks=3),
+        "save": call("snapshot", name="stride"),
+        "blocked": call("simulate", ticks=106),
+        "arrive": call("simulate", ticks=211),
+        "replay": call("replay"),
+    })
+    assert value(demo, "retry")["receipt"]["duplicate"]
+    assert value(demo, "stride")["world"]["via"] == points
+    assert value(demo, "blocked")["world"]["via"] == points[3:]
+    assert value(demo, "blocked")["world"]["state"] == "Blocked"
+    assert value(demo, "arrive")["world"]["delivered"] == 1
+    assert value(demo, "arrive")["hash"] == "5559e2a8e225ac76683857f019ad056375552a6cd51ab385680f6c8a83b10a53"
+    assert value(demo, "replay")["matchesHead"]
     print(json.dumps({"ok": True, "session": session, "tools": len(catalog), "rejected": len(invalid),
                       "frame": frame["frame"], "device": frame["device"],
                       "A": blocked["world"]["state"], "B": finished["world"]["state"]}))

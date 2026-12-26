@@ -64,7 +64,7 @@ internal sealed partial class Host
             s.Rebind(next.Create, next.Contract, game =>
             {
                 next.Design.Validate(game);
-                if (!game.Actions.Select(a => (a.Id, a.TakesCell)).SequenceEqual(s.Game.Actions.Select(a => (a.Id, a.TakesCell))))
+                if (!game.Actions.Select(a => (a.Id, a.TakesCell, a.TakesPath)).SequenceEqual(s.Game.Actions.Select(a => (a.Id, a.TakesCell, a.TakesPath))))
                     throw new InvalidDataException("Changing registered commands requires a new session");
                 var v = new View { Design = next.Design };
                 v.Render(game, 1920, 1080, game.Info.Actor);

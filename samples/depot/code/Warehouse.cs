@@ -2,7 +2,7 @@ using Forge;
 using System.Text.Json;
 namespace Depot;
 
-public sealed class Warehouse : IGame
+public sealed class Warehouse : IGame, IGridRouteEditor
 {
     World world = World.Create();
     string navigation = "bfs";
@@ -27,7 +27,16 @@ public sealed class Warehouse : IGame
     public GameInfo Info => new(T("title","Депо 07"),7,18,2,new(new(0,.6f,0),new(8,16,24),21.1f),T("goal","Передайте посылку на выдачу 02"));
     public IReadOnlyList<ActionSpec> Actions => [
         new("dispatch",T("dispatch","Отправить курьера"),"D"), new("clear",T("clear","Освободить проход"),"C"),
-        new("block",T("block","Перекрыть проход"),"B"), new("move",T("move","Переставить ящик"),"",true)];
+        new("block",T("block","Перекрыть проход"),"B"), new("move",T("move","Переставить ящик"),"",true),
+        new(RouteAction,T("via","Задать маршрут"),"") { TakesPath=true }];
+    public string RouteAction => "route";
+    public RoutePreview PreviewRoute(IReadOnlyList<Cell> via)
+    {
+        // Preview the actual game command in a disposable copy, including the committed stride.
+        var copy=World.Restore(world.Save(),navigation);
+        copy.SetRoute(GridRoute.Read(GridRoute.Create(RouteAction,via)));
+        return copy.Preview();
+    }
     public long Tick=>world.Tick;
     public bool CanApply(string id)=>id!="dispatch" || !Active&&!Waiting;
     public void Start(int seed)=>world=World.Create(seed,navigation);
@@ -35,7 +44,8 @@ public sealed class Warehouse : IGame
     public void Apply(Input input)
     {
         if(input.Action=="dispatch"&&(Active||Waiting))throw new InvalidOperationException(T("busy","У курьера уже есть заказ."));
-        world.Command(input.Action,input.X,input.Z);
+        if (input.Action==RouteAction) world.SetRoute(GridRoute.Read(input));
+        else world.Command(input.Action,input.X,input.Z);
     }
     public byte[] Save()=>world.Save();
     public void Restore(byte[] snapshot)=>world=World.Restore(snapshot,navigation);

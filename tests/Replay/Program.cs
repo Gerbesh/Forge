@@ -17,6 +17,7 @@ internal static partial class Program
             return;
         }
         SimulationChecks.Run();
+        AuthoredRoutes();
         SameTick();
         Rejections();
         var expected = ReferenceRun();
