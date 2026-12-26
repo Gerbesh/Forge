@@ -19,6 +19,8 @@ on:
       - 'tests/notices_test.py'
       - 'tests/editions_test.py'
       - 'tests/delivery_test.py'
+      - 'tests/store_test.py'
+      - 'tests/StoreTool/**'
       - 'tools/distribution_notices.py'
       - 'tools/editions.py'
       - 'tools/export_editions.py'
@@ -80,6 +82,9 @@ jobs:
           python -B tools/build.py --player
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -B tests/delivery_test.py
+      - name: Check Steam and itch staging with offline test tools
+        if: runner.os == 'Windows'
+        run: python -B tests/store_test.py
       - name: Check responsive layout, focus, bindings and UI rendering
         run: dotnet run --project tests/UiLayout -c Release -- ${{ runner.os == 'Linux' && '--render' || '' }}
       - name: Check UI clipping, alpha and coverage on software Vulkan

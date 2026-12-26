@@ -14,6 +14,9 @@ internal static partial class Delivery
         "release keygen --output NEW_DIRECTORY",
         "release prepare --channel NAME --package PLAYER_DIRECTORY [--project PATH]",
         "publish --channel NAME [--project PATH] [--expect DIGEST] (local website directory)",
+        "release prepare --store steam|itch --channel NAME --package PLAYER_DIRECTORY [--project PATH]",
+        "release verify --store steam|itch --channel NAME [--expect DIGEST] [--project PATH]",
+        "publish --store steam|itch --channel NAME --tool ABSOLUTE_PATH --expect DIGEST --mode preview|upload [--confirm TARGET] [--project PATH]",
         "update install --source URL --key PUBLIC_PEM --destination PATH --game ID --channel NAME [--migrate-saves player]",
         "update status | rollback --key PUBLIC_PEM --destination PATH --game ID --channel NAME"
     ];
@@ -41,12 +44,28 @@ internal static partial class Delivery
         Component(channel);
         if (args.Op == "update") return Update(args, channel);
         bool prepare = args.Op == "release" && args[1] == "prepare";
-        Require(prepare || args.Op == "publish", "Expected release prepare, release keygen or publish");
-        args.Expect(prepare ? 2 : 1, "project", "channel", prepare ? "package" : "expect");
+        string? store = args.Get("store");
+        if (store == null)
+        {
+            Require(prepare || args.Op == "publish", "Expected release prepare, release keygen or publish");
+            args.Expect(prepare ? 2 : 1, "project", "channel", prepare ? "package" : "expect");
+        }
+        else
+        {
+            Require(store is "steam" or "itch", "Unknown store");
+            if (args.Op == "publish")
+                args.Expect(1, "project", "channel", "store", "tool", "expect", "mode", "confirm");
+            else
+            {
+                Require(prepare || args[1] == "verify", "Expected release prepare or release verify");
+                args.Expect(2, "project", "channel", "store", prepare ? "package" : "expect");
+            }
+        }
         string root = Path.GetFullPath(args.Get("project") ?? Directory.GetCurrentDirectory());
         var config = Game(root);
         var work = Subdir(Subdir(Subdir(root, ".forge"), "delivery"), channel);
         using var gate = Lock(work);
+        if (store != null) return Store(args, root, config, channel, Subdir(work, store), store, prepare);
         return prepare ? Prepare(work, config, channel, Path.GetFullPath(Need(args, "package")))
                        : Publish(work, root, config, channel, args.Get("expect"));
     }
