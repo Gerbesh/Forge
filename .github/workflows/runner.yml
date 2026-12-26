@@ -19,6 +19,7 @@ on:
       - 'tools/frame_inspector.*'
       - 'tests/frame_inspector_test.py'
       - 'tests/runner_test.py'
+      - 'tests/ui_gpu_test.py'
       - 'tests/SupportLoad/**'
       - 'tests/support_load.py'
       - 'tests/support_case.py'
@@ -58,6 +59,9 @@ jobs:
           mkdir -m 700 "$RUNNER_TEMP/xdg"
       - name: Build native libraries and portable C# host
         run: python -B tools/build_runner.py
+      - name: Check UI clipping, alpha and coverage on software Vulkan
+        if: runner.os == 'Linux'
+        run: python -B tests/ui_gpu_test.py
       - name: Check DXC and Slang SPIR-V builds on software Vulkan
         if: runner.os == 'Linux'
         shell: bash

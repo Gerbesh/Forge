@@ -10,6 +10,8 @@ mod present_timing;
 mod preview;
 #[path = "retained.rs"]
 mod retained;
+#[path = "ui.rs"]
+mod ui;
 #[path = "window.rs"]
 mod window;
 pub const DIRECT: u32 = 1 << 12;
@@ -537,6 +539,7 @@ pub struct Gpu {
     preview_pipeline: RenderPipeline,
     screen: Option<window::Screen>,
     programs: Option<window::Programs>,
+    ui: Option<RenderPipeline>,
     instance: Instance,
     adapter: Adapter,
     submitted: bool,
@@ -776,6 +779,7 @@ impl Gpu {
             scalers: Default::default(),
             motion_token: 0,
             screen: None,
+            ui: None,
             programs: None,
             preview: None,
             retained: Default::default(),

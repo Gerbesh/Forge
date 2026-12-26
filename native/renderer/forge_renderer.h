@@ -21,6 +21,24 @@ typedef struct ForgeVertex {
 int32_t forge_renderer_prepare(const uint8_t *grade, uint32_t grade_len,
         const uint8_t *pixel, uint32_t pixel_len, uint32_t *created);
 
+/* Render a self-contained interface layer after preparation or a world render.
+   No world, window, shader hooks, temporal history or exposure are used.
+   Input is an ordered array of 20 floats per item. Rectangles are x,y,w,h
+   in physical pixels. Clip is left,top,right,bottom. Color is straight sRGB
+   RGBA in [0,1]. Style is kind,radius,stroke,0. Kind 0 is a rounded rectangle
+   (stroke zero fills it), 1 samples an R8 mask rect in detail, 2 draws a
+   round-capped line between the two pixel coordinates in detail. Rect must
+   bound the stroke. Supply a 1x1 mask for vector-only layers.
+   Output is width*height*4 tightly packed premultiplied BGRA bytes. Dimensions
+   1..4096, count 1..65536. Input and output buffers must be distinct and live
+   for the duration of this synchronous call. */
+typedef struct ForgeUiItem {
+    float rect[4], clip[4], color[4], detail[4], style[4];
+} ForgeUiItem;
+int32_t forge_render_ui(uint32_t width, uint32_t height, const ForgeUiItem *items,
+        uint32_t count, const uint8_t *mask, uint32_t mask_width,
+        uint32_t mask_height, uint8_t *bgra);
+
 /* Optional device-lifetime pipelines, independent of resolution.
    Choose one motion variant per shading and depth convention used.
    Temporal requires motion at draw time. Deferred motion also needs the
