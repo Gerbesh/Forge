@@ -10,6 +10,8 @@ public readonly record struct Dx12Effect(nint Record, nint Context)
     /// <summary>Request ABI v2 to replace the temporal pass. Enable TemporalReconstruction
     /// before Submit. Use only with a ForgeDx12Reconstruction-aware recorder.</summary>
     public bool Reconstruct { get; init; }
+    /// <summary>The recorder accepts ForgeDx12Pair (ABI v3) as well as v2.</summary>
+    public bool SupportsPairs { get; init; }
 }
 
 public enum Dx12Status : uint { Disabled, Unsupported, Busy, Declined, Applied }
@@ -32,6 +34,53 @@ public sealed partial class FrameRenderer
     /// slot (0..8000 microseconds). Zero keeps nonblocking fallback.</summary>
     public uint Dx12SlotWaitMicros { get; set; }
     public Dx12Status LastDx12Status { get; private set; }
+
+    /// <summary>Allow an additional swap for a v3 recorder on a synchronized
+    /// window with a flat HUD and no presentation observer. Default false.</summary>
+    public bool PresentIntermediates { get; set; }
+    /// <summary>Requested gap between the intermediate and real present calls.
+    /// 0..32000 microseconds. A nonzero request may delay the real frame.</summary>
+    public uint PairIntervalMicros { get; set; }
+    public uint LastPairIntervalMicros { get; private set; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct NativePair
+    {
+        public NativePass Pass;
+        public uint Target, Measured;
+    }
+
+    unsafe NativePair Descriptor(NativePass pass)
+    {
+        LastPairIntervalMicros=0;
+        if (pass.Version==3)
+        {
+            if (PairIntervalMicros>32000) throw new ArgumentOutOfRangeException(nameof(PairIntervalMicros));
+            pass.Size=(uint)sizeof(NativePair);
+        }
+        return new(){Pass=pass,Target=PairIntervalMicros};
+    }
+
+    /// <summary>True only after an extra swap succeeded for the latest source frame.</summary>
+    public bool LastIntermediatePresented { get; private set; }
+
+    uint PassVersion(bool reconstruct,nint window,bool sync,bool simple=true)
+    {
+        LastIntermediatePresented=false;
+        if (!reconstruct) return 1;
+        return PresentIntermediates && Dx12Effect.SupportsPairs && window!=0 && sync && simple &&
+            NextPresentationObserver==default ? 3u : 2u;
+    }
+
+    void RecordPassResult(NativePair descriptor,bool vk)
+    {
+        var pass=descriptor.Pass;
+        LastPairIntervalMicros=descriptor.Measured;
+        LastIntermediatePresented=!vk && pass.Version==3 && (uint)pass.Status==5;
+        var status=LastIntermediatePresented ? Dx12Status.Applied : pass.Status;
+        LastNativeStatus=(NativePassStatus)status;
+        if (!vk) LastDx12Status=status;
+    }
 
     /// <summary>Wait for in-flight native commands on the shared renderer.
     /// Only call when releasing plugin resources, never inside a callback.</summary>

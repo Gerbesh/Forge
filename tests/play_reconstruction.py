@@ -12,7 +12,7 @@ import tempfile
 from window_player_test import CLI, check_png, region, wait, windows
 
 
-def exercise(work, size, method, module, app_id, resize, reflex, unavailable):
+def exercise(work, size, method, module, app_id, resize, reflex, unavailable, generation):
     os.environ["FORGE_QA_RESOLUTION"]=size
     width, height = map(int, size.split("x"))
     project = work / "depot"
@@ -29,6 +29,8 @@ def exercise(work, size, method, module, app_id, resize, reflex, unavailable):
         args.extend(["--module",str(module.resolve())])
     if app_id:
         args.extend(["--app-id",app_id])
+    if generation:
+        args.extend(["--frame-generation","on"])
     if reflex or unavailable:
         args.extend(["--vsync","off","--reflex","on","--reflex-limit","120"])
         if reflex:
@@ -77,6 +79,10 @@ def exercise(work, size, method, module, app_id, resize, reflex, unavailable):
                 wait(lambda:"Reflex On" in title())
             switch_latency()
         first=shot("start")
+        if generation=="on":
+            assert "FG 0 " in title(),title()
+        elif generation=="unavailable":
+            assert "FG unavailable" in title(),title()
         send("q")
         turned=shot("turned")
         assert region(first,width,panel)==region(turned,width,panel)
@@ -107,6 +113,9 @@ def exercise(work, size, method, module, app_id, resize, reflex, unavailable):
         send((round(width*1250/1440),round(height*605/810)))
         at(96)
         delivered=shot("delivered")
+        if generation=="on":
+            count=re.search(r"FG (\d+)",title())
+            assert count and int(count[1])>0,title()
         if resize:
             nw,nh=(2560,1440) if height==1080 else (1920,1080)
             send(("size",nw,nh))
@@ -114,6 +123,10 @@ def exercise(work, size, method, module, app_id, resize, reflex, unavailable):
             send(("size",width,height))
             restored=shot("restored")
             assert region(delivered,width,panel)==region(restored,width,panel)
+            if generation=="on":
+                # A resize invalidates the pair. Settling, taking screenshots,
+                # and the static HUD must never replay an old intermediate.
+                assert re.search(r"FG (\d+)",title())[1]==count[1],title()
         if reflex and not unavailable:
             # Close as soon as the paused title reports On. No screenshot or
             # gameplay event should be necessary to apply the driver's mode.
@@ -133,6 +146,15 @@ def exercise(work, size, method, module, app_id, resize, reflex, unavailable):
         assert direct["sourceWidth"]<direct["viewportWidth"]
     elif method not in ("taa","off"):
         assert direct["reason"] and direct["active"]=="Taa"
+    assert direct["generationRequested"]==bool(generation)
+    if generation=="on":
+        assert direct["generator"] and 0<direct["intermediates"]<=direct["applied"],direct
+        intervals=direct["pairIntervals"]
+        assert 0<intervals["count"]<=direct["intermediates"]
+        assert 25000<=intervals["minimumUs"]<=intervals["meanUs"]<=intervals["maximumUs"],intervals
+        print(size,report["frames"],"source frames",direct["intermediates"],"extra presents",flush=True)
+    else:
+        assert direct["generator"] is None and direct["intermediates"]==0 and direct["pairIntervals"] is None
     assert direct["vsyncRequested"]==bool(not reflex and not unavailable)
     if unavailable:
         assert report["reflex"]["reason"] and report["reflex"]["driver"] is None
@@ -157,6 +179,7 @@ if __name__=="__main__":
     parser.add_argument("--method",choices=["off","taa","dlss","dlaa","xess","fsr"],default="fsr")
     parser.add_argument("--app-id")
     parser.add_argument("--resize",action="store_true")
+    parser.add_argument("--generation",choices=["on","unavailable"])
     parser.add_argument("--reflex-module",type=Path)
     parser.add_argument("--expect-reflex-unavailable",action="store_true")
     parser.add_argument("--module",type=Path)
@@ -171,4 +194,4 @@ if __name__=="__main__":
     with tempfile.TemporaryDirectory(prefix="Forge direct ") as d:
         for size in ([a.size] if a.size else ["1920x1080","2560x1440"]):
             exercise(a.output.resolve() if a.output else Path(d),size,a.method,a.module,a.app_id,a.resize,
-                     a.reflex_module,a.expect_reflex_unavailable)
+                     a.reflex_module,a.expect_reflex_unavailable,a.generation)

@@ -23,6 +23,7 @@ pub(crate) struct NativePass {
     recorder: Recorder,
     prepare: RenderPipeline,
     output: Option<Image>,
+    intermediate: Option<Image>,
     history: Option<History>,
 }
 
@@ -76,6 +77,7 @@ impl NativePass {
             recorder,
             prepare: pipeline(device, &shader, "vertex", Some("prepare"), &[FORMAT], None),
             output: None,
+            intermediate: None,
             history: None,
         })
     }
@@ -100,6 +102,7 @@ impl NativePass {
             Recorder::Vulkan(p) => p.drain()?,
         }
         self.output = None;
+        self.intermediate = None;
         self.history = None;
         Ok(())
     }
@@ -134,6 +137,7 @@ impl NativePass {
         &mut self,
         mut input: Inputs<'_>,
         effect: &mut NativeEffect,
+        generated: &mut Option<TextureView>,
     ) -> Result<Option<TextureView>, String> {
         let device = input.device;
         let dst = input.dst;
@@ -143,6 +147,7 @@ impl NativePass {
             .is_none_or(|i| (i.texture.width(), i.texture.height()) != dst)
         {
             self.output = Some(target(device, dst));
+            self.intermediate = None;
             self.history = None;
         }
         let output = self.output.as_ref().unwrap();
@@ -152,7 +157,13 @@ impl NativePass {
         let motion = input.motion;
         let frame = input.temporal;
         let owner = effect.owner(input.reversed);
-        if effect.version == 2 {
+        let middle = if effect.version == 3 {
+            Some(&*self.intermediate.get_or_insert_with(|| target(device, dst)))
+        } else {
+            self.intermediate = None;
+            None
+        };
+        if effect.version >= 2 {
             let size = depth.texture.size();
             if self
                 .history
@@ -216,12 +227,23 @@ impl NativePass {
             pass.set_scissor_rect(0, 0, 1, 1);
             pass.draw(0..3, 0..1);
         }
+        if let Some(m) = middle {
+            // Declare the second target to wgpu before the recorder writes it.
+            let _clear = encoder.begin_render_pass(&RenderPassDescriptor {
+                label: Some("Intermediate resource handoff"),
+                color_attachments: &[m.attachment(Color::BLACK)],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+        }
         let before = std::mem::replace(encoder, device.create_command_encoder(&Default::default()));
         queue.submit([before.finish()]);
 
+        effect.status = 0;
         let accepted = match &mut self.recorder {
             #[cfg(windows)]
-            Recorder::Dx12(p) => p.record(&input, prior, output, effect)?,
+            Recorder::Dx12(p) => p.record(&input, prior, output, middle, effect)?,
             Recorder::Vulkan(p) => p.record(&input, prior, output, effect)?,
         };
         if let Some(history) = self.history.as_mut() {
@@ -236,7 +258,11 @@ impl NativePass {
                 history.offset = frame.unwrap().offset;
             }
         }
-        effect.status = if accepted { 4 } else { 3 };
+        if accepted && effect.status == 5 {
+            *generated = middle.map(|m| m.view.clone());
+        } else {
+            effect.status = if accepted { 4 } else { 3 };
+        }
         Ok(accepted.then(|| output.view.clone()))
     }
 }

@@ -48,7 +48,8 @@ public sealed unsafe partial class FsrSession : ReconstructionSession
     readonly delegate* unmanaged[Cdecl]<nint, FrameInfo*, void> frame;
     readonly delegate* unmanaged[Cdecl]<nint, nint> provider;
 
-    FsrSession(FrameRenderer renderer, Binding binding, nint frame, nint provider) : base(renderer,binding)
+    FsrSession(FrameRenderer renderer, Binding binding, nint frame, nint provider) : base(renderer,binding,
+        NativeLibrary.TryGetExport(binding.Library,"forge_fsr_present_pair_v3",out _))
     {
         source=renderer;
         BindInterpolation(binding.Library);

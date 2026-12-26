@@ -50,8 +50,9 @@ public sealed partial class FrameRenderer
             if (vk && Dx12Effect.Record!=0) throw new InvalidOperationException("Select only one native world pass");
             bool reconstruct=vk ? VulkanEffect.Reconstruct : Dx12Effect.Record!=0 && Dx12Effect.Reconstruct;
             if (reconstruct && sample.Current==0) throw new InvalidOperationException("Submit a temporal frame first");
-            var native=new NativePass { Size=(uint)sizeof(NativePass),Version=reconstruct?2u:1u,
+            var native=new NativePass { Size=(uint)sizeof(NativePass),Version=PassVersion(reconstruct,handle,sync),
                 Record=vk?VulkanEffect.Record:Dx12Effect.Record,Context=vk?VulkanEffect.Context:Dx12Effect.Context };
+            var descriptor=Descriptor(native);
             LastDx12Status=Dx12Status.Disabled;
             LastNativeStatus=NativePassStatus.Disabled;
             var observer=NextPresentationObserver;
@@ -59,13 +60,12 @@ public sealed partial class FrameRenderer
             uint wait=native.Record==0?0:vk?VulkanSlotWaitMicros:Dx12SlotWaitMicros;
             CheckWindow(observer!=default
                 ? forge_renderer_present_marked(&frame,Width,Height,0,null,0,null,null,sample.Current!=0?&sample:null,
-                    native.Record!=0?&native:null,vk?1u:0u,wait,&canvas,&observer)
+                    native.Record!=0?&descriptor.Pass:null,vk?1u:0u,wait,&canvas,&observer)
                 : forge_renderer_present_canvas(&frame,Width,Height,sample.Current!=0?&sample:null,
-                    native.Record!=0?&native:null,vk?1u:0u,wait,&canvas));
+                    native.Record!=0?&descriptor.Pass:null,vk?1u:0u,wait,&canvas));
             PresentationNumber++;
             PresentedTemporal=sample.Current!=0;
-            LastNativeStatus=(NativePassStatus)native.Status;
-            if (!vk) LastDx12Status=native.Status;
+            RecordPassResult(descriptor,vk);
             PresentedWidth=viewportWidth;
             PresentedHeight=viewportHeight;
             canvasWidth=width;

@@ -77,6 +77,7 @@ dotnet out/runner/Forge.Runner.dll play --project warehouse --session window --w
 
 * Параметр `--vsync off` запрашивает вывод без вертикальной синхронизации, по умолчанию используется `on`.
 * Для [NVIDIA Reflex](../../native/reflex/README.md) на Direct3D 12 добавьте `--reflex on --reflex-module .work/reflex/ForgeReflex.dll`. Режимы `off`, `on` и `boost` поддерживают отдельный ограничитель `--reflex-limit` в FPS. Без `--reflex` модуль не загружается. Итоговый JSON содержит запрошенный режим, причину отказа или ответ драйвера с временными отметками.
+* Для [генерации кадров AMD](../../native/fsr/README.md#генерация-в-игровом-окне) соберите FSR с `-Interpolation` и передайте `--method fsr --module .work/fsr-interpolation/ForgeFsr.dll --frame-generation on`. Оставьте VSync включённой и не задавайте `--reflex`. В заголовке `FG` показывает общее количество дополнительных показов за сеанс. В JSON оно записывается в `reconstruction.intermediates`, отдельно от числа исходных кадров `frames`.
 * Для Intel используйте `--method xess --module .work/xess/ForgeXess.dll`.
 * Для NVIDIA укажите `--method dlss --module .work/dlss/ForgeDlss.dll --app-id $env:GAME_GUID`. Задайте постоянный GUID своего проекта. Для DLAA замените `dlss` на `dlaa` в значении метода и уберите `--preset quality`.
 * Внешние методы поддерживают `native`, `quality`, `balanced`, `performance`, `ultraperformance`. У XeSS есть также `ultraquality` и `ultraqualityplus`. Для `dlaa` подходит только `native`. F6 и F7 меняют настройки до закрытия окна.

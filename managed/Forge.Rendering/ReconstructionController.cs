@@ -154,6 +154,21 @@ public sealed class ReconstructionController : IDisposable
         if (session is FsrSession fsr) fsr.SetFrame(camera,elapsedMilliseconds,sharpness);
     }
 
+    /// <summary>Actual frame generation provider, independent of upscaler version.</summary>
+    public string? InterpolationProvider => (session as FsrSession)?.InterpolationProvider;
+
+    /// <summary>Supply an unprojected camera view to a paired FSR recorder.
+    /// The controller continues normal upscaling if the module lacks this feature.</summary>
+    public void SetWindowFrame(FsrCamera camera,System.Numerics.Matrix4x4 view,float elapsedMilliseconds)
+    {
+        CheckOwner();
+        if (!configured) throw new InvalidOperationException("Select a method before rendering");
+        if (session is not FsrSession fsr) return;
+        if (renderer.PresentIntermediates && owned.SupportsPairs)
+            fsr.SetInterpolationFrame(camera,view,elapsedMilliseconds);
+        else fsr.SetFrame(camera,elapsedMilliseconds);
+    }
+
     void Release()
     {
         session?.Dispose();

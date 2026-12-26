@@ -68,6 +68,12 @@ struct Reconstruction {
     prior_offset: [f32; 2],
 }
 
+#[repr(C)]
+struct Pair {
+    real: Reconstruction,
+    intermediate: *mut c_void,
+}
+
 struct Slot {
     allocator: ID3D12CommandAllocator,
     list: ID3D12GraphicsCommandList,
@@ -226,6 +232,7 @@ impl NativePass {
         input: &Inputs<'_>,
         prior: Option<&native::History>,
         output: &Image,
+        intermediate: Option<&Image>,
         effect: &mut NativeEffect,
     ) -> Result<bool, String> {
         let Inputs {
@@ -241,7 +248,9 @@ impl NativePass {
         self.begin().map_err(|e| e.to_string())?;
         let slot = self.slots[self.next].as_mut().unwrap();
         let data = Payload {
-            size: if prior.is_some() {
+            size: if intermediate.is_some() {
+                size_of::<Pair>()
+            } else if prior.is_some() {
                 size_of::<Reconstruction>()
             } else {
                 size_of::<Payload>()
@@ -284,9 +293,16 @@ impl NativePass {
                 .unwrap_or_default(),
             prior_offset: prior.map_or([0.; 2], |h| h.offset),
         };
-        let accepted = unsafe {
-            effect.record.unwrap()(effect.context, (&payload as *const Reconstruction).cast())
-        } == 1;
+        let pair = Pair {
+            real: payload,
+            intermediate: intermediate
+                .map(|m| raw(&m.texture))
+                .transpose()?
+                .unwrap_or_default(),
+        };
+        let code = unsafe { effect.record.unwrap()(effect.context, (&pair as *const Pair).cast()) };
+        let paired = code == 2 && intermediate.is_some() && pair.real.frame.previous != 0;
+        let accepted = code == 1 || paired;
         if let Err(e) = unsafe { slot.list.Close() } {
             self.slots[self.next] = None;
             if accepted {
@@ -309,6 +325,9 @@ impl NativePass {
         if let Some(m) = motion {
             slot.planes.push(m.texture.clone());
         }
+        if let Some(m) = intermediate {
+            slot.planes.push(m.texture.clone());
+        }
         if let Some(h) = prior {
             slot.planes
                 .extend([h.colour.texture.clone(), h.depth.texture.clone()]);
@@ -322,6 +341,9 @@ impl NativePass {
         self.last += 1;
         slot.complete = self.last;
         self.next = (self.next + 1) % SLOTS;
+        if paired {
+            effect.status = 5;
+        }
         Ok(true)
     }
 }

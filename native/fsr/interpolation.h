@@ -19,7 +19,8 @@ struct Interpolation {
     std::string provider;
     uint64_t frameId=0, previous=0;
     InterpolationPose pose{};
-    bool armed=false, ready=false;
+    bool armed=false, ready=false, paired=false;
+    ComPtr<ID3D12DescriptorHeap> display;
 
     explicit Interpolation(ffxFunctions& f) : api(f) {}
     ~Interpolation() { if (context) api.DestroyContext(&context,nullptr); }
@@ -45,6 +46,11 @@ struct Interpolation {
         state.result=api.Query(&context,&active.header);
         if (state.result!=FFX_API_RETURN_OK || !active.versionName) return false;
         provider=active.versionName;
+        D3D12_DESCRIPTOR_HEAP_DESC heap{};
+        heap.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+        heap.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+        heap.NumDescriptors=FORGE_DX12_SLOTS*2;
+        if (!source.check(source.device->CreateDescriptorHeap(&heap,IID_PPV_ARGS(&display)))) return false;
         state.stage=6;
         return source.image(middle,source.width,source.height,forge::rgba);
     }
@@ -66,11 +72,32 @@ struct Interpolation {
             D3D12_RESOURCE_STATE_COPY_DEST,nullptr,IID_PPV_ARGS(&staging)));
     }
 
+    // Each slot has a distinct descriptor pair protected by the renderer's
+    // fence. Use the same linear-to-sRGB encoder as the real frame.
+    void encode(forge::Conversion<true>& source,const ForgeDx12Frame& frame,ID3D12Resource* target) {
+        auto cpu=display->GetCPUDescriptorHandleForHeapStart();
+        auto gpu=display->GetGPUDescriptorHandleForHeapStart();
+        cpu.ptr+=2*frame.slot*source.stride;
+        gpu.ptr+=2*frame.slot*source.stride;
+        D3D12_SHADER_RESOURCE_VIEW_DESC view{};
+        view.Format=forge::rgba;
+        view.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        view.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D;
+        view.Texture2D.MipLevels=1;
+        source.device->CreateShaderResourceView(middle.Get(),&view,cpu);
+        cpu.ptr+=source.stride;
+        D3D12_UNORDERED_ACCESS_VIEW_DESC out{};
+        out.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
+        out.ViewDimension=D3D12_UAV_DIMENSION_TEXTURE2D;
+        source.device->CreateUnorderedAccessView(target,nullptr,&out,cpu);
+        source.encode.run(static_cast<List*>(frame.commands),display.Get(),gpu,source.width,source.height);
+    }
+
     // Consume a pose only for one source frame. A camera cut, skipped frame,
     // resize or incompatible submission starts a new pair.
     bool record(forge::Conversion<true>& source, const ForgeDx12Frame& frame,
                 const ffxDispatchDescUpscale& input) {
-        ready=false;
+        ready=paired=false;
         if (!armed) { previous=0; return true; }
         armed=false;
         auto* list=static_cast<List*>(frame.commands);
@@ -146,6 +173,16 @@ struct Interpolation {
             list->CopyTextureRegion(&dst,0,0,0,&src,nullptr);
             transition(middle.Get(),D3D12_RESOURCE_STATE_COPY_SOURCE,forge::write);
             ready=true;
+        }
+        if (frame.version==3 && !reset && gen.numGeneratedFrames==1) {
+            auto* target=static_cast<ID3D12Resource*>(reinterpret_cast<const ForgeDx12Pair&>(frame).intermediate);
+            if (!target) return false;
+            transition(middle.Get(),forge::write,forge::read);
+            transition(target,D3D12_RESOURCE_STATE_RENDER_TARGET,forge::write);
+            encode(source,frame,target);
+            transition(target,forge::write,D3D12_RESOURCE_STATE_RENDER_TARGET);
+            transition(middle.Get(),forge::read,forge::write);
+            paired=true;
         }
         previous=frame.current;
         state.stage=8;

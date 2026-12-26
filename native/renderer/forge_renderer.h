@@ -376,17 +376,32 @@ typedef struct {
     void *history, *prior_depth;
     float prior_offset[2];
 } ForgeDx12Reconstruction;
+/* Version 3 extends v2 for paired, synchronized window presentation.
+   intermediate has the same format, size and state contract as output.
+   Return 2 to present intermediate then output, 1 for output alone, or 0
+   to decline. Only return 2 with valid history. Neither image contains UI. */
+typedef struct {
+    ForgeDx12Reconstruction real;
+    void *intermediate;
+} ForgeDx12Pair;
 typedef int32_t (*ForgeDx12Record)(void *context, const ForgeDx12Frame *frame);
 enum ForgeDx12Status {
     FORGE_DX12_DISABLED, FORGE_DX12_UNSUPPORTED, FORGE_DX12_BUSY,
-    FORGE_DX12_DECLINED, FORGE_DX12_APPLIED
+    FORGE_DX12_DECLINED, FORGE_DX12_APPLIED, FORGE_DX12_PAIRED
 };
 typedef struct {
-    uint32_t size, version; /* sizeof(ForgeDx12Effect), 1 or 2 */
+    uint32_t size, version; /* v1/v2 sizeof(ForgeDx12Effect), v3 sizeof(ForgeDx12PairEffect) */
     ForgeDx12Record record;
     void *context;
     uint32_t status; /* output ForgeDx12Status */
 } ForgeDx12Effect;
+/* v3 only: pass &pair.base with size=sizeof(ForgeDx12PairEffect).
+   target_us requests a minimum delay (0..32000 us) between present calls.
+   measured_us reports the actual interval, not display scan-out. */
+typedef struct {
+    ForgeDx12Effect base;
+    uint32_t target_us, measured_us;
+} ForgeDx12PairEffect;
 int32_t forge_renderer_present_dx12(const ForgeWindowFrame *frame,
         uint32_t world_width, uint32_t world_height, uint64_t hud_revision,
         const uint8_t *code, uint32_t length, const uint8_t *foreground, const float params[16],

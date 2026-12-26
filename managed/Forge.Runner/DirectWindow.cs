@@ -57,7 +57,12 @@ internal sealed class DirectWindow : IDisposable
     ReadOnlyMemory<Vertex>? mesh;
     long movedVertices;
     int animatedFrames;
-    Matrix4x4 projection;
+    Matrix4x4 projection,viewMatrix;
+    int intermediates, pacedPairs;
+    ulong pairMicros;
+    uint minPair=uint.MaxValue,maxPair;
+    bool moving;
+    string? generator;
     FsrCamera camera;
 
     internal DirectWindow(nint window,Args args,StudioDesign design)
@@ -71,6 +76,7 @@ internal sealed class DirectWindow : IDisposable
             throw new InvalidOperationException("Expected an SDL2 Win32 window for direct presentation");
         handle=info.Window;
         r=new FrameRenderer {
+            PresentIntermediates=args.Get("frame-generation")=="on",
             MotionVectors=true, Grade=Encoding.UTF8.GetString(design.Grade), Bloom=design.Bloom,
             DeferredLighting=design.Overrides.Shading=="deferred",
             Dx12SlotWaitMicros=(uint)args.Int("slot-wait-us",0)
@@ -93,6 +99,11 @@ internal sealed class DirectWindow : IDisposable
 
     internal static ReflexMode? LatencyOptions(Args args)
     {
+        if (args.Has("frame-generation") && (args.Get("method")!="fsr" ||
+            args.Get("frame-generation") is not ("off" or "on")))
+            throw new ArgumentException("Expected --method fsr --frame-generation on|off");
+        if (args.Get("frame-generation")=="on" && (args.Get("vsync")=="off" || args.Has("reflex")))
+            throw new ArgumentException("Paired FSR output requires VSync and no Reflex observer");
         if ((args.Has("reflex-module") || args.Has("reflex-limit")) && !args.Has("reflex"))
             throw new ArgumentException("Specify --reflex for latency options");
         if (args.Has("reflex") && !args.Has("method"))
@@ -238,6 +249,7 @@ internal sealed class DirectWindow : IDisposable
         bool external=requested.Method is not (ReconstructionMethod.Off or ReconstructionMethod.Taa);
         if (external) vendorPreset=requested.Preset;
         control.Select(requested,view.Width,view.Height,external?module:null,external?app:default);
+        generator=r.PresentIntermediates && r.Dx12Effect.SupportsPairs ? control.InterpolationProvider : null;
         changes++;
         configured=true;
         lastTime=0;
@@ -249,7 +261,8 @@ internal sealed class DirectWindow : IDisposable
         Configure(view);
         var shot=game.Info.Camera;
         var key=(game.Tick,selected,angle,zoom,shot);
-        if (!dirty && prior==key) return true;
+        moving=dirty || prior!=key;
+        if (!moving) return true;
         if (!dirty && (Math.Abs(angle-prior.Angle)>.4f || Math.Abs(zoom-prior.Zoom)>.3f))
             Invalidate();
         bool geometry=dirty || prior.Tick!=game.Tick || prior.Selected!=selected || prior.Zoom!=zoom || prior.Shot!=shot;
@@ -266,8 +279,8 @@ internal sealed class DirectWindow : IDisposable
         }
         float extent=span*view.Height/view.Width;
         var offset=Vector3.Transform(shot.Offset,Matrix4x4.CreateRotationY(angle));
-        projection=Matrix4x4.CreateLookAt(shot.Focus+offset,shot.Focus,Vector3.UnitY)
-            * Matrix4x4.CreateOrthographic(span,extent,.1f,150);
+        viewMatrix=Matrix4x4.CreateLookAt(shot.Focus+offset,shot.Focus,Vector3.UnitY);
+        projection=viewMatrix*Matrix4x4.CreateOrthographic(span,extent,.1f,150);
         camera=FsrCamera.Orthographic(.1f,150,extent,offset.Length());
         dirty=false;
         prior=key;
@@ -280,7 +293,9 @@ internal sealed class DirectWindow : IDisposable
         long now=Stopwatch.GetTimestamp();
         float ms=lastTime==0?1000f/60:(float)Stopwatch.GetElapsedTime(lastTime,now).TotalMilliseconds;
         lastTime=now;
-        control.SetFrame(camera,Math.Max(ms,.001f));
+        if (moving && generator!=null)
+            control.SetWindowFrame(camera,viewMatrix,Math.Max(ms,.001f));
+        else control.SetFrame(camera,Math.Max(ms,.001f));
         if (mesh is { } geometry)
         {
             var shot=prior.Shot;
@@ -317,8 +332,9 @@ internal sealed class DirectWindow : IDisposable
     }
 
     internal string Title { get; private set; }="";
-    internal void Present(UiRect view)
+    internal void Present(UiRect view,uint gapMicros)
     {
+        r.PairIntervalMicros=gapMicros;
         r.PresentCanvas(width,height,background,view.X,view.Y,view.Width,view.Height,handle,
             sync:sync,revision:revision);
         // F8 is processed after Sleep. Only advertise the new mode after
@@ -326,6 +342,17 @@ internal sealed class DirectWindow : IDisposable
         CheckLatencyMode();
         if (latency!=null && desired is { } next && next!=latency.Mode &&
             !latency.TryConfigure(next,latency.MinimumIntervalUs)) DisableLatency("Configure");
+        if (r.LastIntermediatePresented)
+        {
+            intermediates++;
+            if (gapMicros>0)
+            {
+                pacedPairs++;
+                pairMicros+=r.LastPairIntervalMicros;
+                minPair=Math.Min(minPair,r.LastPairIntervalMicros);
+                maxPair=Math.Max(maxPair,r.LastPairIntervalMicros);
+            }
+        }
         var result=control.LastFrame!.Value;
         if (result.Actual!=requested.Method) fallback++;
         if (result.Status==NativePassStatus.Busy) busy++;
@@ -340,6 +367,8 @@ internal sealed class DirectWindow : IDisposable
             _=>"Off"
         };
         Title="   /   "+label+(result.Actual==requested.Method?"":" (fallback)");
+        if (r.PresentIntermediates && requested.Method==ReconstructionMethod.Fsr)
+            Title+=generator==null ? "   /   FG unavailable" : "   /   FG "+intermediates;
     }
 
     internal void Screenshot(Span<byte> pixels)=>r.CaptureCanvas(pixels);
@@ -354,6 +383,10 @@ internal sealed class DirectWindow : IDisposable
 
     internal object Report()=>new {
         requested=requested.Method.ToString(), preset=requested.Preset.ToString(), vsyncRequested=sync,
+        generationRequested=r.PresentIntermediates,generator,intermediates,
+        pairIntervals= pacedPairs==0 ? null : new {
+            count=pacedPairs,minimumUs=minPair,meanUs=(double)pairMicros/pacedPairs,maximumUs=maxPair
+        },
         active=control.Active.ToString(), actual=control.LastFrame?.Actual.ToString(), label=Title.Trim(' ','/'),
         modulePresent=control.ModulePresent,
         reason=control.Reason, providerVersion=control.ProviderVersion, sourceWidth=control.RenderWidth,

@@ -202,7 +202,18 @@ EXPORT int32_t forge_fsr_configure(Config* cfg) noexcept {
     catch (...) { cfg->state.stage=10; return 0; }
 }
 EXPORT int32_t forge_fsr_record(void* context, const ForgeDx12Frame* frame) noexcept {
-    try { return context && frame && static_cast<Session*>(context)->feature->record(*frame); }
+    try {
+        if (!context || !frame) return 0;
+        auto& feature=*static_cast<Session*>(context)->feature;
+#ifdef FORGE_INTERPOLATION
+        if (frame->version==3 && frame->size<sizeof(ForgeDx12Pair)) return 0;
+#endif
+        if (!feature.record(*frame)) return 0;
+#ifdef FORGE_INTERPOLATION
+        if (feature.interpolation.paired) return 2;
+#endif
+        return 1;
+    }
     catch (...) { return 0; }
 }
 EXPORT void forge_fsr_state(void* context, State* state) noexcept {
@@ -222,6 +233,8 @@ EXPORT void forge_fsr_frame(void* context, const FrameInfo* frame) noexcept {
 #endif
 }
 #ifdef FORGE_INTERPOLATION
+// Capability marker for hosts that understand the paired presentation ABI.
+EXPORT int32_t forge_fsr_present_pair_v3() noexcept { return 1; }
 EXPORT const char* forge_fsr_interpolation_provider(void* context) noexcept {
     return static_cast<Session*>(context)->feature->interpolation.provider.c_str();
 }

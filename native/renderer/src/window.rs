@@ -36,6 +36,18 @@ pub struct NativeEffect {
     status: u32,
 }
 
+#[repr(C)]
+struct PairTiming {
+    target_us: u32,
+    measured_us: u32,
+}
+
+#[repr(C)]
+struct PairEffect {
+    base: NativeEffect,
+    timing: PairTiming,
+}
+
 const BGRA: TextureFormat = TextureFormat::Bgra8Unorm;
 const MAX_QUADS: usize = 65536;
 const RECORD: usize = 112;
@@ -171,6 +183,49 @@ fn upload(queue: &Queue, img: &Image, bytes: &[u8]) {
     );
 }
 impl Screen {
+    fn acquire(&self, encoder: &mut CommandEncoder) -> Result<Option<SurfaceTexture>, String> {
+        let swap = if let Some(window) = &self.swap {
+            match window.surface.get_current_texture() {
+                Ok(next) => {
+                    if let Some(blit) = &window.blit {
+                        let view = next.texture.create_view(&TextureViewDescriptor {
+                            format: Some(BGRA),
+                            ..Default::default()
+                        });
+                        let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                            label: Some("Window blit"),
+                            color_attachments: &[Some(RenderPassColorAttachment {
+                                view: &view,
+                                resolve_target: None,
+                                ops: Operations {
+                                    load: LoadOp::Clear(Color::BLACK),
+                                    store: StoreOp::Store,
+                                },
+                            })],
+                            depth_stencil_attachment: None,
+                            timestamp_writes: None,
+                            occlusion_query_set: None,
+                        });
+                        pass.set_pipeline(&self.world);
+                        pass.set_bind_group(0, blit, &[]);
+                        pass.draw(0..3, 0..1);
+                    } else {
+                        encoder.copy_texture_to_texture(
+                            self.display().texture.as_image_copy(),
+                            next.texture.as_image_copy(),
+                            next.texture.size(),
+                        );
+                    }
+                    Some(next)
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+        } else {
+            None
+        };
+        Ok(swap)
+    }
+
     // Keep an exact copy of the previous HUD. Most frames only change a few
     // controls. Coalesce adjacent changed rows to bound staging allocations.
     fn update_ui(queue: &Queue, image: &Image, previous: &mut Vec<u8>, bytes: &[u8]) {
@@ -481,6 +536,7 @@ impl Gpu {
         source_size: Option<(u32, u32)>,
         temporal: Option<&temporal::Frame>,
         native: Option<(Backend, u32, &mut NativeEffect)>,
+        timing: Option<&mut PairTiming>,
         canvas: Option<&canvas::CanvasFrame>,
         observer: Option<&markers::Observer>,
     ) -> Result<(), String> {
@@ -630,9 +686,13 @@ impl Gpu {
             );
             screen.offset = offset;
         }
-        // v2 consumes the jittered world before built-in TAA. On decline
+        // v2 and v3 consume the jittered world before built-in TAA. On decline
         // the temporal pass below still sees the original depth and colour.
-        let reconstruct = native.as_ref().is_some_and(|(_, _, e)| e.version == 2);
+        let reconstruct = native.as_ref().is_some_and(|(_, _, e)| e.version >= 2);
+        #[cfg(any(windows, target_os = "linux"))]
+        let mut generated: Option<TextureView> = None;
+        #[cfg(not(any(windows, target_os = "linux")))]
+        let generated: Option<TextureView> = None;
         let mut native = native;
         let mut dispatch = |encoder: &mut CommandEncoder,
                             writes: &mut Option<RenderPassTimestampWrites<'_>>,
@@ -708,6 +768,7 @@ impl Gpu {
                                 start,
                             },
                             effect,
+                            &mut generated,
                         )?
                     } else {
                         effect.status = 2;
@@ -781,7 +842,8 @@ impl Gpu {
             )?;
         }
         let full_size = src == dst || resolved.is_some() || external.is_some();
-        let world_pipe = if let Some((_, Some(debug))) = resolved {
+        let debug_pipe = resolved.and_then(|(_, debug)| debug.cloned());
+        let world_pipe = if let Some(ref debug) = debug_pipe {
             debug
         } else if full_size {
             &screen.world
@@ -816,16 +878,18 @@ impl Gpu {
         } else {
             &screen.result
         };
-        {
+        let compose = |encoder: &mut CommandEncoder,
+                       world: &BindGroup,
+                       stamps: Option<RenderPassTimestampWrites<'_>>| {
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some("Screen composite"),
                 color_attachments: &[output.attachment(Color::BLACK)],
                 depth_stencil_attachment: None,
-                timestamp_writes: writes,
+                timestamp_writes: stamps,
                 occlusion_query_set: None,
             });
             pass.set_pipeline(world_pipe);
-            pass.set_bind_group(0, &world, &[]);
+            pass.set_bind_group(0, world, &[]);
             pass.draw(0..3, 0..1);
             if f.count > 0 {
                 pass.set_pipeline(&screen.decals);
@@ -837,7 +901,30 @@ impl Gpu {
                 pass.set_bind_group(0, &screen.hud.group, &[]);
                 pass.draw(0..3, 0..1);
             }
+        };
+        let mut intermediate_start = None;
+        if let Some(view) = generated {
+            let target = bind(
+                &self.device,
+                world_pipe,
+                &[BindingResource::TextureView(&view)],
+            );
+            compose(&mut encoder, &target, None);
+            screen.composite_canvas(&mut encoder);
+            let image = match screen.acquire(&mut encoder) {
+                Ok(Some(image)) => image,
+                Ok(None) => return Err("Missing intermediate swap chain".into()),
+                Err(e) => {
+                    screen.swap = None;
+                    return Err(e);
+                }
+            };
+            self.queue.submit([encoder.finish()]);
+            intermediate_start = Some(std::time::Instant::now());
+            image.present();
+            encoder = self.device.create_command_encoder(&Default::default());
         }
+        compose(&mut encoder, &world, writes);
         if let Some(effect) = filter {
             screen.effect.as_ref().unwrap().resolve(
                 &self.queue,
@@ -848,47 +935,12 @@ impl Gpu {
             );
         }
         screen.composite_canvas(&mut encoder);
-        let swap = if let Some(window) = &screen.swap {
-            match window.surface.get_current_texture() {
-                Ok(next) => {
-                    if let Some(blit) = &window.blit {
-                        let view = next.texture.create_view(&TextureViewDescriptor {
-                            format: Some(BGRA),
-                            ..Default::default()
-                        });
-                        let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-                            label: Some("Window blit"),
-                            color_attachments: &[Some(RenderPassColorAttachment {
-                                view: &view,
-                                resolve_target: None,
-                                ops: Operations {
-                                    load: LoadOp::Clear(Color::BLACK),
-                                    store: StoreOp::Store,
-                                },
-                            })],
-                            depth_stencil_attachment: None,
-                            timestamp_writes: None,
-                            occlusion_query_set: None,
-                        });
-                        pass.set_pipeline(&screen.world);
-                        pass.set_bind_group(0, blit, &[]);
-                        pass.draw(0..3, 0..1);
-                    } else {
-                        encoder.copy_texture_to_texture(
-                            screen.display().texture.as_image_copy(),
-                            next.texture.as_image_copy(),
-                            next.texture.size(),
-                        );
-                    }
-                    Some(next)
-                }
-                Err(e) => {
-                    screen.swap = None;
-                    return Err(e.to_string());
-                }
+        let swap = match screen.acquire(&mut encoder) {
+            Ok(image) => image,
+            Err(e) => {
+                screen.swap = None;
+                return Err(e);
             }
-        } else {
-            None
         };
         let sample = self
             .present_timing
@@ -908,6 +960,15 @@ impl Gpu {
             self.present_timing.map(data);
         }
         if let Some(image) = swap {
+            if let (Some(start), Some(pair)) = (intermediate_start, timing) {
+                // Both command buffers have already gone to the GPU. Account for
+                // time spent in the first Present and acquiring the next image.
+                let gap = std::time::Duration::from_micros(pair.target_us.into());
+                if let Some(remaining) = gap.checked_sub(start.elapsed()) {
+                    std::thread::sleep(remaining);
+                }
+                pair.measured_us = start.elapsed().as_micros().min(u32::MAX.into()) as u32;
+            }
             if let Some(o) = observer {
                 o.present_start();
             }
@@ -1014,6 +1075,7 @@ pub unsafe extern "C" fn forge_renderer_present(frame: *const Frame) -> i32 {
             None,
             None,
             None,
+            None,
         )
     })
 }
@@ -1027,6 +1089,7 @@ pub unsafe extern "C" fn forge_renderer_present_hud(frame: *const Frame, revisio
             frame.as_ref().ok_or("Missing presentation inputs")?,
             None,
             revision,
+            None,
             None,
             None,
             None,
@@ -1281,20 +1344,44 @@ unsafe fn present_native(
     observer: Option<&markers::Observer>,
 ) -> i32 {
     call(|gpu| unsafe {
-        let native = effect.as_mut();
-        if let Some(e) = native.as_deref()
-            && (e.size as usize != size_of::<NativeEffect>()
-                || !(1..=2).contains(&e.version)
-                || (e.version == 2 && temporal.is_null())
-                || e.record.is_none())
-        {
-            return Err("Invalid native effect descriptor".into());
-        }
+        let (native, timing) = match effect.as_ref() {
+            None => (None, None),
+            Some(e) if e.record.is_none() || (e.version >= 2 && temporal.is_null()) => {
+                return Err("Missing recorder or temporal inputs".into());
+            }
+            Some(e)
+                if matches!(e.version, 1 | 2) && e.size as usize == size_of::<NativeEffect>() =>
+            {
+                (effect.as_mut(), None)
+            }
+            Some(e) if e.version == 3 && e.size as usize == size_of::<PairEffect>() => {
+                let pair = &mut *effect.cast::<PairEffect>();
+                if pair.timing.target_us > 32000 {
+                    return Err("Pair interval exceeds 32000 microseconds".into());
+                }
+                pair.timing.measured_us = 0;
+                (Some(&mut pair.base), Some(&mut pair.timing))
+            }
+            _ => return Err("Invalid native effect descriptor".into()),
+        };
         if wait_us > 8000 {
             return Err("Native slot wait exceeds 8000 microseconds".into());
         }
         let native = native.map(|e| (backend, wait_us, e));
         let f = frame.as_ref().ok_or("Missing frame")?;
+        if native.as_ref().is_some_and(|(_, _, e)| e.version == 3)
+            && (backend != Backend::Dx12
+                || f.handle.is_null()
+                || f.sync == 0
+                || f.count != 0
+                || code_len != 0
+                || observer.is_some())
+        {
+            return Err(
+                "Paired output requires a synchronized DX12 window, flat HUD and no observer"
+                    .into(),
+            );
+        }
         let temporal = temporal.as_ref();
         let source_size = Some((source_width, source_height));
         if code_len == 0 && code.is_null() && front.is_null() && params.is_null() {
@@ -1305,6 +1392,7 @@ unsafe fn present_native(
                 source_size,
                 temporal,
                 native,
+                timing,
                 canvas,
                 observer,
             );
@@ -1337,6 +1425,7 @@ unsafe fn present_native(
             source_size,
             temporal,
             native,
+            timing,
             canvas,
             observer,
         )

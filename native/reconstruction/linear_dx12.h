@@ -98,7 +98,8 @@ struct Conversion {
     // near/far distances in the order of device-depth values 0 and 1.
     template<class Dispatch>
     bool convert(const ForgeDx12Frame& f, Dispatch dispatch, float nearZ=0, float farZ=0) {
-        if (f.version!=2 || f.size<sizeof(ForgeDx12Reconstruction) || f.slot>=FORGE_DX12_SLOTS ||
+        if ((f.version!=2 && f.version!=3) || f.size<sizeof(ForgeDx12Reconstruction) ||
+            f.slot>=FORGE_DX12_SLOTS ||
             !(f.flags&FORGE_DX12_RECONSTRUCT) || !f.motion || device!=f.device ||
             ((f.flags&FORGE_DX12_REVERSED)!=0)!=reversed ||
             f.width!=state.width || f.height!=state.height || f.output_width!=width || f.output_height!=height) {

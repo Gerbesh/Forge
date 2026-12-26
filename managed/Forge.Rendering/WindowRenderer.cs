@@ -190,8 +190,9 @@ public sealed partial class FrameRenderer
             bool reconstruct=vk?VulkanEffect.Reconstruct:Dx12Effect.Record!=0 && Dx12Effect.Reconstruct;
             if(reconstruct && sample.Current==0)
                 throw new InvalidOperationException("Enable TemporalReconstruction before submitting a native reconstruction frame.");
-            var native=new NativePass { Size=(uint)sizeof(NativePass),Version=reconstruct?2u:1u,
+            var native=new NativePass { Size=(uint)sizeof(NativePass),Version=PassVersion(reconstruct,handle,sync,!filtered && quads.IsEmpty),
                 Record=vk?VulkanEffect.Record:Dx12Effect.Record,Context=vk?VulkanEffect.Context:Dx12Effect.Context };
+            var descriptor=Descriptor(native);
             LastDx12Status=Dx12Status.Disabled;
             LastNativeStatus=NativePassStatus.Disabled;
             var observer=NextPresentationObserver;
@@ -199,24 +200,24 @@ public sealed partial class FrameRenderer
             CheckWindow(observer!=default
                 ? forge_renderer_present_marked(&frame,Width,Height,filtered?0:hudRevision,
                     filtered?filter:null,filtered?filterBytes.Length:0,filtered?front:null,filtered?args:null,
-                    sample.Current!=0?&sample:null,native.Record!=0?&native:null,vk?1u:0u,
+                    sample.Current!=0?&sample:null,native.Record!=0?&descriptor.Pass:null,vk?1u:0u,
                     native.Record==0?0:vk?VulkanSlotWaitMicros:Dx12SlotWaitMicros,null,&observer)
                 : vk && VulkanSlotWaitMicros!=0
                 ? forge_renderer_present_vulkan_wait(&frame,Width,Height,filtered?0:hudRevision,
                     filtered?filter:null,filtered?filterBytes.Length:0,filtered?front:null,filtered?args:null,
-                    sample.Current!=0?&sample:null,&native,VulkanSlotWaitMicros)
+                    sample.Current!=0?&sample:null,&descriptor.Pass,VulkanSlotWaitMicros)
                 : vk
                 ? forge_renderer_present_vulkan(&frame,Width,Height,filtered?0:hudRevision,
                     filtered?filter:null,filtered?filterBytes.Length:0,filtered?front:null,filtered?args:null,
-                    sample.Current!=0?&sample:null,&native)
+                    sample.Current!=0?&sample:null,&descriptor.Pass)
                 : native.Record!=0 && Dx12SlotWaitMicros!=0
                 ? forge_renderer_present_dx12_wait(&frame,Width,Height,filtered?0:hudRevision,
                     filtered?filter:null,filtered?filterBytes.Length:0,filtered?front:null,filtered?args:null,
-                    sample.Current!=0?&sample:null,&native,Dx12SlotWaitMicros)
+                    sample.Current!=0?&sample:null,&descriptor.Pass,Dx12SlotWaitMicros)
                 : native.Record!=0
                 ? forge_renderer_present_dx12(&frame,Width,Height,filtered?0:hudRevision,
                     filtered?filter:null,filtered?filterBytes.Length:0,filtered?front:null,filtered?args:null,
-                    sample.Current!=0?&sample:null,&native)
+                    sample.Current!=0?&sample:null,&descriptor.Pass)
                 : sample.Current!=0
                 ? forge_renderer_present_temporal(&frame,Width,Height,filtered?0:hudRevision,
                     filtered?filter:null,filtered?filterBytes.Length:0,filtered?front:null,filtered?args:null,&sample)
@@ -227,8 +228,7 @@ public sealed partial class FrameRenderer
                 : hudRevision!=0 ? forge_renderer_present_hud(&frame,hudRevision) : forge_renderer_present(&frame));
             PresentationNumber++;
             PresentedTemporal=sample.Current!=0;
-            LastNativeStatus=(NativePassStatus)native.Status;
-            if(!vk)LastDx12Status=native.Status;
+            RecordPassResult(descriptor,vk);
             canvasWidth=canvasHeight=0;
             PresentedWidth=outputWidth;
             PresentedHeight=outputHeight;

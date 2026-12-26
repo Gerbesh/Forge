@@ -85,14 +85,14 @@ public abstract unsafe class ReconstructionSession : IDisposable
 
     internal readonly record struct Binding(nint Library, Config Config, nint Record, nint Read, nint Close, nint Configure);
 
-    private protected ReconstructionSession(FrameRenderer renderer, Binding binding)
+    private protected ReconstructionSession(FrameRenderer renderer, Binding binding,bool supportsPairs=false)
     {
         var (module, config, record, read, close, configure) = binding;
         this.renderer = renderer;
         this.module = module;
         this.read = (delegate* unmanaged[Cdecl]<nint, State*, void>)read;
         this.close = (delegate* unmanaged[Cdecl]<nint, void>)close;
-        effect = new Dx12Effect(record, config.Session) { Reconstruct = true };
+        effect = new Dx12Effect(record, config.Session) { Reconstruct = true, SupportsPairs = supportsPairs };
         this.configure = (delegate* unmanaged[Cdecl]<Config*, int>)configure;
         previousTemporal = renderer.TemporalReconstruction;
         Apply(config);

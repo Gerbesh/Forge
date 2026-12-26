@@ -12,7 +12,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
     internal static void Validate(Args args)
     {
         args.Expect(1, "project", "session", "branch", "width", "height", "locale", "light", "bloom", "shading", "navigation", "sound", "slow-frames",
-            "method", "preset", "module", "app-id", "slot-wait-us", "vsync", "reflex", "reflex-module", "reflex-limit");
+            "method", "preset", "module", "app-id", "slot-wait-us", "vsync", "reflex", "reflex-module", "reflex-limit", "frame-generation");
         DirectWindow.LatencyOptions(args);
         if (args.Has("method"))
         {
@@ -226,7 +226,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
                     direct.Submit();
                     reused = FrameRenderer.LastSceneReused;
                     trace?.Mark((int)Phase.World);
-                    direct.Present(viewport);
+                    direct.Present(viewport,paused ? 0u : (uint)Math.Min(32000,500000/session.Hz));
                     if (paused && direct.Settling) redraw=true;
                 }
                 else
