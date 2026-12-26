@@ -11,10 +11,12 @@ if (args is ["--policy"])
 }
 
 bool intel = args.Contains("--xess");
+bool amd = args.Contains("--fsr");
+if (intel && amd) throw new ArgumentException("Choose one module");
 bool visual = args.Contains("--visual");
-args = args.Where(a=>a!="--xess" && a!="--visual").ToArray();
+args = args.Where(a=>a!="--xess" && a!="--fsr" && a!="--visual").ToArray();
 if (args.Length is not (3 or 4) || !int.TryParse(args[2], out var h) || h is not (1080 or 1440))
-    throw new ArgumentException("Expected module path, fresh output directory, 1080 or 1440, optional mode or --lifecycle, optional --xess and --visual");
+    throw new ArgumentException("Expected module path, fresh output directory, 1080 or 1440, optional mode or --lifecycle, optional --xess or --fsr, and --visual");
 var module = Path.GetFullPath(args[0]);
 string output = Path.GetFullPath(args[1]);
 if (Directory.Exists(output)) throw new IOException("Use a fresh output directory");
@@ -34,11 +36,18 @@ int marker = 4*((h-3)*w+3);
 hud[marker] = hud[marker+2] = hud[marker+3] = 255;
 var reports = new List<object>();
 ReconstructionSession? session = null;
-string native = intel ? "NativeAA" : "Dlaa";
-string provider = intel ? "XeSS" : "DLSS";
+string native = intel || amd ? "NativeAA" : "Dlaa";
+string provider = amd ? "FSR" : intel ? "XeSS" : "DLSS";
 
 bool Enable(string library, string mode, out string reason)
 {
+    if (amd)
+    {
+        bool ok = FsrSession.TryEnable(r,library,w,h,Enum.Parse<FsrMode>(mode),out var fsr,out reason);
+        session=fsr;
+        if (ok) Console.WriteLine(provider="FSR "+fsr!.Provider);
+        return ok;
+    }
     if (intel)
     {
         bool ok = XessSession.TryEnable(r,library,w,h,Enum.Parse<XessMode>(mode),out var xe,out reason);
@@ -53,6 +62,7 @@ bool Enable(string library, string mode, out string reason)
 bool Configure(int width,int height,string mode,out string reason) => session switch
 {
     DlssSession nv => nv.TryConfigure(width,height,Enum.Parse<DlssMode>(mode),out reason),
+    FsrSession fsr => fsr.TryConfigure(width,height,Enum.Parse<FsrMode>(mode),out reason),
     XessSession xe => xe.TryConfigure(width,height,Enum.Parse<XessMode>(mode),out reason),
     _ => throw new InvalidOperationException("No module")
 };
@@ -85,7 +95,7 @@ try
     else
     {
         Run(null);
-        foreach (var mode in intel ? Enum.GetNames<XessMode>() : Enum.GetNames<DlssMode>()) Run(mode);
+        foreach (var mode in amd ? Enum.GetNames<FsrMode>() : intel ? Enum.GetNames<XessMode>() : Enum.GetNames<DlssMode>()) Run(mode);
         Run("Quality", true);
     }
     Require(session != null, "Reconstruction was never installed");
@@ -96,6 +106,12 @@ try
         JsonSerializer.Serialize(new { device=FrameRenderer.Device, provider, w,h, reports }, new JsonSerializerOptions{WriteIndented=true}));
 }
 finally { session?.Dispose(); FrameRenderer.Shutdown(); }
+
+void PrepareFrame(int width,int height)
+{
+    if (session is FsrSession fsr && r.TemporalReconstruction)
+        fsr.SetFrame(FsrCamera.Orthographic(.1f,150,27f*height/width,new Vector3(7,17,24).Length()),1000f/60);
+}
 
 void Lifecycle()
 {
@@ -111,12 +127,24 @@ void Lifecycle()
     var live = session!;
     var camera = Matrix4x4.CreateLookAt(new(7,18.3f,24),new(0,1.3f,0),Vector3.UnitY)
         * Matrix4x4.CreateOrthographic(27,27*9f/16,.1f,150);
-    void Draw(int width, int height, int sw, int sh, Dx12Status expected)
+    void Draw(int width, int height, int sw, int sh, Dx12Status expected, bool perspective=false)
     {
+        if (session is not FsrSession || !perspective) PrepareFrame(width,height);
         r.Submit(sw,sh,camera);
         r.PresentScaled(width,height,0);
-        r.Capture(new byte[4*width*height]);
+        var image=new byte[4*width*height];
+        r.Capture(image);
+        if (perspective) Require(image.Where((_,i)=>i%256==0).Distinct().Count()>60,"Empty perspective");
         Require(r.LastDx12Status == expected, $"Unexpected {r.LastDx12Status}, wanted {expected}");
+    }
+    if (live is FsrSession unconfigured)
+    {
+        r.Submit(live.RenderWidth,live.RenderHeight,camera);
+        r.PresentScaled(w,h,0);
+        r.Capture(pixels);
+        Require(r.LastDx12Status==Dx12Status.Declined && unconfigured.Statistics.Evaluations==0,
+            "Uninitialized camera reached FSR");
+        ReconstructionPolicy.CheckFrame(unconfigured);
     }
     Draw(w,h,live.RenderWidth,live.RenderHeight,Dx12Status.Applied);
     Draw(w,h,w,h,Dx12Status.Declined);
@@ -128,6 +156,16 @@ void Lifecycle()
     Require(Configure(nextWidth,nextHeight,native,out reason), reason);
     Draw(nextWidth,nextHeight,nextWidth,nextHeight,Dx12Status.Applied);
     Require(live.Statistics.Evaluations==1 && live.Statistics.Resets==1, "No fresh session after resize");
+    if (live is FsrSession fsr)
+    {
+        float fov=2*MathF.Atan(27f*9/32/new Vector3(7,17,24).Length());
+        camera=Matrix4x4.CreateLookAt(new(7,18.3f,24),new(0,1.3f,0),Vector3.UnitY)
+            * Matrix4x4.CreatePerspectiveFieldOfView(fov,16f/9,.1f,150);
+        r.ResetMotionHistory();
+        fsr.SetFrame(FsrCamera.Perspective(.1f,150,fov),1000f/60,.25f);
+        Draw(nextWidth,nextHeight,nextWidth,nextHeight,Dx12Status.Applied,true);
+        Require(fsr.Statistics.Resets==2 && fsr.Statistics.Evaluations==2, "FSR perspective cut failed");
+    }
     live.Dispose();
     Draw(w,h,w,h,Dx12Status.Disabled);
     Require(!r.TemporalReconstruction, "Effect leaked after shutdown");
@@ -172,6 +210,7 @@ void Run(string? mode, bool reversed=false)
         void Frame(float angle, bool capture=true, bool measure=false)
         {
             if (visual) Thread.Sleep(35);
+            PrepareFrame(w,h);
             r.Submit(sw,sh,Camera(angle));
             bool timed = !capture && r.TryRequestTiming(91);
             r.PresentScaled(w,h,0,hud:hud,hudRevision:1);

@@ -2,19 +2,39 @@ using Forge;
 
 internal static class ReconstructionPolicy
 {
+    static void Invalid(Action action)
+    {
+        try { action(); }
+        catch (ArgumentException) { return; }
+        throw new Exception("Invalid reconstruction settings accepted");
+    }
+
+    internal static void CheckFrame(FsrSession session)
+    {
+        var camera=FsrCamera.Perspective(.1f,150,1);
+        Invalid(()=>session.SetFrame(default,16));
+        Invalid(()=>session.SetFrame(camera,0));
+        Invalid(()=>session.SetFrame(camera,float.NaN));
+        Invalid(()=>session.SetFrame(camera,16,1.1f));
+    }
+
     // This check needs neither an adapter nor a vendor SDK.
     internal static void Check()
     {
-        static void Invalid(Action action)
-        {
-            try { action(); }
-            catch (ArgumentException) { return; }
-            throw new Exception("Invalid reconstruction settings accepted");
-        }
+        Invalid(()=>FsrCamera.Perspective(-1,150,1));
+        Invalid(()=>FsrCamera.Perspective(1,1,1));
+        Invalid(()=>FsrCamera.Perspective(.1f,150,MathF.PI));
+        Invalid(()=>FsrCamera.Perspective(.1f,150,1,float.NaN));
+        Invalid(()=>FsrCamera.Orthographic(.1f,150,0,30));
+        Invalid(()=>FsrCamera.Orthographic(.1f,150,27,float.PositiveInfinity));
 
         var view = new FrameRenderer { TemporalReconstruction = true, TemporalCycles = 2 };
         string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"), "absent.dll");
         var project = Guid.NewGuid();
+        foreach (var mode in Enum.GetValues<FsrMode>())
+            if (FsrSession.TryEnable(view,path,1920,1080,mode,out var fsr,out var reason) ||
+                fsr != null || string.IsNullOrEmpty(reason))
+                throw new Exception($"Missing FSR module accepted for {mode}");
         foreach (var mode in Enum.GetValues<XessMode>())
             if (XessSession.TryEnable(view,path,1920,1080,mode,out var xe,out var reason) ||
                 xe != null || string.IsNullOrEmpty(reason))

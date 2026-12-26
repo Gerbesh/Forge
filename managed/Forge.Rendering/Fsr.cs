@@ -1,0 +1,84 @@
+using System.Diagnostics.CodeAnalysis;
+using System.Runtime.InteropServices;
+
+namespace Forge;
+
+public enum FsrMode { NativeAA, Quality, Balanced, Performance, UltraPerformance }
+
+/// <summary>Camera distances are positive and in world units, including for
+/// reverse Z. Use the same values that produced the view projection.</summary>
+public readonly record struct FsrCamera
+{
+    internal readonly float Near, Far, Fov, Meters;
+    internal readonly bool Ortho;
+
+    FsrCamera(float near, float far, float verticalFov, float metersPerUnit, bool ortho)
+    {
+        if (!(near > 0 && far > near && float.IsFinite(far))) throw new ArgumentOutOfRangeException(nameof(near));
+        if (!(verticalFov > 0 && verticalFov < MathF.PI)) throw new ArgumentOutOfRangeException(nameof(verticalFov));
+        if (!(metersPerUnit > 0 && float.IsFinite(metersPerUnit))) throw new ArgumentOutOfRangeException(nameof(metersPerUnit));
+        (Near, Far, Fov, Meters, Ortho) = (near, far, verticalFov, metersPerUnit, ortho);
+    }
+
+    public static FsrCamera Perspective(float near, float far, float verticalFovRadians, float metersPerUnit = 1)
+        => new(near, far, verticalFovRadians, metersPerUnit, false);
+
+    /// <summary>For orthographic scenes use the vertical field of view of a
+    /// perspective camera matching the visible height at the focus plane.</summary>
+    public static FsrCamera Orthographic(float near, float far, float viewHeight,
+        float focusDistance, float metersPerUnit = 1)
+    {
+        if (!(viewHeight > 0 && float.IsFinite(viewHeight))) throw new ArgumentOutOfRangeException(nameof(viewHeight));
+        if (!(focusDistance > 0 && float.IsFinite(focusDistance))) throw new ArgumentOutOfRangeException(nameof(focusDistance));
+        return new(near,far,2*MathF.Atan(.5f*viewHeight/focusDistance),metersPerUnit,true);
+    }
+}
+
+/// <summary>AMD FSR SDK upscaling. The actual provider is selected by the
+/// runtime for the active adapter. Set camera and timing before rendering.</summary>
+public sealed unsafe class FsrSession : ReconstructionSession
+{
+    [StructLayout(LayoutKind.Sequential)]
+    struct FrameInfo
+    {
+        public float Near, Far, Fov, Meters, DeltaMs, Sharpening;
+        public uint Orthographic;
+    }
+
+    readonly delegate* unmanaged[Cdecl]<nint, FrameInfo*, void> frame;
+    readonly delegate* unmanaged[Cdecl]<nint, nint> provider;
+
+    FsrSession(FrameRenderer renderer, Binding binding, nint frame, nint provider) : base(renderer,binding)
+    {
+        this.frame = (delegate* unmanaged[Cdecl]<nint, FrameInfo*, void>)frame;
+        this.provider = (delegate* unmanaged[Cdecl]<nint, nint>)provider;
+    }
+
+    public FsrMode Mode => (FsrMode)ModeId;
+    public string Provider => Marshal.PtrToStringUTF8(provider(Context)) ?? "";
+
+    public static bool TryEnable(FrameRenderer renderer, string library, int width, int height,
+        FsrMode mode, [NotNullWhen(true)] out FsrSession? session, out string reason)
+        => Start(renderer,library,null,"forge_fsr_","amd_fidelityfx_upscaler_dx12.dll",width,height,mode,
+            static (r,b) => new FsrSession(r,b,NativeLibrary.GetExport(b.Library,"forge_fsr_frame"),
+                NativeLibrary.GetExport(b.Library,"forge_fsr_provider")),out session,out reason);
+
+    public bool TryConfigure(int width,int height,FsrMode mode,out string reason)
+        => Configure(width,height,mode,out reason);
+
+    /// <summary>Supply actual time between rendered frames, independent of
+    /// simulation speed. Zero sharpness disables RCAS. Values persist until
+    /// changed. Reset motion history on a camera cut.</summary>
+    public void SetFrame(FsrCamera camera,float elapsedMilliseconds,float sharpness = 0)
+    {
+        if (camera.Near <= 0) throw new ArgumentException("Uninitialized camera",nameof(camera));
+        if (!(elapsedMilliseconds > 0 && float.IsFinite(elapsedMilliseconds)))
+            throw new ArgumentOutOfRangeException(nameof(elapsedMilliseconds));
+        if (!(sharpness >= 0 && sharpness <= 1)) throw new ArgumentOutOfRangeException(nameof(sharpness));
+        FrameInfo data = new() {
+            Near=camera.Near, Far=camera.Far, Fov=camera.Fov, Meters=camera.Meters,
+            DeltaMs=elapsedMilliseconds, Sharpening=sharpness, Orthographic=camera.Ortho?1u:0u
+        };
+        frame(Context,&data);
+    }
+}

@@ -2,7 +2,7 @@
 <html lang="ru">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Forge · Линия 8 · DLSS, DLAA и XeSS</title>
+<title>Forge · Линия 8 · DLSS, DLAA, XeSS и FSR</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;background:#101519;color:#f1f5f6;font:16px/1.4 "Segoe UI",sans-serif}
@@ -46,20 +46,24 @@ const labels={TAA:"Forge TAA",Dlaa:"DLAA",Quality:"DLSS Quality",Balanced:"DLSS 
 const intel={NativeAA:"XeSS Native AA",UltraQualityPlus:"XeSS Ultra Quality+",UltraQuality:"XeSS Ultra Quality",
    Quality:"XeSS Quality",Balanced:"XeSS Balanced",Performance:"XeSS Performance",
    UltraPerformance:"XeSS Ultra Performance","Quality-reversed":"XeSS Quality · Reverse Z"};
+const amd={NativeAA:"FSR Native AA",Quality:"FSR Quality",Balanced:"FSR Balanced",Performance:"FSR Performance",
+   UltraPerformance:"FSR Ultra Performance","Quality-reversed":"FSR Quality · Reverse Z"};
 const path=(key,mode)=>key+'/'+mode+'.png';
 const probe=url=>new Promise(resolve=>{const im=new Image();im.onload=()=>resolve(true);im.onerror=()=>resolve(false);im.src=url});
 let request=0;
 async function setup(){
-  const job=++request,key=$('size').value,xe=key.replace('live','xess');
-  const [nv,hasXe]=await Promise.all([probe(path(key,"Dlaa")),probe(path(xe,"NativeAA"))]);
+  const job=++request,key=$('size').value;
+  const [nv,hasXe,hasFsr]=await Promise.all([probe(path(key,"Dlaa")),
+    probe(path(key.replace('live','xess'),"NativeAA")),probe(path(key.replace('live','fsr'),"NativeAA"))]);
   if(job!==request)return;
   for(const s of [a,b]){
     const last=s.value;
     s.replaceChildren(new Option("Forge TAA","TAA"));
     if(nv)for(const [id,title] of Object.entries(labels))if(id!=="TAA")s.add(new Option(title,id));
     if(hasXe)for(const [id,title] of Object.entries(intel))s.add(new Option(title,'xe/'+id));
+    if(hasFsr)for(const [id,title] of Object.entries(amd))s.add(new Option(title,'fsr/'+id));
     s.value=last;
-    if(s.selectedIndex<0)s.value=s===a?"TAA":nv?"Quality":hasXe?"xe/Quality":"TAA";
+    if(s.selectedIndex<0)s.value=s===a?"TAA":nv?"Quality":hasXe?"xe/Quality":hasFsr?"fsr/Quality":"TAA";
   }
   load();
 }
@@ -68,9 +72,10 @@ function load(){
   for(const [s,image,side,link] of [[a,'imA','left','openA'],[b,'imB','right','openB']]){
     $(side).textContent=s.selectedOptions[0].textContent;
     $(image).onerror=()=>$('error').textContent='Кадр отсутствует. Проверьте папки со снимками.';
-    const xe=s.value.startsWith('xe/')||(s.value==='TAA'&&!s.querySelector('option[value=Dlaa]'));
-    const key=xe?$('size').value.replace('live','xess'):$('size').value;
-    $(link).href=$(image).src=path(key,s.value.replace('xe/','')+$('pose').value);
+    const family=(s.value==='TAA'?s.options[1]?.value:s.value)||'';
+    const dir=family.startsWith('xe/')?'xess':family.startsWith('fsr/')?'fsr':'live';
+    const key=$('size').value.replace('live',dir);
+    $(link).href=$(image).src=path(key,s.value.split('/').pop()+$('pose').value);
   }
 }
 let pos=50;

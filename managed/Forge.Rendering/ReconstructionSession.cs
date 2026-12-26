@@ -23,6 +23,7 @@ public abstract unsafe class ReconstructionSession : IDisposable
                 4 => "resolution query", 5 => "D3D12 resources", 6 => "feature creation",
                 7 => "incompatible frame or depth convention", 8 => "evaluation",
                 9 => "another NGX session owns this device", 10 => "module initialization failed",
+                11 => "missing frame parameters",
                 _ => "invalid module configuration"
             };
             return $"{stage} (0x{Result:X8})";
@@ -51,6 +52,15 @@ public abstract unsafe class ReconstructionSession : IDisposable
     readonly delegate* unmanaged[Cdecl]<Config*, int> configure;
     bool reversed;
     nint module;
+
+    private protected nint Context
+    {
+        get
+        {
+            ObjectDisposedException.ThrowIf(module == 0, this);
+            return effect.Context;
+        }
+    }
 
     private protected int ModeId { get; private set; }
     public int RenderWidth { get; private set; }

@@ -16,7 +16,7 @@ if (!$vs) { throw 'MSVC x64 build tools not found.' }
 New-Item -ItemType Directory -Force -Path $Output | Out-Null
 Push-Location -LiteralPath $Output
 try {
-    $shader = Join-Path $PSScriptRoot 'convert.hlsl'
+    $shader = Join-Path $PSScriptRoot '../reconstruction/linear.hlsl'
     & dxc.exe -T cs_6_0 -E main -D INPUT_PASS -O3 -WX -Ges -Qstrip_debug -Qstrip_reflect -Fh prepare.h -Vn kPrepare $shader
     if ($LASTEXITCODE) { throw 'Input conversion shader failed.' }
     & dxc.exe -T cs_6_0 -E main -O3 -WX -Ges -Qstrip_debug -Qstrip_reflect -Fh resolve.h -Vn kResolve $shader
