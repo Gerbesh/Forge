@@ -1,6 +1,8 @@
 using Forge;
 using System.Numerics;
 
+AdaptiveResolutionTests.Policy();
+
 var moduleIndex=Array.IndexOf(args,"--dx12-module");
 string module=moduleIndex<0 ? null : args[moduleIndex+1];
 var vkIndex=Array.IndexOf(args,"--vulkan-module");
@@ -10,6 +12,8 @@ if(args.Contains("--native-only"))
     try
     {
         PrepareTests.Check();
+        AdaptiveResolutionTests.Gpu(1920,1080);
+        AdaptiveResolutionTests.Gpu(2560,1440);
         NativePassTests.Check(1920,1080,module,vkModule);
         NativePassTests.Check(2560,1440,module,vkModule);
     }
@@ -463,6 +467,7 @@ try
         MotionTests.Check(w,h);
         Console.WriteLine($"{w}x{h} camera, skinned, streamed and invalid motion passed");
         TemporalTests.Check(w,h);
+        AdaptiveResolutionTests.Gpu(w,h);
         NativePassTests.Check(w,h,module,vkModule);
         Console.WriteLine($"{w}x{h} temporal visibility and presentation passed");
         if(args.Contains("--profile")) DeferredTests.Profile(w,h);
