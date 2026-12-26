@@ -14,6 +14,9 @@ on:
       - 'managed/Forge.Runner/**'
       - 'samples/**'
       - 'tools/build.py'
+      - 'third_party/rust/**'
+      - 'tools/notices.py'
+      - 'tests/notices_test.py'
       - 'tools/build_runner.py'
       - 'tools/triage.py'
       - 'tools/frame_inspector.*'
@@ -60,6 +63,9 @@ jobs:
           mkdir -m 700 "$RUNNER_TEMP/xdg"
       - name: Build native libraries and portable C# host
         run: python -B tools/build_runner.py
+      - name: Verify pinned Windows dependency notices offline
+        if: runner.os == 'Windows'
+        run: python -B tests/notices_test.py
       - name: Check responsive layout, focus, bindings and UI rendering
         run: dotnet run --project tests/UiLayout -c Release -- ${{ runner.os == 'Linux' && '--render' || '' }}
       - name: Check UI clipping, alpha and coverage on software Vulkan

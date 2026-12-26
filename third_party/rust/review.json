@@ -1,0 +1,10 @@
+{
+  "target": "x86_64-pc-windows-msvc",
+  "inventory": "882f02c892698fd1d5835107b9d1172eb39179aae1c9ce7e91f266c25e12e8e5",
+  "supplements": "65b5050c44b82d6aca2cf7e22fdd83331bdc30e31e95ec67c92eaef4fcf68c41",
+  "locks": {
+    "core": "02cfae835ea9cdd74025c8c52dba2b1e3fb85360a2b610e4fd57bf4776f26ecb",
+    "renderer": "47b5cd3df34036c0a6d8b08d78173a0fb82651a8dd69a59ebcfce128ca960fdb",
+    "modules": "e1859c0d3f30ea296e530a136e2f424349b93a8667d2504e64e2e60f340b60a9"
+  }
+}

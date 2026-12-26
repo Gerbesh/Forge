@@ -2,3 +2,4 @@
 *.cmd text eol=crlf
 *.png binary
 *.glb binary
+third_party/rust/texts/*.txt -text whitespace=-blank-at-eof

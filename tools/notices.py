@@ -2,7 +2,8 @@
 import argparse
 import hashlib
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+import tarfile
 import re
 import subprocess
 import sys
@@ -11,6 +12,7 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "x86_64-pc-windows-msvc"
+SUPPLEMENTS = ROOT / "third_party/rust"
 CRATES = ("core", "renderer", "modules")
 EDGES = "normal,build"
 LICENSE = re.compile(r"^(?:licen[cs]es?|copying|unlicense)(?:[._ -]|$)", re.I)
@@ -52,86 +54,137 @@ def dependencies(directory):
         yield package, checksums[key]
 
 
-def read_local(root, path):
-    # Only package-local files are eligible, including for license-file overrides.
-    if not path.resolve().is_relative_to(root):
-        raise ValueError(f"Notice escapes package directory: {path.name}")
-    return path.read_text(encoding="utf-8-sig")
-
-
-def embedded_notices(root):
-    """Keep available attribution even when Cargo omitted a license file."""
-    for rel in ("lib.rs", "src/lib.rs", "build.rs"):
-        path = root / rel
-        if path.is_file():
-            lines = read_local(root, path).splitlines()
-            header = []
-            for line in lines:
-                if not line.startswith("//"):
-                    break
-                header.append(line)
-            text = "\n".join(header)
-            if re.search(r"copyright|SPDX-License-Identifier", text, re.I):
-                yield rel + " (header)", text
-    path = root / "README.md"
-    if path.is_file():
-        section = re.search(r"^#{1,3} +licen[cs]es? *\n.*?(?=^#{1,3} |\Z)",
-                            read_local(root, path), re.I | re.S | re.M)
-        if section:
-            yield "README.md (license section)", section[0].rstrip()
-
-
-def notices(package):
+def read_archive(package, checksum):
+    """Read data directly from Cargo's checksum-pinned archive, never unpack links."""
     root = Path(package["manifest_path"]).resolve().parent
-    declared = package["license_file"]
-    explicit = (root / declared).resolve() if declared else None
-    result = []
-    for path in sorted(root.rglob("*"), key=lambda f: f.as_posix()):
-        if not path.is_file():
-            continue
-        is_license = bool(LICENSE.match(path.name) or path == explicit or
-                          any(d.lower() in ("license", "licenses") for d in path.relative_to(root).parts[:-1]))
-        if not is_license and not NOTICE.match(path.name):
-            continue
-        text = read_local(root, path)
-        if text.strip():
-            result.append({"path": path.relative_to(root).as_posix(),
-                           "kind": "license" if is_license else "notice", "text": text})
-    if not any(item["kind"] == "license" for item in result):
-        result.extend({"path": path, "kind": "excerpt", "text": text}
-                      for path, text in embedded_notices(root))
-    return result
+    name = f"{package['name']}-{package['version']}"
+    if root.name != name or root.parents[1].name != "src" or not checksum:
+        raise ValueError(f"Expected a cached registry package for {name}")
+    archive = root.parents[2] / "cache" / root.parent.name / (name + ".crate")
+    texts = {}
+    vcs = {}
+    with archive.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != checksum:
+            raise ValueError(f"Cargo.lock checksum mismatch for {name}")
+        stream.seek(0)
+        with tarfile.open(fileobj=stream, mode="r|gz") as tar:
+            for entry in tar:
+                if not entry.isfile():
+                    continue
+                path = PurePosixPath(entry.name)
+                if path.parts[0] != name or ".." in path.parts:
+                    raise ValueError(f"Invalid archive path in {name}")
+                rel = path.relative_to(name).as_posix()
+                if rel == ".cargo_vcs_info.json":
+                    vcs = json.load(tar.extractfile(entry)).get("git", {})
+                    continue
+                license = (LICENSE.match(path.name) or rel == package["license_file"] or
+                           any(d.lower() in ("license", "licenses") for d in path.parts[1:-1]))
+                if license or NOTICE.match(path.name) or rel in ("lib.rs", "src/lib.rs", "build.rs", "README.md"):
+                    raw = tar.extractfile(entry).read()
+                    text = raw.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+                    if text.strip():
+                        kind = "license" if license else "notice" if NOTICE.match(path.name) else "source"
+                        # Some Cargo archives contain a path in place of a symlink.
+                        if license and re.fullmatch(r"(?:\.\.?/)+[^\s]+", text.strip()):
+                            kind = "pointer"
+                        texts[rel] = dict(path=rel, kind=kind, text=text)
+    return texts, vcs
+
+
+def embedded_notices(texts):
+    for rel in ("lib.rs", "src/lib.rs", "build.rs"):
+        header = []
+        for line in texts.get(rel, {}).get("text", "").splitlines():
+            if not line.startswith("//"):
+                break
+            header.append(line)
+        text = "\n".join(header)
+        if re.search(r"copyright|SPDX-License-Identifier", text, re.I):
+            yield rel + " (header)", text
+    section = re.search(r"^#{1,3} +licen[cs]es? *\n.*?(?=^#{1,3} |\Z)",
+                        texts.get("README.md", {}).get("text", ""), re.I | re.S | re.M)
+    if section:
+        yield "README.md (license section)", section[0].rstrip()
+
+
+def supplement(item, vcs, manifest, directory):
+    name = f"{item['name']}-{item['version']}"
+    spec = manifest["packages"].get(name)
+    repo = (item["repository"] or "").split("/tree/")[0].rstrip("/")
+    if not spec or (item["checksum"], item["license"], repo, vcs.get("sha1"), vcs.get("dirty", False)) != (
+            spec["checksum"], spec["license"], "https://github.com/" + spec["repo"],
+            spec.get("revision"), spec.get("dirty", False)):
+        raise ValueError(f"Missing or stale notice attribution for {name}")
+    if vcs.get("dirty"):
+        item["vcs_dirty"] = True
+    for group, source, rev, kind in (
+        ("files", repo, spec.get("revision"), "upstream"),
+        ("reference", "https://github.com/spdx/license-list-data", manifest["spdx_revision"], "reference"),
+    ):
+        for path, digest in sorted(spec.get(group, {}).items()):
+            if (not re.fullmatch("[0-9a-f]{40}", rev or "") or not re.fullmatch("[0-9a-f]{64}", digest)
+                    or not re.fullmatch(r"[\w.+-]+(?:/[\w.+-]+)*", path) or ".." in path.split("/")):
+                raise ValueError(f"Invalid notice source for {name}")
+            file = directory / "texts" / (digest + ".txt")
+            if not file.resolve().is_relative_to(directory.resolve()):
+                raise ValueError(f"Escaped notice path for {name}")
+            raw = file.read_bytes()
+            if not raw.strip() or hashlib.sha256(raw).hexdigest() != digest:
+                raise ValueError(f"Notice checksum mismatch for {name}: {path}")
+            item["notices"].append(dict(path=path, kind=kind, sha256=digest,
+                                        url=f"{source}/blob/{rev}/{path}", text=raw.decode("utf-8")))
+    if not any(n["kind"] in ("upstream", "reference") for n in item["notices"]):
+        raise ValueError(f"No supplemental text for {name}")
+
+
+def collect(package, checksum, manifest):
+    fields = ("name", "version", "source", "repository", "authors", "license")
+    item = {field: package[field] for field in fields}
+    texts, vcs = read_archive(package, checksum)
+    entries = [v for k, v in sorted(texts.items()) if v["kind"] != "source"]
+    found = any(n["kind"] == "license" for n in entries)
+    item.update(checksum=checksum, used_by=[], notices=entries, license_file_found=found)
+    if not found:
+        entries.extend(dict(path=path, kind="excerpt", text=text) for path, text in embedded_notices(texts))
+        supplement(item, vcs, manifest, SUPPLEMENTS)
+    return item
 
 
 def generate(out):
+    supplements = json.loads((SUPPLEMENTS / "manifest.json").read_bytes())
     unique = {}
     for crate in CRATES:
         for package, checksum in dependencies(ROOT / "native" / crate):
             key = (package["name"], package["version"], package["source"])
             if key not in unique:
-                fields = ("name", "version", "source", "repository", "authors", "license")
-                item = {field: package[field] for field in fields}
-                item.update(checksum=checksum, used_by=[], notices=notices(package))
-                item["license_file_found"] = any(n["kind"] == "license" for n in item["notices"])
-                unique[key] = item
+                unique[key] = collect(package, checksum, supplements)
             if checksum != unique[key]["checksum"]:
                 raise ValueError(f"Lockfiles disagree for {key}")
             unique[key]["used_by"].append("forge-" + crate)
     packages = [unique[key] for key in sorted(unique)]
     missing = [f"{p['name']} {p['version']}" for p in packages if not p["license_file_found"]]
+    unused = supplements["packages"].keys() - {f"{p['name']}-{p['version']}" for p in packages
+                                               if not p["license_file_found"]}
+    if unused:
+        raise ValueError(f"Unused notice records: {sorted(unused)}")
     lines = ["Forge | Third-party Rust notices", f"Target: {TARGET}",
              f"Dependency edges: {EDGES}", f"Packages: {len(packages)}",
-             f"Packages without a local license file: {len(missing)}", *missing]
+             f"Packages requiring supplemental texts: {len(missing)}", *missing]
     for p in packages:
         lines += ["", "=" * 76, f"{p['name']} {p['version']}",
                   "Used by: " + ", ".join(p["used_by"]), "Source: " + p["source"],
                   "Repository: " + (p["repository"] or "(unspecified)"),
                   "Authors: " + (", ".join(p["authors"]) or "(unspecified)"),
-                  "License expression: " + (p["license"] or "(unspecified)")]
-        if not p["license_file_found"]:
-            lines.append("NO LOCAL LICENSE FILE FOUND. Any excerpts below are for attribution.")
+                  "License expression: " + (p["license"] or "(unspecified)"),
+                  "Cargo archive SHA-256: " + p["checksum"]]
+        if p.get("vcs_dirty"):
+            lines.append("Cargo records uncommitted changes when packaged. The revision is a reference.")
         for item in p["notices"]:
-            lines.extend(["", "--- " + item["path"] + " ---", item["text"]])
+            lines.extend(["", f"--- {item['kind']}: {item['path']} ---"])
+            if "url" in item:
+                lines += [item["url"], "SHA-256: " + item["sha256"]]
+            lines.append(item["text"])
     text = ("\n".join(lines) + "\n").encode("utf-8")
     manifest = {"target": TARGET, "edges": EDGES.split(","), "packages": packages,
                 "missing_license_files": missing, "notices_sha256": hashlib.sha256(text).hexdigest()}
@@ -143,13 +196,34 @@ def generate(out):
     return manifest
 
 
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def review(out):
+    """Fingerprint the resolved document and its inputs for portable checks."""
+    return {"target": TARGET, "inventory": digest(out / "rust-dependencies.json"),
+            "supplements": digest(SUPPLEMENTS / "manifest.json"),
+            "locks": {name: digest(ROOT / "native" / name / "Cargo.lock") for name in CRATES}}
+
+
+def verify_rust(out):
+    if review(out) != json.loads((SUPPLEMENTS / "review.json").read_bytes()):
+        raise ValueError("Unreviewed Rust inventory or lockfiles. Regenerate and review tools/notices.py output.")
+    manifest = json.loads((out / "rust-dependencies.json").read_bytes())
+    if manifest["notices_sha256"] != digest(out / "RUST-NOTICES.txt"):
+        raise ValueError("Invalid RUST-NOTICES.txt digest")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True)
-    result = generate(parser.parse_args().out)
+    out = parser.parse_args().out
+    result = generate(out)
+    print(json.dumps(review(out), indent=2))
     print(f"Rust notices: {len(result['packages'])} packages ({TARGET}).")
     if result["missing_license_files"]:
-        print("No local license file: " + ", ".join(result["missing_license_files"]), file=sys.stderr)
+        print("Supplemented from pinned sources: " + ", ".join(result["missing_license_files"]))
 
 
 if __name__ == "__main__":

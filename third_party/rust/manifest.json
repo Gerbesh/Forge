@@ -1,0 +1,238 @@
+{
+  "spdx_revision": "8a04f0303d95c4f932210b118588c662665bd383",
+  "packages": {
+    "codespan-reporting-0.11.1": {
+      "checksum": "3538270d33cc669650c4b093848450d380def10c331d38c768e34cac80576e6e",
+      "license": "Apache-2.0",
+      "revision": "fd389a13f5bb6d625b71e2e4694b26e127f393f9",
+      "files": {
+        "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      },
+      "repo": "brendanzab/codespan"
+    },
+    "gl_generator-0.14.0": {
+      "checksum": "1a95dfc23a2b4a9a2f5ab41d194f8bfda3cabec42af4e39f08c339eb2a0c124d",
+      "license": "Apache-2.0",
+      "revision": "ea503e8d5fb6d73c6030e6191ce738cd3bf3433e",
+      "files": {
+        "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+      },
+      "repo": "brendanzab/gl-rs"
+    },
+    "gpu-alloc-0.6.2": {
+      "checksum": "45cf04b2726f02df5508c6de726acdc90cdf97ac771a9a0ffd8ba10a6e696bf9",
+      "license": "MIT OR Apache-2.0",
+      "revision": "61020bdcb4eb04fca6bbf748aeb9570e859236e0",
+      "files": {
+        "COPYING": "12121dfa588677007848ab922a45a1e3248868f6ff063598fceb3141d7897314",
+        "license/APACHE": "58317934bf818c379e4215fad7e8dfb6812edff32c9557b8b039343f69711e08",
+        "license/MIT": "f774bf68151714985324d90adbd59e8f271b7ba518608d871b6ba16464692879"
+      },
+      "repo": "zakarumych/gpu-alloc",
+      "reference": {
+        "text/Apache-2.0.txt": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+      }
+    },
+    "gpu-alloc-types-0.3.1": {
+      "checksum": "b2bbed164dd10ed526c2e4fe3e721ca4a71c61730e5aafac6844b417b3227058",
+      "license": "MIT OR Apache-2.0",
+      "revision": "7ddd1fe576fcfc503347eb97e476a47581479f22",
+      "files": {
+        "COPYING": "12121dfa588677007848ab922a45a1e3248868f6ff063598fceb3141d7897314",
+        "license/APACHE": "58317934bf818c379e4215fad7e8dfb6812edff32c9557b8b039343f69711e08",
+        "license/MIT": "f774bf68151714985324d90adbd59e8f271b7ba518608d871b6ba16464692879"
+      },
+      "repo": "zakarumych/gpu-alloc",
+      "reference": {
+        "text/Apache-2.0.txt": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+      }
+    },
+    "gpu-descriptor-0.3.2": {
+      "checksum": "b89c83349105e3732062a895becfc71a8f921bb71ecbbdd8ff99263e3b53a0ca",
+      "license": "MIT OR Apache-2.0",
+      "revision": "bb28b4e55b742e0ea3e7a0968e7ee6287ba0e06a",
+      "files": {
+        "COPYING": "f72143f7e9d9fb8bd336b139fa22f825a299591c29f2f7338c5566347b137613",
+        "license/APACHE": "6bec8c944a6d4251be50ac86bb4ca360bcce5aea472505dee2800e160bf1cdbf",
+        "license/MIT": "5226e27d5fbc683db56c52853cdb9d15b69abadb525a60f95c862c2dbd77cdc8"
+      },
+      "repo": "zakarumych/gpu-descriptor",
+      "reference": {
+        "text/Apache-2.0.txt": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+      }
+    },
+    "gpu-descriptor-types-0.2.0": {
+      "checksum": "fdf242682df893b86f33a73828fb09ca4b2d3bb6cc95249707fc684d27484b91",
+      "license": "MIT OR Apache-2.0",
+      "revision": "9f2fb9546591322e7b77ee1e79385e01effd85e4",
+      "files": {
+        "COPYING": "f72143f7e9d9fb8bd336b139fa22f825a299591c29f2f7338c5566347b137613",
+        "license/APACHE": "6bec8c944a6d4251be50ac86bb4ca360bcce5aea472505dee2800e160bf1cdbf",
+        "license/MIT": "5226e27d5fbc683db56c52853cdb9d15b69abadb525a60f95c862c2dbd77cdc8"
+      },
+      "repo": "zakarumych/gpu-descriptor",
+      "reference": {
+        "text/Apache-2.0.txt": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+      }
+    },
+    "hexf-parse-0.2.1": {
+      "checksum": "dfa686283ad6dd069f105e5ab091b04c62850d3e4cf5d67debad1933f55023df",
+      "license": "CC0-1.0",
+      "revision": "4225763d744183d720f575ae96d04161b4d08ea0",
+      "reference": {
+        "text/CC0-1.0.txt": "a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499"
+      },
+      "repo": "lifthrasiir/hexf"
+    },
+    "khronos_api-3.1.0": {
+      "checksum": "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc",
+      "license": "Apache-2.0",
+      "revision": "f150967b1c44ae888e6676f93f639ebc82771bdc",
+      "files": {
+        "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+      },
+      "repo": "brendanzab/gl-rs"
+    },
+    "mlua-sys-0.6.8": {
+      "checksum": "380c1f7e2099cafcf40e51d3a9f20a346977587aa4d012eae1f043149a728a93",
+      "license": "MIT",
+      "revision": "31efd0cf727c3aee0b733a8dedac024589e1700c",
+      "files": {
+        "LICENSE": "63b61a30d3e3abcfcb1bda4b99f4eea9fdb7d6ab05fbc513461fef6cf89baf29"
+      },
+      "repo": "mlua-rs/mlua"
+    },
+    "naga-24.0.0": {
+      "checksum": "e380993072e52eef724eddfcde0ed013b0c023c3f0417336ed041aa9f076994e",
+      "license": "MIT OR Apache-2.0",
+      "revision": "dc1e50e08cd4a5c8d6c3e8a180e93535d40bec4a",
+      "files": {
+        "LICENSE.APACHE": "a6cba85bc92e0cff7a450b1d873c0eaa2e9fc96bf472df0247a26bec77bf3ff9",
+        "LICENSE.MIT": "c7fea58d1cfe49634cd92e54fc10a9d871f4b275321a4cd8c09e449122caaeb4"
+      },
+      "repo": "gfx-rs/wgpu"
+    },
+    "nalgebra-macros-0.2.2": {
+      "checksum": "254a5372af8fc138e36684761d3c0cdb758a4410e938babcff1c860ce14ddbfc",
+      "license": "Apache-2.0",
+      "repo": "dimforge/nalgebra",
+      "reference": {
+        "text/Apache-2.0.txt": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+      }
+    },
+    "profiling-1.0.18": {
+      "checksum": "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5",
+      "license": "MIT OR Apache-2.0",
+      "revision": "8271551172eb6fa4cba47369aedd93790c623df9",
+      "files": {
+        "LICENSE-APACHE": "10d30a673cd5e9349bdc02aeb48f14b3386d27d0da32df8f0a555d4aa16aa551",
+        "LICENSE-MIT": "c8167fdeeed46d3f244d3f85c5bf998ce889343691c32be2c61a8bc4b5c08333"
+      },
+      "repo": "aclysma/profiling"
+    },
+    "spirv-0.3.0+sdk-1.3.268.0": {
+      "checksum": "eda41003dc44290527a59b13432d4a0379379fa074b70174882adfbdfd917844",
+      "license": "Apache-2.0",
+      "revision": "e91a5debc10c395b36db7721dfff6326d697a1e2",
+      "files": {
+        "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+      },
+      "repo": "gfx-rs/rspirv"
+    },
+    "wasm-encoder-0.224.1": {
+      "checksum": "1ab7a13a23790fe91ea4eb7526a1f3131001d874e3e00c2976c48861f2e82920",
+      "license": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+      "revision": "0155f1a43c5029f410a248cd58fdb7ba50866de6",
+      "files": {
+        "LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+        "LICENSE-Apache-2.0_WITH_LLVM-exception": "268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5",
+        "LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+      },
+      "repo": "bytecodealliance/wasm-tools"
+    },
+    "wasmi-0.40.0": {
+      "checksum": "a19af97fcb96045dd1d6b4d23e2b4abdbbe81723dbc5c9f016eb52145b320063",
+      "license": "MIT/Apache-2.0",
+      "revision": "f384f288a149625dc7fc29bcd686f8bca3ee71c0",
+      "dirty": true,
+      "files": {
+        "LICENSE-APACHE": "f031c1608e4a19e8cbcc3394cdba838067e79189610227459e8ffcd669e6f52d",
+        "LICENSE-MIT": "172bc1497507c1c363496bc23b0f16de8fa8e94befa85db6c8d9fa790e0a8657"
+      },
+      "repo": "wasmi-labs/wasmi"
+    },
+    "wasmi_collections-0.40.0": {
+      "checksum": "e80d6b275b1c922021939d561574bf376613493ae2b61c6963b15db0e8813562",
+      "license": "MIT/Apache-2.0",
+      "revision": "f384f288a149625dc7fc29bcd686f8bca3ee71c0",
+      "files": {
+        "LICENSE-APACHE": "f031c1608e4a19e8cbcc3394cdba838067e79189610227459e8ffcd669e6f52d",
+        "LICENSE-MIT": "172bc1497507c1c363496bc23b0f16de8fa8e94befa85db6c8d9fa790e0a8657"
+      },
+      "repo": "wasmi-labs/wasmi"
+    },
+    "wasmi_core-0.40.0": {
+      "checksum": "3a8c51482cc32d31c2c7ff211cd2bedd73c5bd057ba16a2ed0110e7a96097c33",
+      "license": "MIT/Apache-2.0",
+      "revision": "f384f288a149625dc7fc29bcd686f8bca3ee71c0",
+      "files": {
+        "LICENSE-APACHE": "f031c1608e4a19e8cbcc3394cdba838067e79189610227459e8ffcd669e6f52d",
+        "LICENSE-MIT": "172bc1497507c1c363496bc23b0f16de8fa8e94befa85db6c8d9fa790e0a8657"
+      },
+      "repo": "wasmi-labs/wasmi"
+    },
+    "wasmi_ir-0.40.0": {
+      "checksum": "6e431a14c186db59212a88516788bd68ed51f87aa1e08d1df742522867b5289a",
+      "license": "MIT/Apache-2.0",
+      "revision": "f384f288a149625dc7fc29bcd686f8bca3ee71c0",
+      "files": {
+        "LICENSE-APACHE": "f031c1608e4a19e8cbcc3394cdba838067e79189610227459e8ffcd669e6f52d",
+        "LICENSE-MIT": "172bc1497507c1c363496bc23b0f16de8fa8e94befa85db6c8d9fa790e0a8657"
+      },
+      "repo": "wasmi-labs/wasmi"
+    },
+    "wasmparser-0.221.3": {
+      "checksum": "d06bfa36ab3ac2be0dee563380147a5b81ba10dd8885d7fbbc9eb574be67d185",
+      "license": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+      "revision": "1b2c8585415dde926134e57b0d1e6a4c9438abe3",
+      "files": {
+        "LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+        "LICENSE-Apache-2.0_WITH_LLVM-exception": "268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5",
+        "LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+      },
+      "repo": "bytecodealliance/wasm-tools"
+    },
+    "wast-224.0.1": {
+      "checksum": "ddf8e902015ff670011613811be3310408d2dba911217eea711aa98c89584aca",
+      "license": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+      "revision": "0155f1a43c5029f410a248cd58fdb7ba50866de6",
+      "files": {
+        "LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+        "LICENSE-Apache-2.0_WITH_LLVM-exception": "268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5",
+        "LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+      },
+      "repo": "bytecodealliance/wasm-tools"
+    },
+    "wat-1.224.0": {
+      "checksum": "71dece6a7dd5bcbcf8d256606c7fb3faa36286d46bf3f98185407719a5ceede2",
+      "license": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+      "revision": "b237793139c81f8cf3b6bd4b7baf3f2c5c8f93f2",
+      "files": {
+        "LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+        "LICENSE-Apache-2.0_WITH_LLVM-exception": "268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5",
+        "LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+      },
+      "repo": "bytecodealliance/wasm-tools"
+    },
+    "wgpu-hal-24.0.4": {
+      "checksum": "f112f464674ca69f3533248508ee30cb84c67cf06c25ff6800685f5e0294e259",
+      "license": "MIT OR Apache-2.0",
+      "revision": "993fc39b07e8a4418a15043265298d7bc016d059",
+      "files": {
+        "LICENSE.APACHE": "a6cba85bc92e0cff7a450b1d873c0eaa2e9fc96bf472df0247a26bec77bf3ff9",
+        "LICENSE.MIT": "c7fea58d1cfe49634cd92e54fc10a9d871f4b275321a4cd8c09e449122caaeb4"
+      },
+      "repo": "gfx-rs/wgpu"
+    }
+  }
+}
