@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Forge;
 
@@ -20,6 +22,31 @@ public sealed class GameContent
         Locale=locale;
         this.labels=labels;
     }
+
+    static readonly JsonSerializerOptions Documents = new()
+    {
+        PropertyNamingPolicy=JsonNamingPolicy.CamelCase, AllowDuplicateProperties=false,
+        UnmappedMemberHandling=JsonUnmappedMemberHandling.Disallow, RespectRequiredConstructorParameters=true,
+        RespectNullableAnnotations=true
+    };
+
+    /// <summary>Strict JSON shared across worlds owned by the same installed version.</summary>
+    public T Document<T>(string relative) where T:class
+    {
+        ResourceGraph.Local(Root,relative,true);
+        return Resource(relative, path =>
+        {
+            try
+            {
+                using var input=File.OpenRead(path);
+                return JsonSerializer.Deserialize<T>(input,Documents) ??
+                    throw new InvalidDataException($"Empty resource: {relative}");
+            }
+            catch (JsonException ex) { throw new InvalidDataException($"{relative}: {ex.Message}",ex); }
+        });
+    }
+
+    public T Document<T>(ResourceReference reference) where T:class => Document<T>(reference.Path);
 
     public T Resource<T>(string relative, Func<string,T> load) where T:class
     {

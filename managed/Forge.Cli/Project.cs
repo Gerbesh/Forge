@@ -27,7 +27,7 @@ internal sealed class Project : IDisposable
     internal StudioDesign Design { get; }
     readonly AssemblyLoadContext moduleContext = new("Forge.Game", isCollectible: true);
     public void Dispose() => moduleContext.Unload();
-    public static readonly string[] ContentFolders = ["entities", "worlds", "materials", "assets", "shaders", "localization", "ui", "scenarios", "mods"];
+    public static IReadOnlyList<string> ContentFolders => ResourceGraph.RuntimeAreas;
     public static string Default => File.Exists("game.toml") ? Directory.GetCurrentDirectory() :
         File.Exists(Path.Combine(Home, "game.toml")) ? Home :
         Directory.Exists(Path.Combine(Home, "..", "..", "samples", "depot")) ? Path.GetFullPath(Path.Combine(Home, "..", "..", "samples", "depot")) :

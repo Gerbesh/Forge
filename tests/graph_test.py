@@ -19,6 +19,40 @@ def main():
             count+=1
             return invoke(*args,'--session',f'check{count}',project=project,ok=ok)
 
+        rack=do('context','depot.rack')
+        assert {e['kind']:e['status'] for e in rack['resources']}=={
+            'modelSource':'located','placement':'located','geometry':'located'}
+        model=project/'models/rack.glb'
+        side=project/'models/rack.glb.forge.json'
+        geometry=project/'assets/rack/geometry.bin'
+        for file in (model,side,geometry):
+            data=file.read_bytes()
+            if file==side:
+                info=json.loads(data)
+                side.write_text(json.dumps(info,indent=2))
+                assert do('validate')['resourceEdges']>=3
+                info['pivot']='other'
+                file.write_text(json.dumps(info))
+            else:
+                file.write_bytes(data+b'!')
+            error=do('validate',ok=False)['error']
+            assert 'stale' in error and file.name in error,error
+            assert 'repack' in do('build','windows','--dev',ok=False)['error']
+            file.write_bytes(data)
+        original_side=side.read_bytes()
+        side.unlink()
+        assert 'missing placement' in do('validate',ok=False)['error']
+        assert do('context','depot.rack')['testSelection']=='runFullSuite'
+        side.write_bytes(original_side)
+
+        packed=Path(do('build','windows','--dev')['exe']).parent
+        assert not (packed/'models').exists()
+        assert invoke('validate',project=packed)['resourceEdges']>=3
+        installed=invoke('context','depot.rack',project=packed)
+        assert installed['coverage']['packaged'] and not installed['coverage']['errors']
+        assert {e['kind']:e['status'] for e in installed['resources']}=={
+            'modelSource':'notPackaged','placement':'notPackaged','geometry':'located'}
+
         original=do('context','depot.courier')
         assert original['entity']['id']==7
         assert {(edge['kind'],edge['symbol']) for edge in original['links']} >= {

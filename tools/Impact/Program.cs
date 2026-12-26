@@ -63,6 +63,7 @@ object Query(string sdk,string root,string mode,string query)
     // Resolve() reports query-local gaps, so an invalid earlier key cannot taint later requests.
     graph.Gaps.Clear();
     graph.Gaps.UnionWith(cache.Value.CompilerGaps);
+    graph.Gaps.UnionWith(index.Resources.Errors);
     var catalog = new SortedDictionary<string,Entry>(StringComparer.Ordinal);
     foreach (var (name,item) in index.Entities)
     {
@@ -89,8 +90,7 @@ object Query(string sdk,string root,string mode,string query)
         foreach (var related in entry.Item.Related)
             if (!catalog.ContainsKey(related)) graph.Gaps.Add("Unknown relation "+key+" -> "+related);
         if (mode!="--file" && key!=query) continue;
-        var via = graph.Walk(entry.Links);
-        foreach (var file in index.Shared) via.TryAdd(new Site(file),null);
+        var via = graph.Walk(entry.Links.Concat(index.Shared.Select(file=>new Site(file))), index.Resources);
         if (mode=="--context")
         {
             var dependencies=via.Keys.Select(x=>x.File).Distinct().Order(StringComparer.Ordinal).ToArray();
@@ -121,12 +121,13 @@ object Query(string sdk,string root,string mode,string query)
         .ThenBy(g=>g,StringComparer.Ordinal).ToArray();
     return new {
         version, binding, sdkVersion, mode, query, files=paths.Count, sources=index.Sources.Count, members=graph.Edges.Count,
-        edges=graph.Edges.Values.Sum(x=>x.Count), entities=results, tests=candidates,
+        edges=graph.Edges.Values.Sum(x=>x.Count)+index.Resources.EdgeCount,
+        resourceEdges=index.Resources.EdgeCount, entities=results, tests=candidates,
         testSelection=graph.Gaps.Count!=0 || candidates.Count==0 ? "runFullSuite" : "declaredCandidates",
         gapCount=diagnostics.Length,gaps=mode=="--context"?diagnostics.Take(8):diagnostics,
         scope=index.External ?
             "Source adapter: combined C# sources, explicit links and embedded resources. Build tasks and runtime dispatch are not executed." :
-            "Static C# members, catalog, common runtime files and constant GameContent.Resource paths. Dynamic behavior and custom builds require full testing."
+            "Static C# members, catalog, common files, constant GameContent paths, JSON links and mesh manifests. Dynamic behavior and custom builds require full testing."
     };
 }
 static List<Site> Trace(Dictionary<Site,Site?> via, Site last)

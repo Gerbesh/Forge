@@ -105,7 +105,8 @@ internal sealed class SourceGraph(SourceIndex project)
             {
                 if (model.GetSymbolInfo(node).Symbol is IMethodSymbol method)
                 {
-                    if (method.Name=="Resource" && method.ContainingType?.ToDisplayString()=="Forge.GameContent")
+                    if (method.Name is "Resource" or "Document" && method.ContainingType?.ToDisplayString()=="Forge.GameContent" &&
+                        method.Parameters[0].Type.SpecialType==SpecialType.System_String)
                         Resource(model,invocation,from);
                     if (project.External && method.Name=="GetManifestResourceStream" &&
                         method.ContainingType?.ToDisplayString()=="System.Reflection.Assembly")
@@ -160,15 +161,23 @@ internal sealed class SourceGraph(SourceIndex project)
     }
 
     // Breadth first, so each returned witness is a shortest path from a declared entry point.
-    public Dictionary<Site,Site?> Walk(IEnumerable<Site> starts)
+    public Dictionary<Site,Site?> Walk(IEnumerable<Site> starts, ResourceGraph resources)
     {
         var via = new Dictionary<Site,Site?>();
         var pending = new Queue<Site>();
         foreach (var s in starts) if (via.TryAdd(s,null)) pending.Enqueue(s);
         while (pending.TryDequeue(out var current))
+        {
+            if (current.Symbol==null)
+                foreach (var edge in resources.Direct(current.File))
+                {
+                    var child=new Site(edge.Target);
+                    if (via.TryAdd(child,current)) pending.Enqueue(child);
+                }
             if (Edges.TryGetValue(current,out var next))
                 foreach (var s in next.OrderBy(s=>s.File,StringComparer.Ordinal).ThenBy(s=>s.Line).ThenBy(s=>s.Column))
                     if (via.TryAdd(s,current)) pending.Enqueue(s);
+        }
         return via;
     }
 }

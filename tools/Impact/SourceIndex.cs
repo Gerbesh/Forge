@@ -26,6 +26,18 @@ internal sealed class SourceIndex(string root)
     internal readonly SortedSet<string> Gaps = new(StringComparer.Ordinal);
     readonly HashSet<string> projects = new(StringComparer.Ordinal);
     internal bool External => Files.ContainsKey(Manifest);
+    internal ResourceGraph Resources { get; private set; } = null!;
+
+    SourceIndex WithResources()
+    {
+        Resources=new ResourceGraph(root,external:External);
+        var roots=External
+            ? Entities.Values.SelectMany(e=>e.Links.Values).SelectMany(x=>x).Select(x=>x.Split('#',2)[0])
+            : Files.Keys.Where(p=>ResourceGraph.RuntimeAreas.Contains(p.Split('/')[0]) && !Entities.ContainsKey(p));
+        Resources.Scan(roots.Where(p=>Files.ContainsKey(p) && p.Contains('/')));
+        foreach (var (name,digest) in Resources.Files) Files[name]=digest;
+        return this;
+    }
 
     internal static string Digest(string path)
     {
@@ -177,7 +189,7 @@ internal sealed class SourceIndex(string root)
             foreach (var name in new[]{"code","entities","ui","localization","materials","assets","worlds","shaders","scenarios","mods","models","animations","saves","tests"})
                 if (Directory.Exists(index.Local(name))) index.Walk(name);
             index.Shared.UnionWith(new[]{"game.toml","Game.csproj","shaders/grade.wgsl","materials/lighting.json","ui/order.json"}.Where(index.Files.ContainsKey));
-            return index;
+            return index.WithResources();
         }
 
         var spec=JsonSerializer.Deserialize<Layout>(index.Read(Manifest),Formats);
@@ -201,6 +213,6 @@ internal sealed class SourceIndex(string root)
                 var file=reference.Split('#',2)[0];
                 if (!index.Files.ContainsKey(file) && File.Exists(index.Local(file))) index.Add(file);
             }
-        return index;
+        return index.WithResources();
     }
 }

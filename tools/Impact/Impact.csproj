@@ -9,6 +9,7 @@
     <CompilerDir>$(MSBuildSDKsPath)/../Roslyn/bincore</CompilerDir>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../managed/Forge.SDK/ResourceGraph.cs" Link="Common/ResourceGraph.cs" />
     <Reference Include="Microsoft.CodeAnalysis" HintPath="$(CompilerDir)/Microsoft.CodeAnalysis.dll" />
     <Reference Include="Microsoft.CodeAnalysis.CSharp" HintPath="$(CompilerDir)/Microsoft.CodeAnalysis.CSharp.dll" />
   </ItemGroup>

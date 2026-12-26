@@ -158,7 +158,7 @@ def main():
             project.mkdir()
             for name in ('Game.dll','game.toml'):
                 shutil.copy2(player/name,project/name)
-            for name in ('entities','worlds','materials','assets','shaders','localization','ui','scenarios','mods'):
+            for name in ('entities','worlds','materials','assets','shaders','localization','ui','scenarios','mods','animations'):
                 if (player/name).is_dir():
                     shutil.copytree(player/name,project/name)
         shutil.copytree(EXE.parent/'templates', root/'Studio/templates')

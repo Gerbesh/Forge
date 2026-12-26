@@ -14,7 +14,7 @@ import uuid
 
 
 ROOT = Path(__file__).resolve().parents[1]
-AREAS = ("entities", "worlds", "materials", "assets", "shaders", "localization", "ui", "scenarios", "mods")
+AREAS = ("entities", "worlds", "materials", "assets", "shaders", "localization", "ui", "scenarios", "mods", "animations")
 
 
 def check(ok, message):
@@ -54,7 +54,7 @@ def project_copy(source, destination):
     files = ("game.toml", "Game.csproj") if (source / "Game.csproj").is_file() else ("game.toml", "Game.dll")
     for filename in files:
         shutil.copyfile(source / filename, destination / filename)
-    for area in (*AREAS, "code"):
+    for area in (*AREAS, "code", "models"):
         if (source / area).is_dir():
             shutil.copytree(source / area, destination / area)
     return tomllib.loads((destination / "game.toml").read_text(encoding="utf-8-sig"))["game"]

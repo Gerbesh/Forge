@@ -83,13 +83,18 @@ internal static class Program
             if (cfg.InspectPixel) return Print(Frames.Pixel(state, cfg));
             var p = new Project(root, Preferences.From(cfg));
             if (cfg.Op=="support" && cfg[1]=="verify") return Print(Diagnostics.Verify(p,cfg[2]));
-            if (cfg.Op == "validate") { p.Design.Validate(p.Create()); return Print(ProjectGraph.Validate(root)); }
+            if (cfg.Op == "validate")
+            {
+                var report = ProjectGraph.Validate(root);
+                p.Design.Validate(p.Create());
+                return Print(report);
+            }
             if (cfg.Op == "ui-check") { p.Design.Validate(p.Create()); return Print(new { ok = true, locales = new[] { "ru", "en" }, screen = "order", design = p.Design.Report }); }
             if (cfg.Op == "build")
             {
                 if (cfg[1] != "windows") throw new NotSupportedException("Only windows-x64 available");
-                p.Design.Validate(p.Create());
                 if (Directory.Exists(Path.Combine(root, "entities"))) ProjectGraph.Validate(root);
+                p.Design.Validate(p.Create());
                 return Print(p.Package(cfg.Has("dev")));
             }
             Directory.CreateDirectory(state);

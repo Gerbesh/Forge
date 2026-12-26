@@ -48,6 +48,25 @@ def main():
         stats[project]={k:data[k] for k in ('files','members','edges','version','testSelection','gaps')}
         stats[project]['affected']=[e['key'] for e in data['entities']]
 
+    with tempfile.TemporaryDirectory(dir=ROOT/'.work',prefix='Forge models ') as folder:
+        project=Path(folder)/'game'
+        shutil.copytree(ROOT/'samples/depot',project,ignore=shutil.ignore_patterns('dist','bin','obj','.forge'))
+        manifest='assets/rack/manifest.json'
+        for path in ('models/rack.glb','models/rack.glb.forge.json'):
+            hit=query(project,'--file',path)
+            assert [e['key'] for e in hit['entities']]==['depot.rack']
+            assert [s['file'] for s in hit['entities'][0]['dependencies'][0]['witness']]==[manifest,path]
+        src=project/'models/rack.glb'
+        data=src.read_bytes()
+        stamp=src.stat().st_mtime_ns
+        src.write_bytes(data[:-1]+bytes([data[-1]^1]))
+        os.utime(src,ns=(stamp,stamp))
+        changed=query(project,'--file','models/rack.glb')
+        assert changed['version']!=hit['version'] and any('stale modelSource' in g for g in changed['gaps'])
+        src.unlink()
+        missing=query(project,'--file','models/rack.glb')
+        assert missing['entities'][0]['key']=='depot.rack' and any('missing modelSource' in g for g in missing['gaps'])
+
     with tempfile.TemporaryDirectory(dir=ROOT/'.work',prefix='Forge impact ') as folder:
         project=Path(folder)
         for area in ('entities','code','scenarios'):

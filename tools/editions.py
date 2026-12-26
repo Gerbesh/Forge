@@ -21,7 +21,7 @@ CONFIG = ROOT/"samples/editions"
 PLATFORM = "windows-x64"
 MODULES = {"player": "ForgePlayer.exe", "dotnet": "coreclr.dll",
            "core": "forge_core.dll", "wgpu": "forge_renderer.dll"}
-AREAS = ("entities", "worlds", "materials", "assets", "shaders", "localization", "ui", "scenarios", "mods")
+AREAS = ("entities", "worlds", "materials", "assets", "shaders", "localization", "ui", "scenarios", "mods", "animations")
 SCHEMA = "forge.editions.v1"
 require = ch.require
 

@@ -29,6 +29,7 @@ internal static class ProjectGraph
         public readonly Dictionary<string, Node> Nodes = new(StringComparer.Ordinal);
         public readonly List<string> Errors = [];
         public readonly List<string> Warnings = [];
+        public ResourceGraph Resources { get; private set; } = null!;
         public readonly bool Packaged = File.Exists(Path.Combine(root, "Game.dll")) &&
             !File.Exists(Path.Combine(root, "Game.csproj")) && !Directory.Exists(Path.Combine(root, "code"));
         readonly Dictionary<string, Dictionary<string, List<int>>> symbols = new(StringComparer.Ordinal);
@@ -149,6 +150,10 @@ internal static class ProjectGraph
                 foreach (var target in n.Definition.Related)
                     if (target == null || !Nodes.ContainsKey(target))
                         Errors.Add($"{n.Source}: related entity '{target}' not found");
+            Resources=new ResourceGraph(root,packaged:Packaged);
+            Resources.Scan(Nodes.Values.SelectMany(n=>n.Links).Where(l=>l.Status=="located").Select(l=>l.Path));
+            foreach (var (path,hash) in Resources.Files) files[path]=hash;
+            Errors.AddRange(Resources.Errors);
             if (Packaged) Warnings.Add("Game.dll build without code/. Source declarations cannot be verified.");
         }
     }
@@ -164,6 +169,7 @@ internal static class ProjectGraph
             index.Version,
             entities = index.Nodes.Count,
             links = index.Nodes.Values.Sum(n => n.Links.Count),
+            resourceEdges = index.Resources.EdgeCount,
             index.Warnings
         };
     }
@@ -185,6 +191,7 @@ internal static class ProjectGraph
             branch,
             tick = game.Tick,
             n.Links,
+            resources = index.Resources.Reachable(n.Links.Select(l=>l.Path)),
             related = e.Related.Select(k => new { key = k, id = k == null ? null : index.Nodes.GetValueOrDefault(k)?.Definition.Id }),
             referencedBy = index.Nodes.Values.Where(other => other.Definition.Related.Contains(e.Key)).Select(other => other.Definition.Key),
             tests,
@@ -196,7 +203,7 @@ internal static class ProjectGraph
                 index.Packaged,
                 index.Errors,
                 index.Warnings,
-                scope = "Explicit catalog edges and lexical declaration locations. Dynamic references are not inferred."
+                scope = "Catalog, JSON references, packed mesh inputs and lexical declaration locations. Dynamic references are not inferred."
             }
         };
     }

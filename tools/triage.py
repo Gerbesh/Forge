@@ -14,7 +14,7 @@ import tomllib
 ROOT=Path(__file__).resolve().parents[1]
 GAMES={'depot':{'dispatch','clear','block','move'},'cleanup':{'call','cafe','exit'},'line':{'depart','board','pass'},
        'orbit':{'left','center','right'}}
-AREAS=('entities','worlds','materials','assets','shaders','localization','ui','scenarios','mods')
+AREAS=('entities','worlds','materials','assets','shaders','localization','ui','scenarios','mods','animations')
 LIMIT=8*1024*1024
 
 

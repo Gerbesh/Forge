@@ -1,5 +1,6 @@
 """Verify live source edits, pinned versions, errors and read-only stdio operation."""
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -62,6 +63,37 @@ def main():
                 assert query('entity','line.tram')['result']['structuredContent']['testSelection']=='runFullSuite'
                 source.write_bytes(before)
                 assert query('entity','line.tram',expectedVersion=v1)['result']['structuredContent']['gaps']==[]
+                # All files stay in place while JSON edges change behind a cached compilation.
+                scenario=project/'assets/tram.json'
+                scenario.parent.mkdir(exist_ok=True)
+                entity=project/'entities/tram.json'
+                item=json.loads(entity.read_text(encoding='utf-8'))
+                item['links']['model'].append('assets/tram.json')
+                entity.write_text(json.dumps(item))
+                motion='animations/tram.json'
+                (project/'animations').mkdir(exist_ok=True)
+                (project/motion).write_text(json.dumps({'loop':{'$resource':'assets/tram.json'}}))
+                for name in ('red','sky'):
+                    (project/f'materials/{name}.json').write_text(json.dumps({'clip':{'$resource':motion}}))
+                def link(name):
+                    scenario.write_text(json.dumps({'styles':[{'$resource':name}]}))
+                    return query('entity','line.tram')['result']['structuredContent']
+                red=link('materials/red.json')
+                assert red['resourceEdges']==4 and not red['gaps']
+                stamp=scenario.stat().st_mtime_ns
+                scenario.write_bytes(scenario.read_bytes().replace(b'red',b'sky'))
+                os.utime(scenario,ns=(stamp,stamp))
+                sky=query('file',motion)['result']['structuredContent']
+                assert sky['binding']==red['binding'] and sky['version']!=red['version']
+                witness=sky['entities'][0]['dependencies'][0]['witness']
+                assert [s['file'] for s in witness]==['assets/tram.json','materials/sky.json',motion]
+                assert not query('file','materials/red.json')['result']['structuredContent']['entities']
+                for invalid in ('../escape.json','code/Coast.cs','shaders/missing.wgsl','assets//data.json'):
+                    check=link(invalid)
+                    assert check['gaps'] and check['testSelection']=='runFullSuite',check
+                scenario.write_text(json.dumps({'$resource':motion,'surprise':True}))
+                assert 'single $resource' in query('entity','line.tram')['result']['structuredContent']['gaps'][0]
+                assert link('materials/red.json')['gaps']==[]
                 assert not (project/'.forge').exists() and not (project/'obj').exists()
             finally:
                 child.stdin.close()
