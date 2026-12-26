@@ -323,6 +323,7 @@ $studio = (Resolve-Path .\out\Forge-0.4.0\Studio).Path
 | [tools/migration.md](tools/migration.md) | Проверяемый перенос совместимых записей и возврат старой версии |
 | [tools/scheduler.md](tools/scheduler.md) | Распределение ресурсов между задачами и замеры при одновременной работе |
 | [tools/channel.md](tools/channel.md) | Локальная репетиция обновления и отката |
+| [tools/delivery.md](tools/delivery.md) | Подготовка плеера, подпись, канал на статическом сайте, загрузка изменений и возврат версии |
 | [tools/editions.md](tools/editions.md) | Состав, проверка и упаковка Demo, Full, Playtest и «Полярной смены» |
 | [tools/triage.md](tools/triage.md) | Приём и воспроизведение повторяющихся обращений локально в SQLite |
 | [tools/assets.md](tools/assets.md) | Импорт статического GLB, проверка и подготовка стеллажа с двумя уровнями детализации |
@@ -347,6 +348,8 @@ python tests/portable.py out/Forge-local.zip
 Проверка `source_input_test.py` без флага запускает новый проект из шаблона и проверяет F8, перезагрузку и откат. С флагом `--archive` она распаковывает Studio во временную папку, сверяет файлы четырёх примеров и запускает программу из архива без SDK в PATH. Используйте локальный комплект из той же версии репозитория.
 
 Команды `build` создают новые папки в `dist` проекта. `tools/bundle.py` собирает локальный комплект с записью A/B, проверяет архив и сохраняет SHA-256. Указывайте свободное имя, чтобы сохранить предыдущий выпуск. Ничего не публикуется.
+
+Команда `forge release prepare --package DIR --channel beta` сверяет готовый Windows-плеер с проектом. Отдельная команда `forge publish --channel beta` подписывает манифест и собирает локальный каталог статического сайта. Клиент `forge update install` загружает изменения по HTTPS. [Подготовка ключей, проверка и откат](tools/delivery.md).
 
 [Проверки 0.4.0](docs/VERIFICATION-0.4.md) · [Архив 0.3.0](docs/VERIFICATION-0.3.md) · [Архив 0.2.0](docs/VERIFICATION-0.2.md) · [Архив 0.1.0](docs/VERIFICATION.md) · [Дорожная карта](ROADMAP.md) · [Инструкция для игрока](docs/START.txt) · [Лицензия MIT](LICENSE)
 

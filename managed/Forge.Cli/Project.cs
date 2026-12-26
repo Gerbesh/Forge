@@ -148,7 +148,7 @@ internal sealed class Project : IDisposable
         }
         return output;
     }
-    static Dictionary<string, byte[]> ReadNotices(string from, string exe)
+    internal static Dictionary<string, byte[]> ReadNotices(string from, string exe)
     {
         var folder = Path.Combine(from, "notices");
         var index = File.ReadAllBytes(Path.Combine(folder, "components.json"));

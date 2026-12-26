@@ -16,6 +16,7 @@
     <Compile Include="../Forge.Cli/Program.cs;../Forge.Cli/Project.cs;../Forge.Cli/ProjectGraph.cs;../Forge.Cli/StudioDesign.cs;../Forge.Cli/Profile.cs;../Forge.Cli/Graphics.cs;../Forge.Cli/Reload.cs;../Forge.Cli/Mcp.cs;../Forge.Cli/Diagnostics.cs" Link="Common/%(Filename)%(Extension)" />
     <ProjectReference Include="../Forge.SDK/Forge.SDK.csproj" />
     <Compile Include="../Forge.Cli/ReplayCase.cs" Link="Common/ReplayCase.cs" />
+    <Compile Include="../Forge.Cli/Distribution/*.cs" Link="Common/Distribution/%(Filename)%(Extension)" />
     <EmbeddedResource Include="../../samples/depot/localization/*.json;../../samples/depot/ui/order.json;../../samples/depot/materials/lighting.json">
       <LogicalName>Forge.Default.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>

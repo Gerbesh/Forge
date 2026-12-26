@@ -6,5 +6,6 @@ out/
 **/.forge/
 **/dist/
 *.user
+signing.pem
 .vs/
 **/__pycache__/

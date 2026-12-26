@@ -23,6 +23,11 @@ internal sealed class Args
         }
     }
     public string? Get(string s) => flags.GetValueOrDefault("--" + s);
+    public void Expect(int words, params string[] options)
+    {
+        if (args.Count != words || flags.Keys.Any(key => !options.Contains(key[2..])))
+            throw new ArgumentException($"Unexpected arguments for {Op}. Allowed options: --{string.Join(", --", options)}");
+    }
     public bool Has(string s) => flags.ContainsKey("--" + s);
     public bool Layers => Get("layers") switch
     {
@@ -58,7 +63,8 @@ internal static class Program
             Console.OutputEncoding = new UTF8Encoding(false);
             Console.InputEncoding = new UTF8Encoding(false);
             var cfg = new Args(args);
-            if (cfg.Op == "help") return Print(new { engine = "Forge", commands = Commands.Concat(["ui-check", "ui-preview [--data FILE --state ID --focus ACTION --output FILE]", "video [--ui] [--from N --to N]", "support preview | save | replay FILE [--inputs]", "support review | export --confirm DIGEST [--inputs] [--edition-step N] | verify FILE", "design", "reload --live [--undo]", "compare A B", "capture --ui [--route] [--compare]"]), options = new[] { "--project PATH", "--session NAME", "--locale ru|en", "--light day|dusk|night", "--view color|normals|depth|ao|light", "--layers all", "--bloom on|off", "--shading forward|deferred", "--navigation bfs|astar" } });
+            if (cfg.Op == "help") return Print(new { engine = "Forge", commands = Commands.Concat(Delivery.Help).Concat(["ui-check", "ui-preview [--data FILE --state ID --focus ACTION --output FILE]", "video [--ui] [--from N --to N]", "support preview | save | replay FILE [--inputs]", "support review | export --confirm DIGEST [--inputs] [--edition-step N] | verify FILE", "design", "reload --live [--undo]", "compare A B", "capture --ui [--route] [--compare]"]), options = new[] { "--project PATH", "--session NAME", "--locale ru|en", "--light day|dusk|night", "--view color|normals|depth|ao|light", "--layers all", "--bloom on|off", "--shading forward|deferred", "--navigation bfs|astar" } });
+            if (Delivery.Handles(cfg.Op)) return Print(Delivery.Execute(cfg));
             if (cfg.Op == "doctor") return Print(new
             {
                 engine = "0.4.0",
