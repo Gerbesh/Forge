@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file: data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<link rel="icon" href="data:,">
+<title>Forge · Инспектор кадра</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#10151c;color:#ecf0f5;font:15px/1.45 "Segoe UI",sans-serif}
+header,nav,footer,.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{background:#19212b;border-bottom:1px solid #334053;padding:17px 2vw}
+h1,h2{font-size:18px;line-height:1.35;margin:0}h1 strong{color:#78e1be;letter-spacing:2px;margin-right:18px}
+main{padding:18px 2vw;display:grid;grid-template-columns:minmax(0,1fr) clamp(304px,22vw,420px);gap:22px}
+nav{margin-bottom:16px;gap:6px}button,select{background:#202a38;border:1px solid #374454;border-radius:7px;color:inherit;font:inherit;padding:8px 13px;cursor:pointer}
+button:hover,select:hover{border-color:#9bb2cb}button[aria-pressed=true]{color:#102f28;background:#80e1bd;border-color:#80e1bd;font-weight:600}
+#views{margin-left:auto}#views button{min-width:40px}#step,footer,dt,small,summary{color:#a7bacd}
+small{font-size:13px}#scene{position:relative;background:#080e15;cursor:crosshair;outline-offset:3px;overflow:hidden;border-radius:8px}
+img{position:absolute;display:block;user-select:none}#marker{position:absolute;pointer-events:none;width:24px;height:24px;border:2px solid white;box-shadow:0 0 0 2px #071016,0 1px 5px 3px #10182266;border-radius:50%;transform:translate(-50%,-50%)}
+#marker:after{position:absolute;content:"";background:white;border:1px solid black;border-radius:50%;width:4px;height:4px;left:7px;top:7px}
+footer{margin-top:12px;justify-content:space-between;font-size:14px}
+aside{border-radius:11px;background:#19212b;border:1px solid #334053;padding:18px;min-width:0;align-self:start;max-height:calc(100vh - 106px);overflow:auto}
+aside select{width:100%;margin:12px 0 15px}h2{font-weight:600;overflow-wrap:anywhere}
+dl{display:grid;grid-template-columns:fit-content(45%) minmax(0,1fr);gap:8px 14px;margin:12px 0}
+dt,dd{margin:0;overflow-wrap:anywhere}dd{text-align:right;font-variant-numeric:tabular-nums}
+#pixel{font-family:Consolas,monospace;color:#85e6c6}#notice{color:#ffca88}summary{cursor:pointer;padding:7px 0}
+details,section+section{border-top:1px solid #344051;margin-top:13px;padding-top:10px}
+pre,code{overflow-wrap:anywhere;white-space:pre-wrap;font:13px/1.45 Consolas,monospace;color:#c7e4f2}
+code{display:block;background:#10151c;padding:11px;border-radius:6px;user-select:all;margin-top:14px}
+#swatch{display:inline-block;width:13px;height:13px;border-radius:3px;vertical-align:-1px;margin-right:6px;border:1px solid #ecf0f544}
+@media(max-width:950px){main{grid-template-columns:1fr}aside{max-height:none}#views{margin-left:0}}
+</style>
+<header>
+ <h1><strong>FORGE</strong>Инспектор кадра</h1>
+ <div class="row" id="views" aria-label="Выбор кадра"></div>
+ <span id="step"></span>
+</header>
+<main>
+ <article>
+  <nav id="layers" aria-label="Слои кадра"></nav>
+  <div id="scene" tabindex="0" aria-label="Выбор пикселя мышью или стрелками">
+    <img alt="Кадр игры" draggable="false" id="picture"><div id="marker" hidden></div>
+  </div>
+  <footer><span>Выберите точку мышью. Стрелки сдвигают её на пиксель.</span><span id="pixel"></span></footer>
+ </article>
+ <aside>
+  <label for="entities">Объект в кадре</label>
+  <select id="entities"></select>
+  <div role="status" id="notice"></div>
+  <section><h2 id="title"></h2><dl id="actor"></dl></section>
+  <section><h2>Поверхность</h2><dl id="surface"></dl></section>
+  <details><summary>Наблюдение игры</summary><pre id="observation"></pre></details>
+  <code id="command" title="Запустите из корня проекта"></code>
+ </aside>
+</main>
+<script type="application/json" id="payload">__FORGE_DATA__</script>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const {frames,entity,rows}=JSON.parse($("payload").textContent);
+$("payload").remove();
+const layers={color:"Кадр",objects:"Объекты",depth:"Глубина",normals:"Нормали",light:"Свет",sun:"Солнце",peak:"Яркость"};
+let frame, layer="color", selected, x=0,y=0, request=0, cached;
+const scene=$("scene"), img=$("picture"), controls=$("entities");
+const number=value=>Number.isFinite(value)?Number(value.toFixed(3)):"—";
+const vec=v=>v.map(number).join("  ·  ");
+function add(parent,key,value){
+ if(value==null)return;
+ const dt=document.createElement("dt"), dd=document.createElement("dd");
+ dt.textContent=key;dd.textContent=value;$(parent).append(dt,dd);return dd;
+}
+function button(parent,text,action){
+ const b=document.createElement("button"); b.textContent=text;b.onclick=action;$(parent).append(b);
+}
+function related(label,key){
+ if(!Number.isInteger(key)||key<=0)return;
+ const cell=add("actor",label,"#"+key);
+ const point=frame.pixels[key];
+ if(!point)return;
+ const b=document.createElement("button");
+ b.textContent=(frame.objects[key]?.entity||"Объект")+" · #"+key;
+ b.onclick=()=>{scene.focus();pick(point.x,point.y);};
+ cell.replaceChildren(b);
+}
+function mark(parent,index){
+ [...$(parent).children].forEach((b,i)=>b.setAttribute("aria-pressed",i===index));
+}
+function showLayer(name){
+ layer=name;mark("layers",Object.keys(layers).indexOf(name));
+ const r=name==="color"?{x:0,y:0,width:frame.width,height:frame.height}:frame.viewport;
+ Object.assign(img.style,{left:100*r.x/frame.width+"%",top:100*r.y/frame.height+"%",
+  width:100*r.width/frame.width+"%",height:100*r.height/frame.height+"%"});
+ img.src=frame.images[name];img.alt=layers[name];
+}
+function clearPoint(){
+ ++request;
+ $("marker").hidden=true;
+ for(const name of ["pixel","title","notice","actor","surface","observation","command"])$(name).replaceChildren();
+}
+function choose(i){
+ mark("views",i);frame=frames[i];cached=null;
+ scene.style.aspectRatio=frame.width+"/"+frame.height;
+ $("step").textContent=frame.session+"  /  "+frame.branch+"    ·    Шаг "+frame.tick+"    ·    "+frame.width+" × "+frame.height;
+ showLayer(layer);
+ const keys=Object.keys(frame.pixels).sort((a,b)=>frame.pixels[b].count-frame.pixels[a].count);
+ controls.replaceChildren(new Option("Выбрать точку",""));
+ for(const key of keys){
+  const obj=frame.objects[key]||{};
+  controls.add(new Option((obj.entity||obj.kind||"Объект")+"  ·  #"+key,key));
+ }
+ // Only a game-supplied identity can follow an actor into another view.
+ const match=selected==null?null:keys.find(k=>frame.objects[k]?.entity===selected);
+ if(selected!=null && !match){
+  clearPoint();
+  $("title").textContent=selected;
+  $("notice").textContent="У выбранного объекта нет видимых пикселей в этом кадре.";
+  x=Math.floor(frame.width/2);y=Math.floor(frame.height/2);
+  return;
+ }
+ const point=frame.pixels[match||keys[0]];
+ pick(point?.x??Math.floor(frame.width/2),point?.y??Math.floor(frame.height/2));
+}
+async function strip(f,n){
+ if(cached?.frame===f && cached.index===n)return cached.data;
+ const bin=Uint8Array.from(atob(f.strips[n]),v=>v.charCodeAt(0));
+ const stream=new Blob([bin]).stream().pipeThrough(new DecompressionStream("deflate"));
+ const data=new DataView(await new Response(stream).arrayBuffer());
+ cached={frame:f,index:n,data};return data;
+}
+function half(bits){
+ const e=bits>>10&31,m=bits&1023;
+ return e===31?NaN:(bits&32768?-1:1)*(e===0?m*2**-24:(1+m/1024)*2**(e-15));
+}
+function unproject(f,u,v,z){
+ const p=[2*(u+.5)/f.viewport.width-1,1-2*(v+.5)/f.viewport.height,z,1];
+ const q=p.map((_,j)=>p.reduce((s,n,i)=>s+n*f.inverse[i][j],0));
+ return q.slice(0,3).map(v=>v/q[3]);
+}
+async function pick(px,py){
+ clearPoint();
+ const token=request,f=frame,r=f.viewport;
+ x=Math.min(f.width-1,Math.max(0,px)); y=Math.min(f.height-1,Math.max(0,py));
+ const u=x-r.x,v=y-r.y;
+ $("pixel").textContent="X "+x+"   Y "+y;
+ $("marker").hidden=false;
+ Object.assign($("marker").style,{left:100*(x+.5)/f.width+"%",top:100*(y+.5)/f.height+"%"});
+ $("command").textContent="forge inspect pixel "+x+" "+y+" --project . --session "+f.session+" --frame "+f.frame;
+ let key=0,obs={kind:"background"};
+ try{
+  const ui=f.ui.find(b=>x>=b.x && x<b.x+b.width && y>=b.y && y<b.y+b.height);
+  if(!f.mask && ui)obs={kind:"ui",bounds:ui};
+  else if(u>=0 && u<r.width && v>=0 && v<r.height){
+   const row=Math.floor(v/rows), at=(v%rows)*r.width+u, offset=at*24;
+   const buf=await strip(f,row);
+   if(token!==request)return;
+   const byte=i=>buf.getUint8(offset+i), word=i=>buf.getUint32(offset+i,true);
+   const count=r.width*Math.min(rows,r.height-row*rows);
+   if(f.mask && buf.getUint8(count*24+at))obs={kind:"ui",bounds:ui||{name:"hud",x,y,width:1,height:1}};
+   else if(word(12)!==0){
+    key=word(0);obs=f.objects[key]||{kind:"unassigned"};
+    const z=buf.getFloat32(offset+4,true),rgb=[byte(10),byte(9),byte(8)];
+    const swatch=document.createElement("span");swatch.id="swatch";swatch.style.background="rgb("+rgb.join(",")+")";
+    add("surface","RGB",rgb.join("  ")).prepend(swatch);
+    add("surface","Точка XYZ",vec(unproject(f,u,v,z)));
+    add("surface","Глубина",z.toPrecision(6));
+    add("surface","Нормаль",vec([12,13,14].map(i=>2*byte(i)/255-1)));
+    add("surface","Солнце",byte(15)?Math.round(100*Math.max(0,(byte(15)-128)/127))+"%":"—");
+    const light=[16,18,20,22].map(i=>half(buf.getUint16(offset+i,true)));
+    add("surface","Свет",vec(light.slice(0,3)));add("surface","Пик",number(light[3]));
+   }
+  }
+  controls.value=key?String(key):"";selected=obs.entity||null;
+  $("title").textContent=obs.entity||obs.bounds?.name||obs.kind||"#"+key;
+  $("observation").textContent=JSON.stringify(obs,null,2);
+  add("actor","ID",key||null);add("actor","Состояние",obs.state);add("actor","Роль",obs.role);
+  if(Array.isArray(obs.position))add("actor","Позиция XYZ",vec(obs.position));
+  if(typeof obs.navigation?.blocked==="boolean")add("actor","Блокировка пути",obs.navigation.blocked?"Да":"Нет отметки");
+  if(typeof obs.navigation==="string")add("actor","Маршрут",obs.navigation);
+  related("Мешает движению",obs.blockedBy);
+  related("Кому мешает",obs.blocking);
+  if(typeof obs.reason==="string")add("actor","Причина",obs.reason);
+  if(obs.bounds)add("actor","Размер",obs.bounds.width+" × "+obs.bounds.height);
+  add("actor","Источник",obs.source);
+  if(!$("surface").children.length)add("surface","Слой",obs.kind==="ui"?"Интерфейс":"Фон");
+ }catch(error){if(token===request)$("notice").textContent=error.message;}
+}
+scene.onclick=e=>{
+ const r=scene.getBoundingClientRect();
+ pick(Math.floor((e.clientX-r.left)*frame.width/r.width),Math.floor((e.clientY-r.top)*frame.height/r.height));
+};
+scene.onkeydown=e=>{
+ const d={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[e.key];
+ if(d){e.preventDefault();pick(x+d[0],y+d[1]);}
+};
+controls.onchange=()=>{const p=frame.pixels[controls.value];if(p)pick(p.x,p.y);};
+frames.forEach((f,i)=>button("views","Кадр "+(i+1),()=>choose(i)));
+for(const [id,title] of Object.entries(layers))button("layers",title,()=>showLayer(id));
+selected=entity;choose(0);
+</script>
+</html>
