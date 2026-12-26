@@ -76,8 +76,12 @@ impl Programs {
         if self.modes[index].is_some() {
             return Ok(());
         }
-        device.push_error_scope(ErrorFilter::Validation);
+        self.compile(device, 1 << index, false)
+    }
+
+    pub fn compile(&mut self, device: &Device, mask: u32, parallel: bool) -> Result<(), String> {
         if self.shader.is_none() {
+            device.push_error_scope(ErrorFilter::Validation);
             let shader = device.create_shader_module(ShaderModuleDescriptor {
                 label: Some("Motion vectors"),
                 source: ShaderSource::Wgsl(Cow::Borrowed(concat!(
@@ -100,33 +104,51 @@ impl Programs {
             }
             self.shader = Some(shader);
             self.inspect = Some(inspect);
+        }
+        let shader = self.shader.as_ref().unwrap();
+        let build = |index: usize| {
+            let deferred = index & 2 != 0;
+            let reversed = index & 1 != 0;
+            let (fs, normal) = if deferred {
+                ("material_motion", TextureFormat::Rg16Float)
+            } else {
+                ("shade_motion", NORMAL)
+            };
+            let compare = if reversed {
+                CompareFunction::Greater
+            } else {
+                CompareFunction::Less
+            };
+            pipeline(
+                device,
+                shader,
+                "moving_vertex",
+                Some(fs),
+                &[COLOR, ID, normal, TextureFormat::Rgba16Float],
+                Some(compare),
+            )
+        };
+        let pending = mask & !self.mask();
+        for i in [0, 2] {
+            let bits = (pending >> i) & 3;
+            if bits == 0 {
+                continue;
+            }
             device.push_error_scope(ErrorFilter::Validation);
+            let pair = match bits {
+                1 => [Some(build(i)), None],
+                2 => [None, Some(build(i + 1))],
+                _ => shader_pair(parallel, [i, i + 1], build).map(Some),
+            };
+            if let Some(error) = pollster::block_on(device.pop_error_scope()) {
+                return Err(error.to_string());
+            }
+            for (slot, compiled) in self.modes[i..i + 2].iter_mut().zip(pair) {
+                if compiled.is_some() {
+                    *slot = compiled;
+                }
+            }
         }
-        let deferred = index & 2 != 0;
-        let reversed = index & 1 != 0;
-        let (fs, normal) = if deferred {
-            ("material_motion", TextureFormat::Rg16Float)
-        } else {
-            ("shade_motion", NORMAL)
-        };
-        let compare = if reversed {
-            CompareFunction::Greater
-        } else {
-            CompareFunction::Less
-        };
-        let pipeline = pipeline(
-            device,
-            self.shader.as_ref().unwrap(),
-            "moving_vertex",
-            Some(fs),
-            &[COLOR, ID, normal, TextureFormat::Rgba16Float],
-            Some(compare),
-        );
-
-        if let Some(error) = pollster::block_on(device.pop_error_scope()) {
-            return Err(error.to_string());
-        }
-        self.modes[index] = Some(pipeline);
         Ok(())
     }
 }

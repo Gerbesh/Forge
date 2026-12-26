@@ -257,12 +257,46 @@ fn pipeline(
     })
 }
 
-fn composites(device: &Device, shader: &ShaderModule) -> [RenderPipeline; 2] {
-    ["resolve", "resolve_bloom"]
-        .map(|entry| pipeline(device, shader, "vertex", Some(entry), &[OUTPUT], None))
+fn parallel_shaders(backend: Backend) -> bool {
+    backend == Backend::Dx12 && std::thread::available_parallelism().is_ok_and(|n| n.get() >= 4)
 }
 
-fn compile_grade(device: &Device, grade: &str) -> Result<[RenderPipeline; 2], String> {
+// FXC spends significant CPU time on each entry point. Keep at most one
+// helper live and leave validation scopes and resource publication to the
+// owner. A constrained host can always build the same variants in order.
+fn shader_pair<T: Copy + Send>(
+    parallel: bool,
+    entries: [T; 2],
+    compile: impl Fn(T) -> RenderPipeline + Sync,
+) -> [RenderPipeline; 2] {
+    if !parallel {
+        return entries.map(compile);
+    }
+    let [a, b] = entries;
+    std::thread::scope(|scope| {
+        let worker = std::thread::Builder::new()
+            .name("forge-shader".into())
+            .stack_size(8 * 1024 * 1024)
+            .spawn_scoped(scope, {
+                let compile = &compile;
+                move || compile(a)
+            });
+        let Ok(worker) = worker else {
+            return entries.map(&compile);
+        };
+        let second = compile(b);
+        let first = worker
+            .join()
+            .unwrap_or_else(|e| std::panic::resume_unwind(e));
+        [first, second]
+    })
+}
+
+fn compile_grade(
+    device: &Device,
+    grade: &str,
+    parallel: bool,
+) -> Result<[RenderPipeline; 2], String> {
     // Only a function body may be inserted. Permit conditional blocks,
     // retaining the enclosing function scope. The WGSL compiler checks types.
     let mut depth = 0i32;
@@ -301,7 +335,9 @@ fn compile_grade(device: &Device, grade: &str) -> Result<[RenderPipeline; 2], St
         return Err(format!("grade.wgsl: {e}"));
     }
     device.push_error_scope(ErrorFilter::Validation);
-    let next = composites(device, &shader);
+    let next = shader_pair(parallel, ["resolve", "resolve_bloom"], |entry| {
+        pipeline(device, &shader, "vertex", Some(entry), &[OUTPUT], None)
+    });
     if let Some(e) = pollster::block_on(device.pop_error_scope()) {
         return Err(format!("grade.wgsl: {e}"));
     }
@@ -541,11 +577,11 @@ pub struct Gpu {
 
 impl Gpu {
     pub fn warm_pipelines(&mut self, mask: u32) -> Result<(), String> {
-        for i in 0..4 {
-            if mask & (1 << i) != 0 {
-                Phase::Motion.publish();
-                self.motion_programs.ensure(&self.device, i)?;
-            }
+        if mask & 15 != 0 {
+            Phase::Motion.publish();
+            let parallel = parallel_shaders(self.adapter.get_info().backend);
+            self.motion_programs
+                .compile(&self.device, mask & 15, parallel)?;
         }
         if mask & TEMPORAL != 0 {
             Phase::Temporal.publish();
@@ -596,6 +632,7 @@ impl Gpu {
         .map_err(|e| e.to_string())?;
         let ad = adapter.get_info();
         let info = format!("{} / {:?} / wgpu 24", ad.name, ad.backend);
+        let parallel = parallel_shaders(ad.backend);
         Phase::World.publish();
         device.push_error_scope(ErrorFilter::Validation);
         let timing = features
@@ -657,16 +694,20 @@ impl Gpu {
             &[],
             Some(CompareFunction::Less),
         );
-        let scene = [CompareFunction::Less, CompareFunction::Greater].map(|compare| {
-            pipeline(
-                &device,
-                &shader,
-                "vertex",
-                Some("shade"),
-                &[COLOR, ID, NORMAL],
-                Some(compare),
-            )
-        });
+        let scene = shader_pair(
+            parallel,
+            [CompareFunction::Less, CompareFunction::Greater],
+            |compare| {
+                pipeline(
+                    &device,
+                    &shader,
+                    "vertex",
+                    Some("shade"),
+                    &[COLOR, ID, NORMAL],
+                    Some(compare),
+                )
+            },
+        );
         let lens = device.create_shader_module(include_wgsl!("focus.wgsl"));
         let focus = pipeline(&device, &lens, "vertex", Some("focus"), &[OUTPUT], None);
         let blur = device.create_shader_module(include_wgsl!("bloom.wgsl"));
@@ -685,7 +726,7 @@ impl Gpu {
         }
         // Compile the actual grade once, including on the first direct draw.
         Phase::Grade.publish();
-        let composite = compile_grade(&device, grade)?;
+        let composite = compile_grade(&device, grade, parallel)?;
         Phase::World.publish();
         let transforms = buffer(
             &device,
@@ -831,7 +872,7 @@ impl Gpu {
     pub fn configure(&mut self, flags: u32, grade: &str) -> Result<(), String> {
         if self.grade != grade {
             self.retained.invalidate();
-            self.composite = compile_grade(&self.device, grade)?;
+            self.composite = compile_grade(&self.device, grade, false)?;
             self.surface = None;
             self.small_surface = None;
             self.grade = grade.to_string();
