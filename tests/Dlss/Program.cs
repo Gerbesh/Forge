@@ -1,0 +1,208 @@
+using Forge;
+using System.Diagnostics;
+using System.Drawing.Imaging;
+using System.Numerics;
+using System.Text.Json;
+
+if (args.Length is not (3 or 4) || !int.TryParse(args[2], out var h) || h is not (1080 or 1440))
+    throw new ArgumentException("Expected path to ForgeDlss.dll, fresh output directory and 1080 or 1440");
+var module = Path.GetFullPath(args[0]);
+string output = Path.GetFullPath(args[1]);
+if (Directory.Exists(output)) throw new IOException("Use a fresh output directory");
+Directory.CreateDirectory(output);
+int w = h * 16 / 9;
+var project = Guid.Parse("2585d5c9-cccb-4c8d-81ab-6e6871ad544a");
+var game = new Coast.Service();
+const string root = "samples/line";
+game.Configure(new GameContent(root, "", "en",
+    JsonSerializer.Deserialize<Dictionary<string,string>>(File.ReadAllText(root + "/localization/en.json"))!));
+var geometry = game.BuildFrame(71, 0, 27);
+var r = new FrameRenderer();
+r.SetScene(geometry.Buffer.AsSpan(0,geometry.Count), new(0,1.3f,0), .3f);
+var hud = new byte[4*w*h];
+var pixels = new byte[hud.Length];
+int marker = 4*((h-3)*w+3);
+hud[marker] = hud[marker+2] = hud[marker+3] = 255;
+var reports = new List<object>();
+DlssSession? session = null;
+
+static void Require(bool good, string message)
+{
+    if (!good) throw new InvalidOperationException(message);
+}
+
+unsafe void Snapshot(string name)
+{
+    fixed (byte* ptr = pixels)
+    {
+        using var bitmap = new Bitmap(w,h,4*w,PixelFormat.Format32bppRgb,(nint)ptr);
+        bitmap.Save(Path.Combine(output,name+".png"),ImageFormat.Png);
+    }
+}
+
+try
+{
+    FrameRenderer.Prepare(WarmupPipelines.ForwardMotion | WarmupPipelines.Temporal);
+    Console.WriteLine(FrameRenderer.Device);
+    Require(!DlssSession.TryEnable(r, Path.Combine(output,"missing.dll"), project,w,h,DlssMode.Quality,
+        out _, out _) && !r.TemporalReconstruction, "Missing runtime altered the renderer");
+    if (args.Length == 4 && args[3] == "--lifecycle")
+    {
+        Lifecycle();
+        return;
+    }
+    if (args.Length == 4) Run(Enum.Parse<DlssMode>(args[3]));
+    else
+    {
+        Run(null);
+        foreach (var mode in Enum.GetValues<DlssMode>()) Run(mode);
+        Run(DlssMode.Quality, true);
+    }
+    Require(session != null, "DLSS was never installed");
+    session!.Dispose();
+    session.Dispose();
+    Require(!r.TemporalReconstruction && r.Dx12Effect.Record==0, "Effect leaked after shutdown");
+    File.WriteAllText(Path.Combine(output,"report.json"),
+        JsonSerializer.Serialize(new { device=FrameRenderer.Device, w,h, reports }, new JsonSerializerOptions{WriteIndented=true}));
+}
+finally { session?.Dispose(); FrameRenderer.Shutdown(); }
+
+void Lifecycle()
+{
+    Require(File.Exists(module), "Expected a compiled module");
+    bool installed = DlssSession.TryEnable(r,module,project,w,h,DlssMode.Quality,out session,out string reason);
+    if (!FrameRenderer.Device.Contains("/ Dx12 /",StringComparison.Ordinal))
+    {
+        Require(!installed && session == null && !r.TemporalReconstruction, "Unsupported API took ownership");
+        Console.WriteLine($"Unsupported backend declined: {reason}");
+        return;
+    }
+    Require(installed && session != null, reason);
+    var live = session!;
+    var camera = Matrix4x4.CreateLookAt(new(7,18.3f,24),new(0,1.3f,0),Vector3.UnitY)
+        * Matrix4x4.CreateOrthographic(27,27*9f/16,.1f,150);
+    void Draw(int width, int height, int sw, int sh, Dx12Status expected)
+    {
+        r.Submit(sw,sh,camera);
+        r.PresentScaled(width,height,0);
+        r.Capture(new byte[4*width*height]);
+        Require(r.LastDx12Status == expected, $"Unexpected {r.LastDx12Status}, wanted {expected}");
+    }
+    Draw(w,h,live.RenderWidth,live.RenderHeight,Dx12Status.Applied);
+    Draw(w,h,w,h,Dx12Status.Declined);
+    Require(live.Statistics.Evaluations==1, "Invalid source reached NGX");
+    Draw(w,h,live.RenderWidth,live.RenderHeight,Dx12Status.Applied);
+    Require(live.Statistics.Resets==2, "Fallback did not invalidate NGX history");
+    int nextHeight = h==1080 ? 1440 : 1080;
+    int nextWidth = nextHeight*16/9;
+    Require(live.TryConfigure(nextWidth,nextHeight,DlssMode.Dlaa,out reason), reason);
+    Draw(nextWidth,nextHeight,nextWidth,nextHeight,Dx12Status.Applied);
+    Require(live.Statistics.Evaluations==1 && live.Statistics.Resets==1, "No fresh session after resize");
+    live.Dispose();
+    Draw(w,h,w,h,Dx12Status.Disabled);
+    Require(!r.TemporalReconstruction, "Effect leaked after shutdown");
+    Console.WriteLine("DLSS fallback, recovery, DLAA resize and shutdown passed");
+}
+
+void Run(DlssMode? mode, bool reversed=false)
+{
+    string name = (mode?.ToString() ?? "TAA") + (reversed ? "-reversed" : "");
+    r.ReversedZ = reversed;
+    r.ResetMotionHistory();
+    var start = Stopwatch.StartNew();
+    if (mode.HasValue)
+    {
+        string reason;
+        if (!(session == null
+            ? DlssSession.TryEnable(r,module,project,w,h,mode.Value,out session,out reason)
+            : session.TryConfigure(w,h,mode.Value,out reason)))
+            throw new Exception($"{name}: {reason}");
+    }
+    else r.TemporalReconstruction = true;
+    double startupMs = start.Elapsed.TotalMilliseconds;
+    {
+        int sw = session?.RenderWidth ?? w, sh = session?.RenderHeight ?? h;
+        int phases = session?.JitterPhases ?? 8;
+        Console.WriteLine($"{name} {sw}x{sh} -> {w}x{h}, {phases} phases");
+        Require(mode is null or DlssMode.Dlaa ? sw == w && sh == h : sw < w && sh < h, "Incorrect dimensions");
+        var gpu = new List<double>();
+        var screen = new List<double>();
+        var last = new byte[pixels.Length];
+        double staticChange = 0;
+        const int probe = 8, warmup = 48, count = 64;
+        var jitter = new HashSet<Vector2>();
+        var focus = new Vector3(0,1.3f,0);
+        Matrix4x4 Camera(float angle)
+        {
+            var eye = focus + Vector3.Transform(new Vector3(7,17,24), Matrix4x4.CreateRotationY(angle));
+            return Matrix4x4.CreateLookAt(eye,focus,Vector3.UnitY) *
+                Matrix4x4.CreateOrthographic(27,27f*h/w,reversed?150:.1f,reversed?.1f:150);
+        }
+        void Frame(float angle, bool capture=true, bool measure=false)
+        {
+            r.Submit(sw,sh,Camera(angle));
+            bool timed = !capture && r.TryRequestTiming(91);
+            r.PresentScaled(w,h,0,hud:hud,hudRevision:1);
+            Require(r.LastDx12Status == (session == null ? Dx12Status.Disabled : Dx12Status.Applied),
+                $"{name}: {r.LastDx12Status} {session?.Statistics}");
+            if (timed)
+            {
+                // Synchronize on the tiny query buffer, never a full image.
+                long deadline = Stopwatch.GetTimestamp()+5*Stopwatch.Frequency;
+                ulong ticket;
+                DirectTiming times;
+                while (!FrameRenderer.TryReadTiming(out ticket,out times))
+                {
+                    if (Stopwatch.GetTimestamp()>deadline) throw new TimeoutException("GPU timestamps");
+                    Thread.Yield();
+                }
+                Require(ticket==91 && times.World>0 && times.Screen>0, "Missing timestamps");
+                if (measure) { gpu.Add(times.World+times.Screen); screen.Add(times.Screen); }
+            }
+            else
+            {
+                r.Capture(pixels);
+                Require(pixels[marker]==255 && pixels[marker+1]==0 && pixels[marker+2]==255,
+                    "One-pixel HUD marker filtered");
+            }
+        }
+        for (int i=0;i<phases;i++)
+        {
+            Frame(0, i == phases-1);
+            Require(jitter.Add(r.SampleOffset) && Math.Abs(r.SampleOffset.X)<=.5f &&
+                Math.Abs(r.SampleOffset.Y)<=.5f, "Invalid sampling sequence");
+        }
+        for (int step=0;step<probe;step++)
+        {
+            pixels.CopyTo(last,0);
+            Frame(0);
+            long difference=0;
+            for (int p=0;p<pixels.Length;p+=4) difference+=Math.Abs(pixels[p+1]-last[p+1]);
+            staticChange+=difference/(double)(w*h*probe);
+        }
+        Snapshot(name);
+        Require(staticChange<.5, $"Static jitter regression {staticChange:F4}");
+        Require(pixels.Where((_,i)=>i%256==0).Distinct().Count()>60,"Empty or flat scene");
+        for (int i=0;i<warmup+count;i++) Frame(i*.001f, false, i>=warmup);
+        Frame((warmup+count)*.001f);
+        Snapshot(name+"-move");
+        if (session != null)
+        {
+            var before = session.Statistics;
+            Require(before.Evaluations == phases+probe+warmup+count+1 && before.Resets == 1, $"History lost {before}");
+            Require(session.TryConfigure(w,h,session.Mode,out _) && session.Statistics == before,
+                "Reapplying current settings destroyed temporal history");
+            r.ResetMotionHistory();
+            Frame(-.35f);
+            Require(session.Statistics.Resets == 2, "Camera cut did not reset NGX");
+        }
+        gpu.Sort();
+        screen.Sort();
+        double? median = gpu.Count == 0 ? null : gpu[gpu.Count/2];
+        var report = new { name,sw,sh,phases, startupMs, staticChange, evaluations=session?.Statistics.Evaluations,
+            resets=session?.Statistics.Resets, medianGpuMs=median, gpuMs=gpu, screenMs=screen };
+        reports.Add(report);
+        Console.WriteLine($"{name} evaluations={session?.Statistics.Evaluations} static change {staticChange:F3} startup {startupMs:F0} ms median GPU {median:F3} ms");
+    }
+    if (mode == null) r.TemporalReconstruction = false;
+}

@@ -8,6 +8,29 @@ use windows::{
     core::Interface,
 };
 
+/// # Safety
+/// The visitor and context must obey the lifetime and locking contract in
+/// forge_renderer.h. No device handle leaves this function without AddRef.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn forge_renderer_visit_dx12(
+    visit: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>,
+    context: *mut c_void,
+) -> i32 {
+    call(|gpu| {
+        let visitor = visit.ok_or("Missing DX12 device visitor")?;
+        if gpu.adapter.get_info().backend != Backend::Dx12 {
+            return Err("DX12 device unavailable".into());
+        }
+        let native = unsafe {
+            gpu.device
+                .as_hal::<hal::api::Dx12, _, _>(|d| d.map(|d| d.raw_device().clone()))
+        }
+        .ok_or("DX12 device unavailable")?;
+        unsafe { visitor(context, native.as_raw()) };
+        Ok(())
+    })
+}
+
 #[repr(C)]
 pub(super) struct Payload {
     size: u32,

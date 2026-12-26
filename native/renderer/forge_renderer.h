@@ -392,6 +392,14 @@ int32_t forge_renderer_present_dx12(const ForgeWindowFrame *frame,
         const uint8_t *code, uint32_t length, const uint8_t *foreground, const float params[16],
         const ForgeTemporal *temporal, ForgeDx12Effect *effect);
 int32_t forge_renderer_drain_dx12(void);
+/* Borrow the prepared device to probe capabilities and create resources
+   before choosing the scene size. Windows only. The visitor runs once
+   under the render lock. No re-entry or exceptions. Acquire a separate
+   COM reference for any ownership beyond the callback. */
+#ifdef _WIN32
+typedef void (*ForgeDx12Visitor)(void *context, void *device);
+int32_t forge_renderer_visit_dx12(ForgeDx12Visitor visit, void *context);
+#endif
 
 /* Trusted Vulkan world pass, ABI v1/v2. The same lifetime, synchronous
    recording and decline contract as DX12 applies. The command buffer is

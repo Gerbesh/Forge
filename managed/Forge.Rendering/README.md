@@ -133,6 +133,8 @@ renderer.View = FrameView.Color;
 
 ## Замена встроенного TAA
 
+Для Windows x64 и Direct3D 12 доступен [модуль NVIDIA DLSS и DLAA](../../native/dlss/README.md). `DlssSession.TryEnable` проверяет поддержку и запрашивает у NGX размер сцены. Для переключения качества или изменения выходного разрешения используйте `TryConfigure`. Встроенный TAA доступен без SDK NVIDIA.
+
 Для обработчика [версии 2](../../native/renderer/README.md#внешняя-временная-реконструкция) включите `TemporalReconstruction` до отправки геометрии. Выбирайте один API по фактическому устройству.
 
 ```csharp

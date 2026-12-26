@@ -303,7 +303,7 @@ public sealed partial class FrameRenderer
         if(direct && temporal)
         {
             sample.Current=motionToken;
-            if(stableFrames<accumulationFrames)phase=(phase+2)%Pattern.Length;
+            if(stableFrames<accumulationFrames)phase=(phase+1)%PhaseCount;
             // The first held frame still has a different previous projection.
             // Later misses mean other scene inputs changed or were too large.
             if(stableFrames>accumulationFrames && !LastSceneReused)stableFrames=0;

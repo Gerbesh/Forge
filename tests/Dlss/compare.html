@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Forge · Линия 8 · DLSS и DLAA</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#101519;color:#f1f5f6;font:16px/1.4 "Segoe UI",sans-serif}
+main{width:min(97vw,calc((100vh - 173px)*16/9));min-width:min(96vw,920px);margin:auto}
+header,nav,footer,.group{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{height:65px;justify-content:space-between}
+header b{font-size:20px;letter-spacing:-.3px}header b span{color:#7de3bd;font-weight:650;margin-right:18px;letter-spacing:1px}
+small,footer{font-size:14px;color:#b5c3c9}
+nav{justify-content:space-between;margin-bottom:12px}
+select,button{font:inherit;background:#1f272c;color:inherit;border:1px solid #435058;border-radius:7px;padding:7px 12px;cursor:pointer}
+button:hover,select:hover{border-color:#86d3c4}
+:focus-visible{outline:2px solid #7de3bd;outline-offset:3px}
+#view{position:relative;overflow:hidden;aspect-ratio:16/9;user-select:none;touch-action:none;cursor:ew-resize;background:#222b31;--split:50%;border-radius:8px}
+img{position:absolute;width:100%;height:100%;display:block;transform:scale(var(--mag,1));transform-origin:var(--x,50%) var(--y,50%);pointer-events:none}
+#overlay{position:absolute;inset:0;clip-path:inset(0 0 0 var(--split))}
+.tag{position:absolute;top:17px;padding:6px 12px;border-radius:5px;background:#0b141dee;color:white;font-size:15px;font-weight:600;pointer-events:none}
+#left{left:17px}#right{right:17px}
+#bar{position:absolute;left:var(--split);height:100%;width:2px;background:#fff;box-shadow:0 0 6px #0007;pointer-events:none}
+#bar span{position:absolute;top:50%;transform:translate(-50%,-50%);background:#fff;font-size:22px;border-radius:50%;width:40px;height:40px;line-height:36px;text-align:center;color:#0c1a21;box-shadow:0 2px 6px #0005}
+footer{justify-content:space-between;margin-top:12px}a{color:#8ce4c5}#error{color:#ffd188}
+@media(max-width:950px){header{height:auto;padding:14px 0}.group{gap:5px}button,select{font-size:14px;padding:7px}.tag{font-size:12px}}
+</style>
+<main>
+<header><b><span>FORGE</span>Линия 8</b><small>DirectX 12　/　NVIDIA NGX</small></header>
+<nav>
+<div class="group"><select aria-label="Слева" id="a"></select><button id="swap" title="Поменять стороны" aria-label="Поменять стороны">⇄</button><select aria-label="Справа" id="b"></select></div>
+<div class="group"><select aria-label="Разрешение" id="size"><option value="live-qhd">2560 × 1440</option><option value="live-fhd">1920 × 1080</option></select>
+<select aria-label="Камера" id="pose"><option value="">Статика</option><option value="-move">В повороте</option></select>
+<select aria-label="Увеличение" id="zoom"><option value="1">Весь кадр</option><option value="2">×2</option><option value="4">×4</option></select></div>
+</nav>
+<div id="view" role="slider" aria-label="Граница сравнения" aria-valuemin="0" aria-valuemax="100" tabindex="0">
+<img id="imA" alt="Левый кадр"><div id="overlay"><img id="imB" alt="Правый кадр"></div>
+<div id="bar"><span>↔</span></div><div class="tag" id="left"></div><div class="tag" id="right"></div>
+</div>
+<footer><span id="hint">Перетащите границу или используйте стрелки. При увеличении перемещайте кадр с Shift.</span>
+<span id="error" role="alert"></span><div class="group"><a id="openA" target="_blank">Левый PNG</a><a id="openB" target="_blank">Правый PNG</a></div></footer>
+</main>
+<script>
+const $=id=>document.getElementById(id), v=$('view'), a=$('a'), b=$('b');
+const labels={TAA:"Forge TAA",Dlaa:"DLAA",Quality:"DLSS Quality",Balanced:"DLSS Balanced",Performance:"DLSS Performance",UltraPerformance:"DLSS Ultra Performance","Quality-reversed":"DLSS Quality · Reverse Z"};
+for(const s of [a,b])for(const [id,title] of Object.entries(labels))s.add(new Option(title,id));
+b.value="Quality";
+function load(){
+  $('error').textContent='';
+  for(const [s,image,side,link] of [[a,'imA','left','openA'],[b,'imB','right','openB']]){
+    $(side).textContent=labels[s.value];
+    $(image).onerror=()=>$('error').textContent='Нет файла. Проверьте папки live-fhd и live-qhd.';
+    $(link).href=$(image).src=$('size').value+'/'+s.value+$('pose').value+'.png';
+  }
+}
+let pos=50;
+function split(n){
+  pos=Math.min(100,Math.max(0,n));v.style.setProperty('--split',pos+'%');
+  v.setAttribute('aria-valuenow',Math.round(pos));
+}
+function move(e){
+  const r=v.getBoundingClientRect(),x=(e.clientX-r.left)*100/r.width,y=(e.clientY-r.top)*100/r.height;
+  if(e.shiftKey){v.style.setProperty('--x',x+'%');v.style.setProperty('--y',y+'%')}
+  else if(v.hasPointerCapture(e.pointerId))split(x)
+}
+v.onpointerdown=e=>{v.setPointerCapture(e.pointerId);move(e);v.focus()};
+v.onpointermove=move;
+v.onkeydown=e=>{
+  const n={ArrowLeft:pos-2,ArrowRight:pos+2,Home:0,End:100}[e.key];
+  if(n!==undefined){split(n);e.preventDefault()}
+};
+for(const el of [a,b,$('size'),$('pose')])el.onchange=load;
+$('zoom').onchange=()=>v.style.setProperty('--mag',$('zoom').value);
+$('swap').onclick=()=>{[a.value,b.value]=[b.value,a.value];load()};
+load();split(50)
+</script>
+</html>

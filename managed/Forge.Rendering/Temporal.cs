@@ -23,7 +23,28 @@ public sealed partial class FrameRenderer
     static ReadOnlySpan<sbyte> Pattern => [-7,-1, 7,1, -3,5, 3,-5, 1,7, -1,-7, 5,3, -5,-3];
     bool temporal;
     int phase;
-    int accumulationFrames=24;
+    int cycles=3;
+    Vector2[]? customJitter;
+    int PhaseCount => customJitter?.Length ?? Pattern.Length/2;
+    int accumulationFrames => cycles*PhaseCount;
+
+    // External reconstruction can require a longer cycle as the ratio of
+    // output pixels to input pixels grows. Keep the normal eight taps intact.
+    internal void SetReconstructionJitter(int count)
+    {
+        static float RadicalInverse(int sample,int radix)
+        {
+            float sum=0, step=1f/radix;
+            for(;sample!=0;sample/=radix,step/=radix)sum+=step*(sample%radix);
+            return sum;
+        }
+        if(count is <0 or >128)throw new ArgumentOutOfRangeException(nameof(count));
+        customJitter=count==0?null:new Vector2[count];
+        for(int i=0;i<count;i++)
+            customJitter![i]=new(RadicalInverse(i+1,2)-.5f,RadicalInverse(i+1,3)-.5f);
+        stableFrames=0;
+        ResetMotionHistory();
+    }
     int stableFrames;
     ulong priorRevision;
     DrawRange[] priorRanges=[];
@@ -49,16 +70,16 @@ public sealed partial class FrameRenderer
     /// before compositing HUD and overlays. Does not change the stored colour.</summary>
     public bool DebugTemporal { get; set; }
 
-    /// <summary>Number of eight-sample cycles before holding a stationary
+    /// <summary>Number of sampling cycles before holding a stationary
     /// view. Use one cycle for interactive editing. The default is three.</summary>
     public int TemporalCycles
     {
-        get => accumulationFrames/8;
+        get => cycles;
         set
         {
             if(value is <1 or >16)throw new ArgumentOutOfRangeException(nameof(value));
             if(value!=TemporalCycles)stableFrames=0;
-            accumulationFrames=value*8;
+            cycles=value;
         }
     }
 
@@ -88,7 +109,8 @@ public sealed partial class FrameRenderer
         if(priorRanges.Length<visible.Length)Array.Resize(ref priorRanges,visible.Length);
         visible.CopyTo(priorRanges);
         rangeCount=visible.Length;
-        var offset=stableFrames>=accumulationFrames ? SampleOffset : new Vector2(Pattern[phase],Pattern[phase+1])/16;
+        var offset=stableFrames>=accumulationFrames ? SampleOffset :
+            customJitter?[phase] ?? new Vector2(Pattern[phase*2],Pattern[phase*2+1])/16;
         vp*=Matrix4x4.CreateTranslation(2*offset.X/width,-2*offset.Y/height,0);
         return new(){Previous=old.Origin.W>0?submittedTemporal.Current:0,Offset=offset};
     }
