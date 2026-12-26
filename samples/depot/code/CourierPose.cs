@@ -12,8 +12,9 @@ internal readonly record struct CourierPose(
     public const float GloveRadius = .079f, Floor = .001f, AnkleHeight = .129f;
     public static readonly Vector3 ParcelSize = new(.45f, .31f, .324f);
 
-    public static CourierPose Sample(World world)
+    public static CourierPose Sample(World world, CourierMotion? settings = null)
     {
+        var gait = settings ?? CourierStyle.Default.Motion;
         float yaw = world.Moving || world.Carrying ? world.Facing : .57f;
         float transfer = 0;
         if (world.Carrying && world.Moving && world.CourierZ == 0 && MathF.Sin(yaw) > .99f)
@@ -28,8 +29,8 @@ internal readonly record struct CourierPose(
                      + world.CourierZ * MathF.Round(MathF.Cos(world.Facing));
         float phase = travel - MathF.Floor(travel);
         float step = world.Moving ? MathF.Sin(MathF.Tau * phase) : 0;
-        float bounce = world.Moving ? .032f * (1 - step * step) : 0;
-        float turn = world.Moving ? -.045f * step : world.State == "Blocked" ? -.3f : 0;
+        float bounce = world.Moving ? gait.Bounce * (1 - step * step) : 0;
+        float turn = world.Moving ? -gait.HeadSway * step : world.State == "Blocked" ? -gait.BlockedTurn : 0;
         var pelvis = new BoneFrame(new(0, .548f + bounce, 0), Quaternion.Identity);
         var chest = pelvis.Child(new(0, .259f, 0), Quaternion.Identity);
         var head = chest.Child(new(0, .443f, 0), Quaternion.CreateFromAxisAngle(Vector3.UnitY, turn));
@@ -42,7 +43,7 @@ internal readonly record struct CourierPose(
             float t = (phase + (sign < 0 ? 0 : .5f)) % 1;
             float swing = Math.Clamp((t - .25f) * 2, 0, 1);
             float stride = world.Moving ? Smooth(swing) - t : 0;
-            float lift = world.Moving && swing is > 0 and < 1 ? .132f * MathF.Sin(MathF.PI * swing) : 0;
+            float lift = world.Moving && swing is > 0 and < 1 ? gait.FootLift * MathF.Sin(MathF.PI * swing) : 0;
             float lateral = sign * .128f;
             var ankle = new Vector3(lateral, Floor + AnkleHeight + lift, stride);
             if (world.Carrying && world.Moving && world.CourierX <= -5
@@ -62,7 +63,7 @@ internal readonly record struct CourierPose(
             var shoulder = chest.Point(new(sign * .211f, .12f, .003f + .08f * transfer));
             var grip = parcel + new Vector3(sign * ParcelSize.X * .5f, .093f, -.13f * transfer);
             var palm = world.Carrying ? grip + Vector3.UnitX * (sign * GloveRadius)
-                : pelvis.Point(new(sign * .312f, -.074f + .05f * MathF.Abs(step), .028f - .22f * step * sign));
+                : pelvis.Point(new(sign * .312f, -.074f + .05f * MathF.Abs(step), .028f - gait.ArmSwing * step * sign));
             var bend = world.Carrying ? new Vector3(.43f * sign, -1, -.5f) : new Vector3(.46f * sign, -.5f, -1);
             var arm = Skeleton.Solve(shoulder, palm, bend, UpperArm, Forearm);
             return new(arm, leg, grip);

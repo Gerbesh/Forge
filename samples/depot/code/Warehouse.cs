@@ -7,6 +7,7 @@ public sealed class Warehouse : IGame
     World world = World.Create();
     string navigation = "bfs";
     StaticMesh? rack;
+    CourierStyle style = CourierStyle.Default;
     GameContent? content;
     public Warehouse() {}
     public Warehouse(string navigation) { this.navigation = navigation; }
@@ -15,6 +16,7 @@ public sealed class Warehouse : IGame
     {
         content = data;
         navigation = data.Navigation;
+        style = CourierStyle.Load(data);
         rack = data.Resource("assets/rack", StaticMesh.Load);
         if (rack.Size.X > 1 || rack.Size.Z > 1 || rack.LevelCount < 2)
             throw new InvalidDataException("Rack exceeds the grid or has no far LOD");
@@ -40,7 +42,7 @@ public sealed class Warehouse : IGame
         if(id==7)
         {
             var actor=JsonSerializer.SerializeToNode(world.Inspect(id),Wire.Json)!.AsObject();
-            actor["pose"]=JsonSerializer.SerializeToNode(CourierPose.Sample(world).Describe(Tick),Wire.Json);
+            actor["pose"]=JsonSerializer.SerializeToNode(CourierPose.Sample(world,style.Motion).Describe(Tick),Wire.Json);
             return actor;
         }
         if(PickCell(id) is Cell c) return new {id,kind="floor",position=new[]{c.X,0,c.Z},free=world.CanPlace(c.X,c.Z)};
@@ -62,7 +64,7 @@ public sealed class Warehouse : IGame
         return world.Inspect(id);
     }
     public Vertex[] Triangles(uint selected)=>Triangles(selected,0);
-    public Vertex[] Triangles(uint selected,int lod)=>Scene.Build(world,selected,rack,lod);
+    public Vertex[] Triangles(uint selected,int lod)=>Scene.Build(world,selected,rack,lod,style);
     public Cell? PickCell(uint id)=>id is >=1000 and <1153 ? new((int)(id-1000)%17-8,(int)(id-1000)/17-4):null;
     public Input? Place(Cell c)=>world.CanPlace(c.X,c.Z) ? new("move",c.X,c.Z):null;
     public string Label(uint id)=>id switch {

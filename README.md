@@ -145,6 +145,8 @@ python tools/build.py --player
 
 ### Поза, нормали и свет
 
+В проекте Depot цвета курьера и параметры движения можно менять [в JSON](tests/Pose/README.md). Путь от настроек до объекта покажет `forge.cmd impact --project samples/depot --file animations/courier.json`.
+
 В `Studio\Pose.cmd` остановите время пробелом. **P** включает схему суставов и опор курьера. **F3** переключает обычное изображение, нормали, глубину, затенение окружения и вклад света. Для записи из CLI выполните
 
 ```powershell

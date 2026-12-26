@@ -25,6 +25,9 @@ public static partial class Scene
 
     /// <summary>The returned triangle buffer is borrowed until the next Build on this thread.</summary>
     public static Vertex[] Build(World w, uint selected, StaticMesh? rack = null, int lod = 0)
+        => Build(w, selected, rack, lod, CourierStyle.Default);
+
+    internal static Vertex[] Build(World w, uint selected, StaticMesh? rack, int lod, CourierStyle style)
     {
         var c = threadCache;
         if (c == null || !ReferenceEquals(c.Rack,rack) || c.Lod != lod ||
@@ -41,7 +44,7 @@ public static partial class Scene
         m.Points.Clear();
         Guidance(m, w, selected);
         Freight(m, w.BoxX, w.BoxZ, selected == 18);
-        Courier(m, w);
+        Courier(m, w, style);
 
         int fixedCount = c.Fixed.Points.Count;
         int count = fixedCount + m.Points.Count;

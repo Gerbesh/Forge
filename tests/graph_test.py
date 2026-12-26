@@ -55,6 +55,44 @@ def main():
 
         original=do('context','depot.courier')
         assert original['entity']['id']==7
+        assert {e['pointer']:e['target'] for e in original['resources']}=={
+            '/material/$resource':'materials/courier.json','/animation/$resource':'animations/courier.json'}
+        assert invoke('context','depot.courier',project=packed)['resources']==original['resources']
+        material=project/'materials/courier.json'
+        animation=project/'animations/courier.json'
+        assert (packed/'animations/courier.json').read_bytes()==animation.read_bytes()
+        for file,field,value in ((animation,'bounce',-1),(animation,'armSwing',1),
+                                  (material,'jacket','#FF0'),(material,'hair','1234567'),
+                                  (animation,'extra',1),(material,'schema',2)):
+            data=file.read_bytes()
+            doc=json.loads(data)
+            doc[field]=value
+            file.write_text(json.dumps(doc))
+            error=do('validate',ok=False)['error']
+            assert file.relative_to(project).as_posix() in error,error
+            file.write_bytes(data)
+        for text in ['{}','null','{"schema":1,"schema":1}', '{"schema":null}']:
+            data=animation.read_bytes()
+            animation.write_text(text)
+            assert 'animations/courier.json' in do('validate',ok=False)['error']
+            animation.write_bytes(data)
+        def walk(name):
+            def run(*cmd):
+                return invoke(*cmd,'--session',name,project=project)
+            run('command','dispatch')
+            state=run('simulate','--ticks',5)
+            return state['hash'],run('inspect','entity',7)['pose']
+        hash1,pose1=walk('normal')
+        data=animation.read_bytes()
+        stamp=animation.stat().st_mtime_ns
+        doc=json.loads(data)
+        doc.update(bounce=.020,headSway=.12,footLift=.08)
+        animation.write_text(json.dumps(doc))
+        os.utime(animation,ns=(stamp,stamp))
+        hash2,pose2=walk('custom')
+        assert hash1==hash2 and pose1['headYaw']!=pose2['headYaw'] and pose1['legs']!=pose2['legs']
+        assert do('context','7')['coverage']['version']!=original['coverage']['version']
+        animation.write_bytes(data)
         assert {(edge['kind'],edge['symbol']) for edge in original['links']} >= {
             ('systems','Plan'),('tests','Run'),('model','Courier'),('saves','Restore')}
         assert original['testSelection']=='declaredCandidates'

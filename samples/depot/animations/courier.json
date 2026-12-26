@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "bounce": 0.032,
+  "footLift": 0.132,
+  "armSwing": 0.22,
+  "headSway": 0.045,
+  "blockedTurn": 0.3
+}

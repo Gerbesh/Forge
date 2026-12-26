@@ -26,6 +26,10 @@ Links(tooClose, 1, 2);
 Check(tooClose.Limited && Near(tooClose.Tip, Vector3.UnitX), "Unreachable inner target.");
 
 int samples = 0, meshChecks = 0, anchored = 0;
+var extremes = (from bounce in new[] {.020f,.032f}
+                from lift in new[] {.08f,.15f}
+                from swing in new[] {.1f,.22f}
+                select new CourierMotion(1, bounce, lift, swing, .12f, .55f)).ToArray();
 var game = new Warehouse();
 game.Start(42);
 CourierPose? prior = null;
@@ -39,6 +43,19 @@ for (int tick = 0; tick <= 322; tick++)
     string hash = game.Hash();
     var world = World.Restore(game.Save());
     var pose = CourierPose.Sample(world);
+    foreach (var gait in extremes)
+    {
+        var variant = CourierPose.Sample(world, gait);
+        Check(variant.Motion == pose.Motion && variant.Holding == pose.Holding, "Style changed action.");
+        foreach (var limb in new[] {variant.Left, variant.Right})
+        {
+            Check(!limb.Arm.Limited && !limb.Leg.Limited, $"Gait exceeded rig reach at {tick}.");
+            Check(!world.Carrying || limb.TouchingParcel, $"Gait dropped parcel at {tick}.");
+            Check(limb.Sole.Y >= CourierPose.Floor - tolerance, $"Gait crossed floor at {tick}.");
+        }
+        Check(variant.Left.Planted == pose.Left.Planted && variant.Right.Planted == pose.Right.Planted,
+            $"Gait changed support phase at {tick}.");
+    }
     var inspect = JsonSerializer.SerializeToElement(game.Inspect(7), Wire.Json);
     var view = inspect.GetProperty("pose");
     Check(inspect.GetProperty("tick").GetInt64() == tick && inspect.GetProperty("id").GetInt32() == 7
@@ -90,4 +107,4 @@ for (int tick = 0; tick <= 322; tick++)
     samples++;
 }
 Check(game.Score == 2 && anchored > 200, "Delivery or support coverage missing.");
-Console.WriteLine(Wire.Text(new { ok = true, samples, meshChecks, anchored, deliveries = game.Score }));
+Console.WriteLine(Wire.Text(new { ok = true, samples, variantSamples = samples * extremes.Length, meshChecks, anchored, deliveries = game.Score }));

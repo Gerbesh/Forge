@@ -91,11 +91,10 @@ public static partial class Scene
         m.Mark(.12f,y+.32f,z+.044f,.078f,.033f,Edge);
     }
 
-    static void Courier(Mesh m,World w)
+    static void Courier(Mesh m,World w,CourierStyle style)
     {
-        const int jacket=0x04BED5, trim=0x057A98, pants=0x19334F;
-        const int sole=0x0B2132, skin=0xF3AB77, hair=0x572F28, glove=0x15344E;
-        var pose=CourierPose.Sample(w);
+        var (jacket,trim,pants,sole,skin,hair,glove)=style.Paint;
+        var pose=CourierPose.Sample(w,style.Motion);
         float hip=pose.Pelvis.Position.Y;
         m.At(7,pose.Root.Position.X,pose.Root.Position.Z,pose.Yaw);
         for(int side=-1;side<=1;side+=2)

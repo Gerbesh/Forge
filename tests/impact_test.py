@@ -51,6 +51,11 @@ def main():
     with tempfile.TemporaryDirectory(dir=ROOT/'.work',prefix='Forge models ') as folder:
         project=Path(folder)/'game'
         shutil.copytree(ROOT/'samples/depot',project,ignore=shutil.ignore_patterns('dist','bin','obj','.forge'))
+        for path in ('materials/courier.json','animations/courier.json'):
+            hit=query(project,'--file',path)
+            assert [e['key'] for e in hit['entities']]==['depot.courier']
+            trace=hit['entities'][0]['dependencies'][0]['witness']
+            assert [s['file'] for s in trace]==['assets/courier/look.json',path]
         manifest='assets/rack/manifest.json'
         for path in ('models/rack.glb','models/rack.glb.forge.json'):
             hit=query(project,'--file',path)

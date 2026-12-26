@@ -9,7 +9,7 @@
       "code/SimulationNavigation.cs#Plan", "code/SimulationNavigation.cs#SearchRoute",
       "code/SimulationNavigation.cs#FaceNextCell", "code/SimulationDiagnostics.cs#Inspect"
     ],
-    "model": ["code/SceneActors.cs#Courier", "code/SceneActors.cs#Parcel"],
+    "model": ["assets/courier/look.json", "code/CourierStyle.cs#Load", "code/SceneActors.cs#Courier", "code/SceneActors.cs#Parcel"],
     "animation": ["code/SceneActors.cs#Courier"],
     "ui": ["code/Warehouse.cs#Label", "code/Warehouse.cs#Status", "code/Warehouse.cs#Hint", "code/SceneActors.cs#Guidance"],
     "saves": ["code/SimulationDiagnostics.cs#Snapshot", "code/SimulationDiagnostics.cs#Save", "code/SimulationDiagnostics.cs#Restore"],
