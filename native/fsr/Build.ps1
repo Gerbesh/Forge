@@ -1,10 +1,18 @@
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$Sdk,
-      [string]$Output = (Join-Path $PSScriptRoot '../../.work/fsr'))
+      [string]$Output,
+      [switch]$Interpolation)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $Sdk 'Kits/FidelityFX')).Path
 $headers = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../renderer')).Path
 $modules = @('amd_fidelityfx_loader_dx12.dll','amd_fidelityfx_upscaler_dx12.dll')
+$defines = @()
+if ($Interpolation) {
+    $defines += '/DFORGE_INTERPOLATION'
+    $modules += 'amd_fidelityfx_framegeneration_dx12.dll'
+    if (!$Output) { $Output = Join-Path $PSScriptRoot '../../.work/fsr-interpolation' }
+}
+if (!$Output) { $Output = Join-Path $PSScriptRoot '../../.work/fsr' }
 foreach ($name in $modules) {
     $signature = Get-AuthenticodeSignature -LiteralPath (Join-Path $root "signedbin/$name")
     if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(^|, )CN=Advanced Micro Devices(,|$)') {
@@ -23,7 +31,7 @@ try {
     if ($LASTEXITCODE) { throw 'Input conversion shader failed.' }
     & dxc.exe -T cs_6_0 -E main -O3 -WX -Ges -Qstrip_debug -Qstrip_reflect -Fh resolve.h -Vn kResolve $shader
     if ($LASTEXITCODE) { throw 'Output conversion shader failed.' }
-    & cl.exe /nologo /std:c++17 /O2 /W4 /WX /EHsc /MT /LD "/I$headers" /I. "/external:I$root" /external:W0 (Join-Path $PSScriptRoot 'fsr.cpp') /link /INCREMENTAL:NO /OUT:ForgeFsr.dll
+    & cl.exe /nologo @defines /std:c++17 /O2 /W4 /WX /EHsc /MT /LD "/I$headers" /I. "/external:I$root" /external:W0 (Join-Path $PSScriptRoot 'fsr.cpp') /link /INCREMENTAL:NO /OUT:ForgeFsr.dll
     if ($LASTEXITCODE) { throw 'FSR module build failed.' }
     foreach ($name in $modules) {
         Copy-Item -LiteralPath (Join-Path $root "signedbin/$name") -Destination . -Force

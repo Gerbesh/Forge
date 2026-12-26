@@ -23,7 +23,7 @@ if (intel && amd) throw new ArgumentException("Choose one module");
 bool visual = args.Contains("--visual");
 args = args.Where(a=>a!="--xess" && a!="--fsr" && a!="--visual").ToArray();
 if (args.Length is not (3 or 4) || !int.TryParse(args[2], out var h) || h is not (1080 or 1440))
-    throw new ArgumentException("Expected module path, fresh output directory, 1080 or 1440, optional mode, --pressure, --switch or --lifecycle, optional --xess or --fsr, and --visual");
+    throw new ArgumentException("Expected module path, fresh output directory, 1080 or 1440, optional mode, --pressure, --switch, --lifecycle or --interpolation (FSR only), optional --xess or --fsr, and --visual");
 var module = Path.GetFullPath(args[0]);
 string output = Path.GetFullPath(args[1]);
 if (Directory.Exists(output)) throw new IOException("Use a fresh output directory");
@@ -93,6 +93,11 @@ try
     FrameRenderer.Prepare(WarmupPipelines.ForwardMotion | WarmupPipelines.Temporal);
     Console.WriteLine(FrameRenderer.Device);
     Require(!Enable(Path.Combine(output,"missing.dll"),"Quality",out _) && !r.TemporalReconstruction, "Missing runtime altered the renderer");
+    if (args.Length == 4 && args[3] == "--interpolation" && amd)
+    {
+        InterpolationChecks.Run(r,module,output,w,h);
+        return;
+    }
     if (args.Length == 4 && args[3] == "--pressure")
     {
         Pressure();
@@ -204,6 +209,16 @@ void Lifecycle()
         Require(r.LastDx12Status==Dx12Status.Declined && unconfigured.Statistics.Evaluations==0,
             "Uninitialized camera reached FSR");
         ReconstructionPolicy.CheckFrame(unconfigured);
+        if (unconfigured.InterpolationProvider==null)
+        {
+            bool refused=false;
+            try
+            {
+                unconfigured.SetInterpolationFrame(FsrCamera.Perspective(.1f,150,1),Matrix4x4.Identity,16);
+            }
+            catch (NotSupportedException) { refused=true; }
+            Require(refused,"Standard provider accepted interpolation");
+        }
     }
     Draw(w,h,live.RenderWidth,live.RenderHeight,Dx12Status.Applied);
     Draw(w,h,w,h,Dx12Status.Declined);

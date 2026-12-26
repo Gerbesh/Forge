@@ -39,6 +39,38 @@ using (fsr)
 
 При изменении качества, размера или `ReversedZ` вызовите `TryConfigure` между кадрами и проверьте результат. При резкой смене камеры сбросьте историю через `ResetMotionHistory()`. Освободите сессию до завершения работы рендерера. Модуль использует линейный FP16 внутри прохода, на входе и выходе цвет SDR. Интерфейс добавляется после реконструкции.
 
+## Промежуточный кадр для инструментов
+
+Дополнительная сборка подключает [AMD FSR Frame Generation](https://gpuopen.com/manuals/fsr_sdk/techniques/frame-interpolation/) к тому же устройству и командному списку. Параметр `-Interpolation` требует заголовки `framegeneration/include` и подписанную `amd_fidelityfx_framegeneration_dx12.dll` из SDK. Обычная сборка их не требует.
+
+```powershell
+./native/fsr/Build.ps1 -Sdk $env:FSR_SDK -Interpolation
+dotnet run --project tests/Dlss -c Release -- .work/fsr-interpolation/ForgeFsr.dll .work/pairs-fhd 1080 --fsr --interpolation
+dotnet run --project tests/Dlss -c Release -- .work/fsr-interpolation/ForgeFsr.dll .work/pairs-qhd 1440 --fsr --interpolation
+```
+
+Передайте в `FsrSession.TryEnable` полный путь к собранной DLL. Проверьте `InterpolationProvider`. При обычной сборке он равен `null`. В расширенной сборке `SetFrame` по-прежнему включает только реконструкцию. Чтобы получить изображение между предыдущей и текущей позициями камеры, на каждом исходном кадре вызывайте `SetInterpolationFrame` вместо `SetFrame`. Передавайте правостороннюю матрицу вида без проекции. Отдельно храните её произведение с проекцией для рендерера.
+
+```csharp
+var rgba = new Half[width * height * 4];
+foreach (var sample in sequence)
+{
+    if (sample.Cut) renderer.ResetMotionHistory();
+    fsr.SetInterpolationFrame(sample.Camera, sample.View, sample.DeltaMs,
+        captureIntermediate: true);
+    renderer.Submit(fsr.RenderWidth, fsr.RenderHeight, sample.View * sample.Projection);
+    renderer.PresentScaled(width, height, 0);
+    if (fsr.TryCaptureIntermediate(rgba)) WriteIntermediate(rgba);
+    WriteSourceFrame(renderer);
+}
+```
+
+Видеокарта обрабатывает восстановленный цвет в линейном FP16, глубину, движение и параметры камеры. Обычный выход и история содержат настоящий кадр. Промежуточная текстура не содержит панелей и указателя. Показ двух кадров с равномерным интервалом и отдельным наложением интерфейса в игровом окне пока не подключён. Команда `play` не увеличивает частоту показа при использовании этого модуля.
+
+При `captureIntermediate: true` модуль копирует отдельную текстуру в буфер чтения. После показа и до следующего кадра вызовите `TryCaptureIntermediate` с местом под `width × height × 4` значений `Half`. Это синхронное чтение RGBA16F для тестов и экспорта. Без запроса копирования на CPU нет. После сброса истории, изменения размеров, пропуска исходного кадра или повторного чтения метод возвращает `false`. Не используйте старые данные буфера в этом случае. Для обычной игры оставьте сборку без `-Interpolation`, чтобы не выделять память для дополнительного контекста.
+
+Тест сохраняет два исходных изображения, результат интерполяции и независимый рендер среднего ракурса из геометрии. Он сравнивает среднюю абсолютную ошибку каналов RGB с копированием каждого соседа и со смешиванием двух кадров. Строка с контрольной меткой интерфейса исключена из метрики. Проверяются последовательные захваты, пропуск, смена качества и размера, обратная глубина и переход к перспективе. Один ракурс не характеризует качество на всех сценах.
+
 ## Проверка
 
 Используйте новые каталоги для каждой серии.

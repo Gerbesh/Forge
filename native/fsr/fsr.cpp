@@ -10,6 +10,9 @@
 #include <api/include/ffx_api_loader.h>
 #include <api/include/dx12/ffx_api_dx12.h>
 #include <upscalers/include/ffx_upscale.h>
+#ifdef FORGE_INTERPOLATION
+#include <framegeneration/include/ffx_framegeneration.h>
+#endif
 #include "../reconstruction/linear_dx12.h"
 
 #define EXPORT extern "C" __declspec(dllexport)
@@ -30,8 +33,13 @@ struct FrameInfo {
 };
 static_assert(sizeof(FrameInfo) == 28);
 
+#ifdef FORGE_INTERPOLATION
+#include "interpolation.h"
+#endif
+
 struct Runtime {
     HMODULE loader = nullptr;
+    HMODULE generator = nullptr;
     HMODULE upscaler = nullptr;
     ffxFunctions api{};
     FrameInfo frame{};
@@ -42,17 +50,22 @@ struct Runtime {
             return LoadLibraryExW(path.c_str(),nullptr,
                 LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
         };
-        // Load both DLLs from beside this adapter. The AMD loader reuses
+        // Load AMD DLLs from beside this adapter. The AMD loader reuses
         // an already loaded provider before searching the executable directory.
         upscaler = open(L"amd_fidelityfx_upscaler_dx12.dll");
         if (!upscaler) return false;
+#ifdef FORGE_INTERPOLATION
+        generator = open(L"amd_fidelityfx_framegeneration_dx12.dll");
+        if (!generator) return false;
+#endif
         loader = open(L"amd_fidelityfx_loader_dx12.dll");
         if (!loader) return false;
         ffxLoadFunctions(&api,loader);
-        return api.CreateContext && api.DestroyContext && api.Query && api.Dispatch;
+        return api.CreateContext && api.DestroyContext && api.Query && api.Dispatch && api.Configure;
     }
     ~Runtime() {
         if (loader) FreeLibrary(loader);
+        if (generator) FreeLibrary(generator);
         if (upscaler) FreeLibrary(upscaler);
     }
 };
@@ -64,6 +77,9 @@ struct Feature : forge::Conversion<true> {
     ffxCreateContextDescUpscaleVersion version{};
     ffxCreateContextDescUpscale desc{};
     std::string provider;
+#ifdef FORGE_INTERPOLATION
+    Interpolation interpolation{runtime.api};
+#endif
 
     Feature(Runtime& api, ID3D12Device* d) : Conversion(d), runtime(api) {}
     ~Feature() { if (context) runtime.api.DestroyContext(&context,nullptr); }
@@ -106,7 +122,11 @@ struct Feature : forge::Conversion<true> {
         active.header.type=FFX_API_QUERY_DESC_TYPE_GET_PROVIDER_VERSION;
         if (!ok(2,api.Query(&context,&active.header)) || !active.versionName) return false;
         provider=active.versionName;
-        return allocate();
+        if (!allocate()) return false;
+#ifdef FORGE_INTERPOLATION
+        if (!interpolation.init(*this)) return false;
+#endif
+        return true;
     }
 
     bool record(const ForgeDx12Frame& f) {
@@ -139,7 +159,12 @@ struct Feature : forge::Conversion<true> {
             p.cameraFar=z1;
             p.cameraFovAngleVertical=camera.verticalFov;
             p.viewSpaceToMetersFactor=camera.meters;
-            return ok(8,runtime.api.Dispatch(&context,&p.header));
+            if (!ok(8,runtime.api.Dispatch(&context,&p.header))) return false;
+#ifdef FORGE_INTERPOLATION
+            return interpolation.record(*this,f,p);
+#else
+            return true;
+#endif
         },camera.orthographic?z0:1.f,camera.orthographic?z1:1.f);
     }
 };
@@ -189,5 +214,27 @@ EXPORT const char* forge_fsr_provider(void* context) noexcept {
     return static_cast<Session*>(context)->feature->provider.c_str();
 }
 EXPORT void forge_fsr_frame(void* context, const FrameInfo* frame) noexcept {
-    static_cast<Session*>(context)->runtime.frame=*frame;
+    auto* session=static_cast<Session*>(context);
+    session->runtime.frame=*frame;
+#ifdef FORGE_INTERPOLATION
+    auto& interpolation=session->feature->interpolation;
+    interpolation.armed=interpolation.ready=false;
+#endif
 }
+#ifdef FORGE_INTERPOLATION
+EXPORT const char* forge_fsr_interpolation_provider(void* context) noexcept {
+    return static_cast<Session*>(context)->feature->interpolation.provider.c_str();
+}
+EXPORT int32_t forge_fsr_interpolation_pose(void* context,const InterpolationPose* pose) noexcept {
+    auto& feature=*static_cast<Session*>(context)->feature;
+    auto& interpolation=feature.interpolation;
+    interpolation.ready=interpolation.armed=false;
+    if (pose->capture && !interpolation.reserveCapture(feature.device)) return 0;
+    interpolation.pose=*pose;
+    interpolation.armed=true;
+    return 1;
+}
+EXPORT int32_t forge_fsr_interpolation_capture(void* context,void* dst,uint64_t size) noexcept {
+    return static_cast<Session*>(context)->feature->interpolation.capture(dst,size);
+}
+#endif

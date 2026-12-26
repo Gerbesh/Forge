@@ -23,7 +23,9 @@ public abstract unsafe class ReconstructionSession : IDisposable
                 4 => "resolution query", 5 => "D3D12 resources", 6 => "feature creation",
                 7 => "incompatible frame or depth convention", 8 => "evaluation",
                 9 => "another NGX session owns this device", 10 => "module initialization failed",
-                11 => "missing frame parameters",
+                11 => "missing frame parameters", 12 => "frame generation context",
+                13 => "frame generation configuration", 14 => "frame generation inputs",
+                15 => "frame interpolation",
                 _ => "invalid module configuration"
             };
             return $"{stage} (0x{Result:X8})";

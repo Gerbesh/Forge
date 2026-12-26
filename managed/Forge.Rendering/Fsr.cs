@@ -36,7 +36,7 @@ public readonly record struct FsrCamera
 
 /// <summary>AMD FSR SDK upscaling. The actual provider is selected by the
 /// runtime for the active adapter. Set camera and timing before rendering.</summary>
-public sealed unsafe class FsrSession : ReconstructionSession
+public sealed unsafe partial class FsrSession : ReconstructionSession
 {
     [StructLayout(LayoutKind.Sequential)]
     struct FrameInfo
@@ -50,6 +50,8 @@ public sealed unsafe class FsrSession : ReconstructionSession
 
     FsrSession(FrameRenderer renderer, Binding binding, nint frame, nint provider) : base(renderer,binding)
     {
+        source=renderer;
+        BindInterpolation(binding.Library);
         this.frame = (delegate* unmanaged[Cdecl]<nint, FrameInfo*, void>)frame;
         this.provider = (delegate* unmanaged[Cdecl]<nint, nint>)provider;
     }
@@ -79,6 +81,7 @@ public sealed unsafe class FsrSession : ReconstructionSession
             Near=camera.Near, Far=camera.Far, Fov=camera.Fov, Meters=camera.Meters,
             DeltaMs=elapsedMilliseconds, Sharpening=sharpness, Orthographic=camera.Ortho?1u:0u
         };
+        requested=false;
         frame(Context,&data);
     }
 }

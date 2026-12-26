@@ -1,0 +1,170 @@
+#pragma once
+// Optional companion output for FSR. All resources are owned by the session.
+// No swap chain replacement, no changes to the renderer or its temporal history.
+struct InterpolationPose {
+    float position[3], up[3], right[3], forward[3];
+    uint32_t capture;
+};
+static_assert(sizeof(InterpolationPose)==52);
+
+struct Interpolation {
+    ffxFunctions& api;
+    ffxContext context=nullptr;
+    ffxCreateBackendDX12Desc backend{};
+    ffxCreateContextDescFrameGenerationVersion version{};
+    ffxCreateContextDescFrameGeneration desc{};
+    forge::Image middle, staging;
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT layout{};
+    UINT64 bytes=0;
+    std::string provider;
+    uint64_t frameId=0, previous=0;
+    InterpolationPose pose{};
+    bool armed=false, ready=false;
+
+    explicit Interpolation(ffxFunctions& f) : api(f) {}
+    ~Interpolation() { if (context) api.DestroyContext(&context,nullptr); }
+
+    bool init(forge::Conversion<true>& source) {
+        backend.header.type=FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_DX12;
+        backend.device=source.device;
+        version.header.type=FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION_VERSION;
+        version.version=FFX_FRAMEGENERATION_VERSION;
+        backend.header.pNext=&version.header;
+        desc.header.type=FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION;
+        desc.header.pNext=&backend.header;
+        desc.displaySize={source.width,source.height};
+        desc.maxRenderSize={source.state.width,source.state.height};
+        desc.backBufferFormat=FFX_API_SURFACE_FORMAT_R16G16B16A16_FLOAT;
+        if (source.reversed) desc.flags|=FFX_FRAMEGENERATION_ENABLE_DEPTH_INVERTED;
+        auto& state=source.state;
+        state.stage=12;
+        state.result=api.CreateContext(&context,&desc.header,nullptr);
+        if (state.result!=FFX_API_RETURN_OK) return false;
+        ffxQueryGetProviderVersion active{};
+        active.header.type=FFX_API_QUERY_DESC_TYPE_GET_PROVIDER_VERSION;
+        state.result=api.Query(&context,&active.header);
+        if (state.result!=FFX_API_RETURN_OK || !active.versionName) return false;
+        provider=active.versionName;
+        state.stage=6;
+        return source.image(middle,source.width,source.height,forge::rgba);
+    }
+
+    bool reserveCapture(ID3D12Device* device) {
+        if (staging) return true;
+        auto texture=middle->GetDesc();
+        device->GetCopyableFootprints(&texture,0,1,0,&layout,nullptr,nullptr,&bytes);
+        D3D12_HEAP_PROPERTIES heap{};
+        heap.Type=D3D12_HEAP_TYPE_READBACK;
+        heap.CreationNodeMask=heap.VisibleNodeMask=1;
+        D3D12_RESOURCE_DESC buffer{};
+        buffer.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;
+        buffer.Width=bytes;
+        buffer.Height=buffer.DepthOrArraySize=buffer.MipLevels=1;
+        buffer.SampleDesc.Count=1;
+        buffer.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        return SUCCEEDED(device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&buffer,
+            D3D12_RESOURCE_STATE_COPY_DEST,nullptr,IID_PPV_ARGS(&staging)));
+    }
+
+    // Consume a pose only for one source frame. A camera cut, skipped frame,
+    // resize or incompatible submission starts a new pair.
+    bool record(forge::Conversion<true>& source, const ForgeDx12Frame& frame,
+                const ffxDispatchDescUpscale& input) {
+        ready=false;
+        if (!armed) { previous=0; return true; }
+        armed=false;
+        auto* list=static_cast<List*>(frame.commands);
+        auto& state=source.state;
+        const bool reset=input.reset || previous==0 || frame.previous!=previous;
+        previous=0;
+        ffxConfigureDescFrameGeneration cfg{};
+        cfg.header.type=FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATION;
+        cfg.frameID=++frameId;
+        cfg.frameGenerationEnabled=true;
+        cfg.flags=FFX_FRAMEGENERATION_FLAG_NO_SWAPCHAIN_CONTEXT_NOTIFY;
+        cfg.generationRect={0,0,static_cast<int>(source.width),static_cast<int>(source.height)};
+        state.stage=13;
+        state.result=api.Configure(&context,&cfg.header);
+        if (state.result!=FFX_API_RETURN_OK) return false;
+
+        ffxDispatchDescFrameGenerationPrepareV2 p{};
+        p.header.type=FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATION_PREPARE_V2;
+        p.commandList=list;
+        p.frameID=frameId;
+        p.renderSize=input.renderSize;
+        p.jitterOffset=input.jitterOffset;
+        p.motionVectorScale=input.motionVectorScale;
+        p.frameTimeDelta=input.frameTimeDelta;
+        p.reset=reset;
+        p.cameraNear=input.cameraNear;
+        p.cameraFar=input.cameraFar;
+        p.cameraFovAngleVertical=input.cameraFovAngleVertical;
+        p.viewSpaceToMetersFactor=input.viewSpaceToMetersFactor;
+        p.depth=input.depth;
+        p.motionVectors=input.motionVectors;
+        for (int i=0;i<3;i++) {
+            p.cameraPosition[i]=pose.position[i];
+            p.cameraUp[i]=pose.up[i];
+            p.cameraRight[i]=pose.right[i];
+            p.cameraForward[i]=pose.forward[i];
+        }
+        state.stage=14;
+        state.result=api.Dispatch(&context,&p.header);
+        if (state.result!=FFX_API_RETURN_OK) return false;
+
+        auto transition=[&](ID3D12Resource* resource,D3D12_RESOURCE_STATES before,D3D12_RESOURCE_STATES after) {
+            D3D12_RESOURCE_BARRIER b{};
+            b.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            b.Transition={resource,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,before,after};
+            list->ResourceBarrier(1,&b);
+        };
+        transition(source.result.Get(),forge::write,forge::read);
+        ffxDispatchDescFrameGeneration gen{};
+        gen.header.type=FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATION;
+        gen.commandList=list;
+        gen.frameID=frameId;
+        gen.reset=reset;
+        gen.presentColor=ffxApiGetResourceDX12(source.result.Get());
+        gen.numGeneratedFrames=1;
+        gen.outputs[0]=ffxApiGetResourceDX12(middle.Get(),FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
+        gen.generationRect=cfg.generationRect;
+        // The upscaler outputs linear FP16 with reference white at 1.
+        gen.backbufferTransferFunction=FFX_API_BACKBUFFER_TRANSFER_FUNCTION_SCRGB;
+        gen.minMaxLuminance[1]=80.f;
+        state.stage=15;
+        state.result=api.Dispatch(&context,&gen.header);
+        if (state.result!=FFX_API_RETURN_OK || gen.numGeneratedFrames>1) return false;
+        transition(source.result.Get(),forge::read,forge::write);
+        if (pose.capture && !reset && gen.numGeneratedFrames==1) {
+            transition(middle.Get(),forge::write,D3D12_RESOURCE_STATE_COPY_SOURCE);
+            D3D12_TEXTURE_COPY_LOCATION src{},dst{};
+            src.pResource=middle.Get();
+            src.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            dst.pResource=staging.Get();
+            dst.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+            dst.PlacedFootprint=layout;
+            list->CopyTextureRegion(&dst,0,0,0,&src,nullptr);
+            transition(middle.Get(),D3D12_RESOURCE_STATE_COPY_SOURCE,forge::write);
+            ready=true;
+        }
+        previous=frame.current;
+        state.stage=8;
+        return true;
+    }
+
+    // Called after Forge drains the direct queue. No upload or CPU filtering.
+    bool capture(void* dst,uint64_t size) {
+        const auto row=static_cast<size_t>(desc.displaySize.width)*8;
+        if (!ready || !dst || size!=row*desc.displaySize.height) return false;
+        ready=false;
+        void* data=nullptr;
+        D3D12_RANGE range{0,bytes};
+        if (FAILED(staging->Map(0,&range,&data))) return false;
+        for (size_t y=0;y<desc.displaySize.height;y++)
+            memcpy(static_cast<char*>(dst)+y*row,
+                static_cast<char*>(data)+layout.Offset+y*layout.Footprint.RowPitch,row);
+        D3D12_RANGE unchanged{0,0};
+        staging->Unmap(0,&unchanged);
+        return true;
+    }
+};
