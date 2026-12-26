@@ -125,7 +125,21 @@ static class DeferredTests
             if(view==FrameView.Color && renderer.ReversedZ)
             {
                 var result = renderer.Pixels.ToArray();
+                renderer.CaptureLayers = true;
+                renderer.Draw(w,h,camera,foreground,picking:false);
+                int emissive = renderer.Ids.IndexOf(85u);
+                int lit = renderer.Ids.IndexOf(0x10000005u);
+                if (!renderer.Pixels.SequenceEqual(result) || !renderer.Ids.SequenceEqual(ids) ||
+                    !renderer.Depth.SequenceEqual(depths) || renderer.Normals.Length != w*h ||
+                    renderer.LightMap.Length != w*h || !renderer.Normals[emissive].Unlit ||
+                    renderer.Normals[emissive].SunVisibility != null ||
+                    renderer.LightMap[emissive].Diffuse != Vector3.Zero || (float)renderer.LightMap[emissive].Peak <= 1 ||
+                    renderer.Normals[lit].SunVisibility == null || renderer.LightMap[lit].Diffuse.Length() <= 0)
+                    throw new Exception("HDR layer readback or visibility changed");
                 renderer.Submit(w,h,camera,foreground);
+                if (!renderer.Normals.IsEmpty || !renderer.LightMap.IsEmpty)
+                    throw new Exception("Stale HDR readback");
+                renderer.CaptureLayers = false;
                 renderer.Present(0);
                 renderer.Capture(before);
                 if(!before.AsSpan().SequenceEqual(result))throw new Exception("Deferred presentation mismatch");

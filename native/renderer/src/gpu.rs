@@ -1,5 +1,7 @@
 #[path = "deferred.rs"]
 mod deferred;
+#[path = "layers.rs"]
+mod layers;
 #[path = "preview.rs"]
 mod preview;
 #[path = "retained.rs"]
@@ -347,7 +349,7 @@ impl Surface {
             w,
             h,
             NORMAL,
-            TextureUsages::TEXTURE_BINDING,
+            TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_SRC,
         );
         let depth = Image::new(
             device,
@@ -408,14 +410,21 @@ impl Surface {
             plane,
         }
     }
-    fn copy(&self, encoder: &mut CommandEncoder, img: &Image, offset: u64) {
+    fn copy(
+        &self,
+        encoder: &mut CommandEncoder,
+        img: &Image,
+        dst: &Buffer,
+        offset: u64,
+        pitch: u32,
+    ) {
         encoder.copy_texture_to_buffer(
             img.texture.as_image_copy(),
             TexelCopyBufferInfo {
-                buffer: &self.readback,
+                buffer: dst,
                 layout: TexelCopyBufferLayout {
                     offset,
-                    bytes_per_row: Some(self.pitch),
+                    bytes_per_row: Some(pitch),
                     rows_per_image: None,
                 },
             },
@@ -452,6 +461,7 @@ pub struct Gpu {
     scene_shader: ShaderModule,
     comparison: Sampler,
     deferred: Option<deferred::Pipelines>,
+    layers: Option<layers::Pipelines>,
     flat: Pass,
     flags: u32,
     grade: String,
@@ -649,6 +659,7 @@ impl Gpu {
             scene_shader: shader,
             comparison,
             deferred: None,
+            layers: None,
             flat,
             flags: 0,
             grade: String::new(),
@@ -793,7 +804,7 @@ impl Gpu {
             sun,
             lamps,
         }: Lights<'_>,
-        outputs: [*mut u8; 3],
+        [bgra, ids, depth, normals, hdr_out]: [*mut u8; 5],
     ) -> Result<Profile, String> {
         self.submitted = false;
         let (prefix, triangles) =
@@ -971,6 +982,19 @@ impl Gpu {
             let bloom = BloomTargets::new(self, self.surface.as_ref().unwrap());
             self.surface.as_mut().unwrap().bloom = Some(bloom);
         }
+        let outputs = [bgra, ids, depth];
+        let capture = if !hdr_out.is_null() {
+            if self.layers.is_none() {
+                self.layers = Some(layers::Pipelines::new(self)?);
+            }
+            Some(layers::Capture::new(
+                self,
+                self.surface.as_ref().unwrap(),
+                graph.deferred,
+            ))
+        } else {
+            None
+        };
         let s = self.surface.as_mut().unwrap();
         if focused {
             s.focus.get_or_insert_with(|| {
@@ -1038,22 +1062,27 @@ impl Gpu {
                     } else {
                         let pass = if graph.flat {
                             &self.flat
+                        } else if capture.is_some() {
+                            &self.layers.as_ref().unwrap().forward[reversed as usize]
                         } else {
                             &self.scene[reversed as usize]
                         };
                         (pass, &s.color, &s.normals, SKY)
                     };
+                    let extra = capture.as_ref().filter(|_| !graph.deferred);
+                    let attachments = [
+                        color.attachment(clear),
+                        s.ids.attachment(Color::TRANSPARENT),
+                        normals.attachment(Color::TRANSPARENT),
+                        extra.and_then(|c| c.light.attachment(Color::TRANSPARENT)),
+                    ];
                     let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                         label: Some(if graph.deferred {
                             "G-buffer"
                         } else {
                             "Light and object ID"
                         }),
-                        color_attachments: &[
-                            color.attachment(clear),
-                            s.ids.attachment(Color::TRANSPARENT),
-                            normals.attachment(Color::TRANSPARENT),
-                        ],
+                        color_attachments: &attachments[..3 + usize::from(extra.is_some())],
                         depth_stencil_attachment: Some(s.depth.depth(if reversed {
                             0.
                         } else {
@@ -1078,18 +1107,27 @@ impl Gpu {
                     pass.draw(0..count, 0..1);
                 }
                 Stage::Lighting => {
+                    let attachments = [
+                        s.color.attachment(SKY),
+                        s.normals.attachment(Color::TRANSPARENT),
+                        capture
+                            .as_ref()
+                            .and_then(|c| c.light.attachment(Color::TRANSPARENT)),
+                    ];
                     let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                         label: Some("Deferred lighting"),
-                        color_attachments: &[
-                            s.color.attachment(SKY),
-                            s.normals.attachment(Color::TRANSPARENT),
-                        ],
+                        color_attachments: &attachments[..2 + usize::from(capture.is_some())],
                         depth_stencil_attachment: None,
                         timestamp_writes: self.timestamp(index),
                         occlusion_query_set: None,
                     });
-                    pass.set_pipeline(&self.deferred.as_ref().unwrap().lighting);
-                    pass.set_bind_group(0, &s.gbuffer.as_ref().unwrap().group, &[]);
+                    if let Some(c) = &capture {
+                        pass.set_pipeline(&self.layers.as_ref().unwrap().lighting);
+                        pass.set_bind_group(0, c.group.as_ref().unwrap(), &[]);
+                    } else {
+                        pass.set_pipeline(&self.deferred.as_ref().unwrap().lighting);
+                        pass.set_bind_group(0, &s.gbuffer.as_ref().unwrap().group, &[]);
+                    }
                     pass.draw(0..3, 0..1);
                 }
                 Stage::Extract | Stage::Horizontal | Stage::Vertical => {
@@ -1160,8 +1198,12 @@ impl Gpu {
             if out.is_null() {
                 continue;
             }
-            s.copy(&mut encoder, image, used);
+            s.copy(&mut encoder, image, &s.readback, used, s.pitch);
             used += s.plane;
+        }
+        if let Some(c) = &capture {
+            s.copy(&mut encoder, &s.normals, &c.staging, 0, s.pitch);
+            s.copy(&mut encoder, &c.light, &c.staging, s.plane, s.pitch * 2);
         }
         let mut query_bytes = 0;
         if let Some(t) = &self.timing {
@@ -1171,14 +1213,10 @@ impl Gpu {
         }
         let idx = self.queue.submit([encoder.finish()]);
         let slice = s.readback.slice(0..used + query_bytes);
-        let (send, recv) = mpsc::sync_channel(1);
-        slice.map_async(MapMode::Read, move |r| {
-            let _ = send.send(r);
-        });
+        let pending = layers::map(slice);
+        let extra = capture.as_ref().map(|c| layers::map(c.staging.slice(..)));
         let _ = self.device.poll(Maintain::WaitForSubmissionIndex(idx));
-        recv.recv()
-            .map_err(|e| e.to_string())?
-            .map_err(|e| e.to_string())?;
+        pending()?;
         let mapped = slice.get_mapped_range();
         let row = (w * 4) as usize;
         let mut offset = 0;
@@ -1187,17 +1225,7 @@ impl Gpu {
                 continue;
             }
             let pixels = &mapped[offset..offset + s.plane as usize];
-            if row == s.pitch as usize {
-                unsafe {
-                    std::ptr::copy_nonoverlapping(pixels.as_ptr(), out, pixels.len());
-                }
-            } else {
-                for (y, src) in pixels.chunks_exact(s.pitch as usize).enumerate() {
-                    unsafe {
-                        std::ptr::copy_nonoverlapping(src.as_ptr(), out.add(row * y), row);
-                    }
-                }
-            }
+            unsafe { layers::copy_rows(pixels, s.pitch as usize, row, out) };
             offset += s.plane as usize;
         }
         let result = if self.timing.is_some() {
@@ -1207,6 +1235,17 @@ impl Gpu {
         };
         drop(mapped);
         s.readback.unmap();
+        if let (Some(c), Some(wait)) = (capture, extra) {
+            wait()?;
+            let data = c.staging.slice(..).get_mapped_range();
+            let (n, hdr) = data.split_at(s.plane as usize);
+            unsafe {
+                layers::copy_rows(n, s.pitch as usize, row, normals);
+                layers::copy_rows(hdr, s.pitch as usize * 2, row * 2, hdr_out);
+            }
+            drop(data);
+            c.staging.unmap();
+        }
         Ok(result)
     }
 }

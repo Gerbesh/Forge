@@ -327,6 +327,85 @@ fn capture(w: u32, h: u32, flags: u32, tint: [f32; 3], grade: &str) -> Capture {
 }
 
 #[test]
+fn hdr_layers_share_the_visible_fragment_and_preserve_the_final_frame() {
+    // Both 4- and 8-byte rows need padding. A white material with high exposure
+    // and an emissive surface can look identical after clipping.
+    let (w, h) = (129, 83);
+    let n = (w * h) as usize;
+    let i = n / 2;
+    for flags in [
+        0,
+        graph::BLOOM,
+        graph::DEFERRED,
+        graph::DEFERRED | graph::REVERSED_Z,
+    ] {
+        for tint in [[1., 1., 1.], [2., 2., 2.]] {
+            let mut pixels = vec![0; n * 4];
+            let mut ids = vec![0; n];
+            let mut depth = vec![0.; n];
+            let mut normals = vec![0; n * 4];
+            let mut light = vec![0; n * 4];
+            let mut exposure = [1.; 8];
+            exposure[7] = 8.;
+            let mesh = quad(tint);
+            let mut draw = |flags, normal, hdr| unsafe {
+                let result = forge_render_layers(
+                    w,
+                    h,
+                    mesh.as_ptr(),
+                    6,
+                    Mat4::IDENTITY.to_cols_array().as_ptr(),
+                    pixels.as_mut_ptr(),
+                    ids.as_mut_ptr(),
+                    depth.as_mut_ptr(),
+                    exposure.as_ptr(),
+                    flags,
+                    null(),
+                    0,
+                    null(),
+                    null(),
+                    null(),
+                    0,
+                    0,
+                    0,
+                    null(),
+                    0,
+                    0,
+                    null(),
+                    0,
+                    null(),
+                    0,
+                    null(),
+                    null(),
+                    0,
+                    normal,
+                    hdr,
+                );
+                (result, pixels.clone(), ids.clone(), depth.clone())
+            };
+            let plain = draw(flags, null_mut(), null_mut());
+            let captured = draw(flags, normals.as_mut_ptr(), light.as_mut_ptr());
+            assert_eq!(captured.0, 0, "{}", unsafe {
+                CStr::from_ptr(forge_renderer_error()).to_string_lossy()
+            });
+            assert_eq!(plain, captured);
+            assert_eq!(captured.2[i], 0x1234);
+            assert_eq!(captured.3[i], 0.5);
+            assert_eq!(normals[i * 4 + 2], 255);
+            assert_eq!(normals[i * 4 + 3] == 0, tint[0] > 1.);
+            assert_eq!(light[i * 4] == 0, tint[0] > 1.);
+            assert!(light[i * 4 + 3] > 0x3c00); // binary16 for 1.0
+            assert_eq!(&light[n * 4 - 4..], &[0; 4]);
+            assert_eq!(&normals[..4], &[0; 4]);
+            for bad in [1, graph::FLAT, gpu::DIRECT] {
+                assert_ne!(draw(bad, normals.as_mut_ptr(), light.as_mut_ptr()).0, 0);
+            }
+            assert_ne!(draw(0, null_mut(), light.as_mut_ptr()).0, 0);
+        }
+    }
+}
+
+#[test]
 fn compute_bloom_softens_only_highlights_without_changing_picking() {
     let bright = [1.01, 0.86, 0.48];
     for (w, h) in [(1920u32, 1080u32), (2560, 1440)] {

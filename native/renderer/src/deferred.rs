@@ -67,6 +67,21 @@ impl GBuffer {
         };
         let base = image("albedo and emissive flag", COLOR);
         let normal = image("octahedral surface normal", OCT);
+        let group = Self::bind_light(gpu, surface, &pipes.lighting, &base, &normal);
+        Self {
+            base,
+            normal,
+            group,
+        }
+    }
+
+    pub fn bind_light(
+        gpu: &Gpu,
+        surface: &Surface,
+        pipeline: &RenderPipeline,
+        base: &Image,
+        normal: &Image,
+    ) -> BindGroup {
         // The transform palette (binding 1) is only read by vertex shaders.
         let entries = [
             (0, gpu.uniform.as_entire_binding()),
@@ -77,15 +92,10 @@ impl GBuffer {
             (6, BindingResource::TextureView(&surface.depth.view)),
         ]
         .map(|(binding, resource)| BindGroupEntry { binding, resource });
-        let group = device.create_bind_group(&BindGroupDescriptor {
+        gpu.device.create_bind_group(&BindGroupDescriptor {
             label: Some("deferred lighting"),
-            layout: &pipes.lighting.get_bind_group_layout(0),
+            layout: &pipeline.get_bind_group_layout(0),
             entries: &entries,
-        });
-        Self {
-            base,
-            normal,
-            group,
-        }
+        })
     }
 }

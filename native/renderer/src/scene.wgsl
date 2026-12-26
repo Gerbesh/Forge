@@ -101,20 +101,28 @@ struct Targets {
     @location(1) id: u32,
     @location(2) normal: vec4f,
 };
+struct Captured {
+    @location(0) color: vec4f,
+    @location(1) id: u32,
+    @location(2) normal: vec4f,
+    @location(3) light: vec4f,
+};
 fn surface_normal(raw: vec3f) -> vec3f {
     var n = raw * inverseSqrt(max(1.e-10, dot(raw, raw)));
     if (dot(n,n) < 0.01) { n = vec3f(0.,1.,0.); }
     return n;
 }
 
-fn illuminate(p: Interpolated, n: vec3f, unlit: bool) -> Targets {
+// The ordinary entry points do not export light, so they need no fourth attachment.
+fn illuminate(p: Interpolated, n: vec3f, unlit: bool) -> Captured {
     let base = p.color;
-    var out: Targets;
+    var out: Captured;
     out.id = p.id;
     out.normal = vec4f(n * 0.5 + 0.5, 1.);
     if (unlit) {
         out.color = vec4f(base, 1.);
         out.normal.a = 0.;
+        out.light = vec4f(0., 0., 0., max(base.x,max(base.y,base.z)));
         return out;
     }
     let sun = scene.sun.xyz;
@@ -170,6 +178,7 @@ fn illuminate(p: Interpolated, n: vec3f, unlit: bool) -> Targets {
     let spec = pow(max(dot(n,half_vec),0.), 18.) * vis * ndl;
     let lit = (base * diffuse + vec3f(0.025 * spec) * direct
         + edge * vec3f(0.011,0.015,0.02) * ambient) * scene.ambient_rgb_exposure.w;
+    out.light = vec4f(diffuse * scene.ambient_rgb_exposure.w, max(lit.x,max(lit.y,lit.z)));
     // A soft shoulder preserves detail in bright painted surfaces.
     let rolled = vec3f(1.) - 0.25 * exp(-4. * max(lit - 0.75, vec3f(0.)));
     out.color = vec4f(select(lit, rolled, lit > vec3f(0.75)), 1.);
@@ -177,6 +186,10 @@ fn illuminate(p: Interpolated, n: vec3f, unlit: bool) -> Targets {
 }
 
 @fragment fn shade(p: Interpolated) -> Targets {
+    let c = illuminate(p, surface_normal(p.normal), any(p.color > vec3f(1.001)));
+    return Targets(c.color, c.id, c.normal);
+}
+@fragment fn capture_surface(p: Interpolated) -> Captured {
     return illuminate(p, surface_normal(p.normal), any(p.color > vec3f(1.001)));
 }
 
@@ -209,7 +222,12 @@ struct LitSurface {
     @location(0) color: vec4f,
     @location(1) normal: vec4f,
 };
-@fragment fn resolve_light(@builtin(position) pos: vec4f) -> LitSurface {
+struct CapturedLight {
+    @location(0) color: vec4f,
+    @location(1) normal: vec4f,
+    @location(2) light: vec4f,
+};
+fn light_at(pos: vec4f) -> Captured {
     let q = vec2i(pos.xy);
     let base = textureLoad(albedos, q, 0);
     if (base.a == 0.) { discard; }
@@ -221,6 +239,13 @@ struct LitSurface {
     let clip = vec4f(uv * vec2f(2.,-2.) + vec2f(-1.,1.), textureLoad(surfaces, q, 0), 1.);
     let world = scene.world * clip;
     let p = Interpolated(pos, world.xyz / world.w, n, base.rgb, 0u);
-    let lit = illuminate(p, n, base.a == 2.);
+    return illuminate(p, n, base.a == 2.);
+}
+@fragment fn resolve_light(@builtin(position) pos: vec4f) -> LitSurface {
+    let lit = light_at(pos);
     return LitSurface(lit.color, lit.normal);
+}
+@fragment fn capture_light(@builtin(position) pos: vec4f) -> CapturedLight {
+    let lit = light_at(pos);
+    return CapturedLight(lit.color, lit.normal, lit.light);
 }

@@ -524,6 +524,79 @@ pub unsafe extern "C" fn forge_render_ranges(
     ranges: *const [u32; 2],
     range_count: u32,
 ) -> i32 {
+    unsafe {
+        forge_render_layers(
+            width,
+            height,
+            vertices,
+            count,
+            view_projection,
+            bgra,
+            ids,
+            depth,
+            lighting,
+            flags,
+            grade,
+            grade_len,
+            origin_scale,
+            sun,
+            points,
+            point_count,
+            fixed_count,
+            revision,
+            grade_parameters,
+            tex_width,
+            tex_height,
+            rgba,
+            texture_revision,
+            transforms,
+            transform_count,
+            lens,
+            ranges,
+            range_count,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    }
+}
+
+/// # Safety
+/// As for forge_render_ranges. Provide either two null pointers or disjoint,
+/// writable 4 and 8 byte per pixel planes (RGBA8 normal/visibility and
+/// RGBA16Float diffuse/peak) that do not overlap any other input or output.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn forge_render_layers(
+    width: u32,
+    height: u32,
+    vertices: *const Vertex,
+    count: u32,
+    view_projection: *const f32,
+    bgra: *mut u8,
+    ids: *mut u32,
+    depth: *mut f32,
+    lighting: *const f32,
+    flags: u32,
+    grade: *const u8,
+    grade_len: u32,
+    origin_scale: *const f32,
+    sun: *const f32,
+    points: *const f32,
+    point_count: u32,
+    fixed_count: u32,
+    revision: u64,
+    grade_parameters: *const f32,
+    tex_width: u32,
+    tex_height: u32,
+    rgba: *const u8,
+    texture_revision: u64,
+    transforms: *const u8,
+    transform_count: u32,
+    lens: *const f32,
+    ranges: *const [u32; 2],
+    range_count: u32,
+    normal_visibility: *mut u8,
+    diffuse_peak: *mut u16,
+) -> i32 {
     PROFILE.set(graph::NO_TIMES);
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
         let lens = if lens.is_null() {
@@ -615,6 +688,11 @@ pub unsafe extern "C" fn forge_render_ranges(
             || (flags & graph::FLAT != 0 && origin_scale != [0., 0., 0., 1.])
         {
             return Err("Invalid 3D world transform".into());
+        }
+        if normal_visibility.is_null() != diffuse_peak.is_null()
+            || (!diffuse_peak.is_null() && flags & (graph::FLAT | gpu::DIRECT | 0xff) != 0)
+        {
+            return Err("Both diagnostic planes require an offscreen 3D color frame".into());
         }
         let allowed = 0xff
             | gpu::DIRECT
@@ -708,7 +786,13 @@ pub unsafe extern "C" fn forge_render_ranges(
                 sun,
                 lamps,
             },
-            [bgra, ids.cast(), depth.cast()],
+            [
+                bgra,
+                ids.cast(),
+                depth.cast(),
+                normal_visibility,
+                diffuse_peak.cast(),
+            ],
         )?;
         INFO.set(message(&gpu.info));
         PROFILE.set(profile);

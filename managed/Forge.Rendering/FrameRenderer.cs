@@ -32,12 +32,12 @@ public readonly record struct DepthOfField(float NearLimit, float NearTransition
 /// Returned pixel buffers are valid until Draw is called again. Pixel coordinates start at the top left.</summary>
 public sealed partial class FrameRenderer
 {
-    [DllImport("forge_renderer")] static extern unsafe int forge_render_ranges(uint w, uint h,
+    [DllImport("forge_renderer")] static extern unsafe int forge_render_layers(uint w, uint h,
         Vertex* v, uint count, float* camera, byte* pixels, uint* ids, float* depth,
         float* light, uint flags, byte* grade, uint gradeLength, float* originScale,
         float* sun, PointLight* lamps, uint lampCount,uint fixedCount,ulong revision,Vector4* parameters,
         uint texWidth, uint texHeight, byte* rgba, ulong textureRevision, RigidTransform* transforms, uint transformCount, DepthOfField* lens,
-        DrawRange* ranges,uint rangeCount);
+        DrawRange* ranges,uint rangeCount, NormalVisibility* normals, DiffusePeak* lightMap);
     [DllImport("forge_renderer")] static extern IntPtr forge_renderer_info();
     [DllImport("forge_renderer")] static extern IntPtr forge_renderer_error();
     [DllImport("forge_renderer")] static extern double forge_gpu_ms();
@@ -64,12 +64,20 @@ public sealed partial class FrameRenderer
     uint[] ids = [];
     float[] depth = [];
     bool readable;
+    NormalVisibility[] normals = [];
+    DiffusePeak[] lightMap = [];
+    bool layersReadable;
     public int Width { get; private set; }
     public int Height { get; private set; }
     public int Triangles { get; private set; }
     public ReadOnlySpan<byte> Pixels => onGpu ? default : bgra;
     public ReadOnlySpan<uint> Ids => readable ? ids : [];
     public ReadOnlySpan<float> Depth => readable ? depth : [];
+    /// <summary>Request the next offscreen color Draw's diagnostic planes, including picking.
+    /// Direct presentation never reads these planes. Spans expire on the next draw.</summary>
+    public bool CaptureLayers { get; set; }
+    public ReadOnlySpan<NormalVisibility> Normals => layersReadable ? normals : [];
+    public ReadOnlySpan<DiffusePeak> LightMap => layersReadable ? lightMap : [];
     public float[] Lighting { get; } = [1,1,1,1,1,1,1,1];
     public bool Bloom { get; set; }
     /// <summary>Light the closest opaque surface in a separate pass. Forward shading is the default.</summary>
@@ -284,6 +292,16 @@ public sealed partial class FrameRenderer
     unsafe void Rasterize(int width, int height, int count, Matrix4x4 vp, bool picking, bool direct=false)
     {
         int n = width * height;
+        layersReadable = false;
+        bool capture = CaptureLayers && !direct;
+        if (capture && View != FrameView.Color)
+            throw new InvalidOperationException("Layer capture requires the color view");
+        if (capture && normals.Length != n)
+        {
+            normals = new NormalVisibility[n];
+            lightMap = new DiffusePeak[n];
+        }
+        picking |= capture;
         Vector4 normalization = new(origin, scale);
         var sun = SunDirection;
         var parameters = GradeParameters;
@@ -305,17 +323,20 @@ public sealed partial class FrameRenderer
         fixed (byte* rgba=texture)
         fixed (DrawRange* runs=CollectionsMarshal.AsSpan(ranges))
         fixed (RigidTransform* transform=transforms)
-            if (forge_render_ranges((uint)width, (uint)height, v, (uint)count, (float*)&vp, direct ? null : px,
+        fixed (NormalVisibility* normal = normals) fixed (DiffusePeak* hdr = lightMap)
+            if (forge_render_layers((uint)width, (uint)height, v, (uint)count, (float*)&vp, direct ? null : px,
                     picking ? map : null, picking ? z : null, light,
                     (uint)View | (DeferredLighting ? 32768u : 0u) | (ReversedZ ? 16384u : 0u) |
                     (InverseSquareLights ? 8192u : 0u) | (direct ? 4096u : 0u) | (Bloom ? 512u : 0u) |
                     (UseShadowFlags ? 1024u : 0u) | ((uint)GradeMode << 16) | (radius << 24), grade,
                     (uint)gradeBytes.Length, (float*)&normalization, (float*)&sun, lamps, (uint)points.Length,
                     (uint)staticCount, revision, &parameters, texWidth, texHeight, rgba, textureRevision,
-                    transform, (uint)transforms.Length, &lens,runs,(uint)ranges.Count) != 0)
+                    transform, (uint)transforms.Length, &lens,runs,(uint)ranges.Count,
+                    capture ? normal : null, capture ? hdr : null) != 0)
                 throw new InvalidOperationException(Marshal.PtrToStringUTF8(forge_renderer_error()));
         onGpu = direct;
         readable = picking;
+        layersReadable = capture;
     }
 
     public uint IdAt(int x, int y) =>

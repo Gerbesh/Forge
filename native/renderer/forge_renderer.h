@@ -142,6 +142,22 @@ int32_t forge_render_ranges(uint32_t width, uint32_t height,
                          uint32_t tex_width, uint32_t tex_height, const uint8_t *rgba, uint64_t texture_revision,
                          const ForgeRigidTransform *transforms, uint32_t transform_count, const float *lens,
                          const uint32_t (*ranges)[2], uint32_t range_count);
+/* Like forge_render_ranges for offscreen 3D color. Pass both pointers or neither.
+   Normal XYZ mapped to [0,1], A = 0 for unlit, else 0.5 + 0.5 * sun visibility.
+   Linear diffuse RGB after exposure (zero for unlit), A = maximum linear color
+   before highlight compression. Use 4 and 8 bytes per pixel respectively. */
+int32_t forge_render_layers(uint32_t width, uint32_t height,
+                         const ForgeVertex *vertices, uint32_t vertex_count,
+                         const float *view_projection, uint8_t *bgra,
+                         uint32_t *ids, float *depth, const float *lighting,
+                         uint32_t flags, const uint8_t *grade, uint32_t grade_len,
+                         const float *origin_scale, const float *sun,
+                         const float *points, uint32_t point_count,
+                         uint32_t fixed_count, uint64_t revision, const float *grade_parameters,
+                         uint32_t tex_width, uint32_t tex_height, const uint8_t *rgba, uint64_t texture_revision,
+                         const ForgeRigidTransform *transforms, uint32_t transform_count, const float *lens,
+                         const uint32_t (*ranges)[2], uint32_t range_count,
+                         uint8_t *normal_visibility, uint16_t *diffuse_peak);
 /* Flag 8192 enables softened inverse-square attenuation in world units.
    Set flag 4096 and pass null bgra, ids and depth to defer display to present.
    Centre, full across and down vectors are clip-space XY with grade alpha Z.
