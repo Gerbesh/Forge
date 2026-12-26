@@ -55,6 +55,25 @@ public sealed partial class FrameRenderer
         if (status != 0) throw new InvalidOperationException(Marshal.PtrToStringUTF8(forge_renderer_error()));
     }
 
+    [DllImport("forge_renderer")] static extern unsafe int forge_renderer_prepare(
+        byte* grade,int gradeLength,byte* pixel,int pixelLength,out uint created);
+
+    /// <summary>Initialize the shared GPU, world grade and window pipelines
+    /// without submitting a frame. Returns false if already initialized.
+    /// May run on a startup worker. The first draw waits for any ongoing
+    /// preparation. Join that worker before Shutdown.</summary>
+    public static unsafe bool Prepare(string grade="",string pixelShader="")
+    {
+        if(Encoding.UTF8.GetByteCount(grade)>16384) throw new ArgumentOutOfRangeException(nameof(grade));
+        if(Encoding.UTF8.GetByteCount(pixelShader)>32768) throw new ArgumentOutOfRangeException(nameof(pixelShader));
+        byte[] colour=Encoding.UTF8.GetBytes(grade),pixel=Encoding.UTF8.GetBytes(pixelShader);
+        fixed(byte* c=colour,p=pixel)
+        {
+            CheckWindow(forge_renderer_prepare(c,colour.Length,p,pixel.Length,out uint created));
+            return created!=0;
+        }
+    }
+
     /// <summary>Submit the world without a CPU readback. Call Present on the same thread
     /// before any other renderer submits geometry. Pixels is empty in this mode.</summary>
     public void Submit(int width,int height,Matrix4x4 viewProjection,ReadOnlySpan<Vertex> dynamicVertices=default)

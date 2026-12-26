@@ -7,9 +7,7 @@ if(args.Contains("--native-only"))
 {
     try
     {
-        var boot=new FrameRenderer();
-        boot.Submit(1920,1080,Matrix4x4.Identity);
-        boot.Present(0);
+        PrepareTests.Check();
         Dx12Tests.Check(1920,1080,module);
         Dx12Tests.Check(2560,1440,module);
     }
@@ -28,6 +26,7 @@ renderer.SetScene(ground, center, .4f);
 var shot = new Shot(center, new(3,8,7), 36);
 try
 {
+    PrepareTests.Check();
     foreach (var (w,h) in new[] { (1920,1080), (2560,1440) })
     {
         renderer.Draw(w,h,shot,actor);

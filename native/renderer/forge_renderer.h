@@ -12,6 +12,15 @@ typedef struct ForgeVertex {
     uint32_t id; /* flat per triangle, 0 reserved for background */
 } ForgeVertex;
 
+/* Optional synchronous preparation on a startup worker. Only installs a
+   new device, grade and compositor if the renderer has not been used yet.
+   No window, frame, history or readback. Supply the same UTF-8 shader bodies
+   as for render and present, or NULL and length zero. On success *created
+   is 1 for the initializer, 0 if another call already owns the renderer.
+   Join the startup worker before shutdown. */
+int32_t forge_renderer_prepare(const uint8_t *grade, uint32_t grade_len,
+        const uint8_t *pixel, uint32_t pixel_len, uint32_t *created);
+
 /* Returns zero on success. The caller owns all buffers. Vertices are an
    unindexed triangle list. view_projection is a column-major matrix acting
    on column vectors (equivalent to raw System.Numerics row-vector layout).

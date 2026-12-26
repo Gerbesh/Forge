@@ -61,6 +61,60 @@ fn message(s: &str) -> CString {
 }
 
 /// # Safety
+/// Both nonempty UTF-8 bodies must remain readable for their indicated
+/// length. The output must be writable and distinct from the source bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn forge_renderer_prepare(
+    grade: *const u8,
+    grade_len: u32,
+    pixel: *const u8,
+    pixel_len: u32,
+    created: *mut u32,
+) -> i32 {
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
+        let installed = unsafe { created.as_mut() }.ok_or("Missing preparation result")?;
+        *installed = 0;
+        let body = |ptr: *const u8, len: u32, max: u32| {
+            if len == 0 {
+                return Ok("");
+            }
+            if len > max || ptr.is_null() {
+                return Err("Invalid preparation shader length".to_string());
+            }
+            std::str::from_utf8(unsafe { std::slice::from_raw_parts(ptr, len as usize) })
+                .map_err(|e| e.to_string())
+        };
+        let grade = body(grade, grade_len, 16384)?;
+        let pixel = body(pixel, pixel_len, 32768)?;
+        let mut slot = GPU.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_some() {
+            return Ok(());
+        }
+        let mut gpu = gpu::Gpu::new()?;
+        gpu.configure(0, grade)?;
+        gpu.prepare_compositor(pixel)?;
+        INFO.set(message(&gpu.info));
+        *slot = Some(gpu);
+        *installed = 1;
+        Ok(())
+    }));
+    match result {
+        Ok(Ok(())) => {
+            ERROR.set(CString::default());
+            0
+        }
+        Ok(Err(e)) => {
+            ERROR.set(message(&e));
+            1
+        }
+        Err(_) => {
+            ERROR.set(message("Renderer preparation failed"));
+            2
+        }
+    }
+}
+
+/// # Safety
 /// All non-null output pointers must be writable and disjoint, with at least
 /// width * height * 4 bytes each. The 16 matrix floats and count vertices must
 /// remain readable and unmoved for the entire call. See forge_renderer.h.

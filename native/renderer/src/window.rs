@@ -36,6 +36,15 @@ struct Swap {
     blit: Option<BindGroup>,
     surface: wgpu::Surface<'static>,
 }
+// Shader compilation does not depend on surface size, atlas or window.
+// Retain the three pipelines across resizes and optional startup preparation.
+pub(super) struct Programs {
+    shader: String,
+    world: RenderPipeline,
+    decals: RenderPipeline,
+    over: RenderPipeline,
+}
+
 pub(super) struct Screen {
     effect: Option<Effect>,
     world: RenderPipeline,
@@ -54,7 +63,6 @@ pub(super) struct Screen {
     quads: Buffer,
     capacity: usize,
     swap: Option<Swap>,
-    shader: String,
     pub(super) result: Image,
 }
 
@@ -198,9 +206,7 @@ impl Screen {
         }
         Ok(())
     }
-    fn new(gpu: &Gpu, f: &Frame, shader: &str) -> Result<Self, String> {
-        let device = &gpu.device;
-        let (w, h) = (f.width, f.height);
+    fn compile(device: &Device, shader: &str) -> Result<Programs, String> {
         Self::validate_body(shader)?;
         let mut source = include_str!("window.wgsl").to_owned();
         if !shader.is_empty() {
@@ -221,15 +227,26 @@ impl Screen {
         if let Some(err) = pollster::block_on(device.pop_error_scope()) {
             return Err(err.to_string());
         }
+        Ok(Programs {
+            shader: shader.into(),
+            world,
+            decals,
+            over,
+        })
+    }
+
+    fn new(gpu: &Gpu, f: &Frame, programs: &Programs) -> Self {
+        let device = &gpu.device;
+        let (w, h) = (f.width, f.height);
         let input = TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST;
         let hud_image = Image::new(device, "HUD", w, h, BGRA, input);
         let hud = Pass {
             group: bind(
                 device,
-                &over,
+                &programs.over,
                 &[BindingResource::TextureView(&hud_image.view)],
             ),
-            pipeline: over,
+            pipeline: programs.over.clone(),
         };
         let atlas = Image::new(
             device,
@@ -264,9 +281,9 @@ impl Screen {
             BGRA,
             TextureUsages::COPY_SRC | TextureUsages::TEXTURE_BINDING,
         );
-        Ok(Self {
+        Self {
             effect: None,
-            world,
+            world: programs.world.clone(),
             upscale: None,
             temporal: None,
             displacement: buffer(
@@ -276,7 +293,7 @@ impl Screen {
                 BufferUsages::UNIFORM | BufferUsages::COPY_DST,
             ),
             offset: [0.; 2],
-            decals,
+            decals: programs.decals.clone(),
             hud,
             hud_image,
             hud_bytes: Vec::new(),
@@ -287,9 +304,8 @@ impl Screen {
             quads,
             capacity,
             swap: None,
-            shader: shader.into(),
             result,
-        })
+        }
     }
 
     fn attach(
@@ -388,6 +404,16 @@ impl Screen {
 }
 
 impl Gpu {
+    pub(crate) fn prepare_compositor(&mut self, shader: &str) -> Result<(), String> {
+        if self.programs.as_ref().is_none_or(|p| p.shader != shader) {
+            // Replace only after successful validation. A broken reload must
+            // not invalidate the last completed frame.
+            self.programs = Some(Screen::compile(&self.device, shader)?);
+            self.screen = None;
+        }
+        Ok(())
+    }
+
     unsafe fn present(
         &mut self,
         f: &Frame,
@@ -397,8 +423,11 @@ impl Gpu {
         temporal: Option<&temporal::Frame>,
         native: Option<&mut NativeEffect>,
     ) -> Result<(), String> {
-        let s = self.surface.as_ref().ok_or("Missing frame")?;
-        let src = (s.output.texture.width(), s.output.texture.height());
+        let src = self
+            .surface
+            .as_ref()
+            .map(|s| (s.output.texture.width(), s.output.texture.height()))
+            .ok_or("Missing frame")?;
         let dst = (f.width, f.height);
         if !self.submitted || src != source_size.unwrap_or(dst) {
             return Err("No matching direct frame".into());
@@ -432,14 +461,15 @@ impl Gpu {
             })
             .map_err(|e| e.to_string())?
         };
+        self.prepare_compositor(shader)?;
+        let s = self.surface.as_ref().unwrap();
         if self.screen.as_ref().is_none_or(|p| {
-            p.shader != shader
-                || (p.result.texture.width(), p.result.texture.height()) != dst
+            (p.result.texture.width(), p.result.texture.height()) != dst
                 || p.atlas.texture.width() != f.atlas_width.max(1)
                 || p.atlas.texture.height() != f.atlas_height.max(1)
         }) {
             self.screen = None;
-            self.screen = Some(Screen::new(self, f, shader)?);
+            self.screen = Some(Screen::new(self, f, self.programs.as_ref().unwrap()));
         }
         let screen = self.screen.as_mut().unwrap();
         if let Some(ref effect) = filter
