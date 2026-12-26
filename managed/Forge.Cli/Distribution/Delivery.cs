@@ -14,7 +14,7 @@ internal static partial class Delivery
         "release keygen --output NEW_DIRECTORY",
         "release prepare --channel NAME --package PLAYER_DIRECTORY [--project PATH]",
         "publish --channel NAME [--project PATH] [--expect DIGEST] (local website directory)",
-        "update install --source URL --key PUBLIC_PEM --destination PATH --game ID --channel NAME",
+        "update install --source URL --key PUBLIC_PEM --destination PATH --game ID --channel NAME [--migrate-saves player]",
         "update status | rollback --key PUBLIC_PEM --destination PATH --game ID --channel NAME"
     ];
 

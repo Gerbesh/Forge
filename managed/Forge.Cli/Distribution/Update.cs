@@ -7,9 +7,8 @@ namespace Forge;
 
 internal static partial class Delivery
 {
-    // One installation has one pinned publisher, project and channel. No auto-run.
+    // One installation has one pinned publisher, project and channel.
     sealed record Identity(string Schema, string Game, string Channel, string KeyId);
-    sealed record State(string Current, string? Previous, string Highest);
 
     sealed class Site : IDisposable
     {
@@ -103,7 +102,10 @@ internal static partial class Delivery
     {
         string action = args[1];
         Require(action is "install" or "status" or "rollback", "Expected update install, status or rollback");
-        args.Expect(2, "channel", "key", "game", "destination", "source");
+        args.Expect(2, "channel", "key", "game", "destination", "source", "migrate-saves");
+        bool migrate = args.Has("migrate-saves");
+        Require(!migrate || (action == "install" && args.Get("migrate-saves") == "player"),
+                "Only install accepts --migrate-saves player");
         Require((action == "install") == args.Has("source"), "Only install requires --source");
         using var key = OpenKey(Path.GetFullPath(Need(args, "key")), signing: false);
         var app = new Identity(Schema, Check.Id(Need(args, "game")), channel, KeyId(key));
@@ -120,7 +122,7 @@ internal static partial class Delivery
         if (fresh) Require(Directory.EnumerateFileSystemEntries(root).All(p => Path.GetFileName(p) == "writer.lock"),
                            "Expected an empty installation directory");
         else Require(Decode<Identity>(Read(identity)) == app, "Installation identity mismatch");
-        var state = File.Exists(pointer) ? Decode<State>(Read(pointer)) : null;
+        var state = File.Exists(pointer) ? Decode<InstallationState>(Read(pointer)) : null;
         string versions = Path.Combine(root, "versions");
         if (Directory.Exists(versions)) NoLink(versions);
         long downloaded = 0;
@@ -155,7 +157,7 @@ internal static partial class Delivery
             active = Installed(versions, id, app, key, true);
             if (state?.Current != id)
             {
-                state = new(id, state?.Current, id);
+                state = Activate(root, versions, state, id, app, key, migrate);
                 Wire.Atomic(pointer, Encode(state));
             }
         }
@@ -166,14 +168,16 @@ internal static partial class Delivery
             {
                 var prior = state.Previous ?? throw new InvalidOperationException("No previous installation");
                 active = Installed(versions, prior, app, key, true);
-                state = new(prior, null, state.Highest);
+                Require(SessionHash(root, state.Backup) == state.BackupHash, "Damaged backup session");
+                state = new(prior, null, state.Highest, state.Backup);
                 Wire.Atomic(pointer, Encode(state));
             }
             else active = Installed(versions, state.Current, app, key, true);
         }
         string exe = Path.Combine(VersionPath(versions, state.Current), "player", "ForgePlayer.exe");
+        string? session = state.Profile == null ? null : InstalledProfile.SessionFile(root, state.Profile);
         return new { action, verified = true, app.Game, app.Channel, app.KeyId, active.Version, active.Contract,
-                     digest = state.Current, previous = state.Previous, exe, files = active.Files.Length,
+                     digest = state.Current, previous = state.Previous, exe, session, hasSession = File.Exists(session), files = active.Files.Length,
                      installedBytes = active.Files.Sum(f => f.Size), downloadedBytes = downloaded, fetchedObjects = fetched };
     }
 }

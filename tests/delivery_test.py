@@ -8,7 +8,6 @@ import http.server
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 import threading
@@ -76,7 +75,32 @@ def smoke(path, profile):
                    creationflags=subprocess.CREATE_NO_WINDOW)
 
 
-def check(work, render):
+def play_window(info, size, action, locked):
+    from contextlib import ExitStack
+    from isolated_player import Desktop, require
+    with ExitStack() as stack:
+        desktop = Desktop(stack, size)
+        with desktop.process([info["exe"]]) as (player, log):
+            for _ in range(300):
+                if desktop.finished(player, 100):
+                    raise RuntimeError(desktop.result(player, log))
+                window = desktop.window(player)
+                if window:
+                    break
+            assert window and desktop.size(window) == tuple(map(int, size.split("x")))
+            locked()
+            if action == "dispatch":
+                desktop.send(player, window, "D")
+            elif action == "advance":
+                require(desktop.post(window, 0x100, 32, 1))
+                require(desktop.post(window, 0x101, 32, 0xc0000001))
+            assert not desktop.finished(player, 1100)
+            desktop.send(player, window)
+            assert desktop.finished(player, 30000)
+            desktop.result(player, log)
+
+
+def check(work, render, desktop):
     project, install = work / "depot", work / "install"
     run(CLI, "create", project, "--3d")
     args = ("--project", project, "--channel", "beta")
@@ -119,8 +143,9 @@ def check(work, render):
     thread.start()
     try:
         url = f"http://127.0.0.1:{server.server_port}/"
-        def fetch(**kw):
-            return client("install", "--source", url, **kw)
+        def fetch(migrate=False, **kw):
+            migration = ["--migrate-saves", "player"] if migrate else []
+            return client("install", "--source", url, *migration, **kw)
         client("install", "--source", "http://example.invalid/", fail="HTTPS")
         fetch(key=wrong["publicKey"], fail="signature")
         fetch(game="other", fail="mismatch")
@@ -134,6 +159,28 @@ def check(work, render):
         original = pointer.read_bytes()
         client("status", key=wrong["publicKey"], fail="identity")
         client("rollback", fail="previous")
+        if desktop:
+            play_window(installed, "1920x1080", "dispatch", lambda: client("status", fail=""))
+            recorded = json.loads(Path(installed["session"]).read_bytes())
+            assert "dispatch" in recorded["data"] and recorded["contract"] == installed["contract"]
+            play_window(installed, "1920x1080", "reopen", lambda: client("status", fail=""))
+            assert json.loads(Path(installed["session"]).read_bytes()) == recorded
+        # Import a real compatible play recording. The courier is carrying a
+        # parcel on one branch and has a future command on the other.
+        def play(*commands):
+            return run(CLI, *commands, "--project", project, "--session", "play")
+        play("command", "dispatch", "--id", "opening")
+        play("simulate", "--ticks", "23")
+        play("snapshot", "carrying")
+        play("simulate", "--ticks", "17")
+        play("fork", "B", "--point", "carrying")
+        play("command", "clear", "--at", "32", "--id", "scheduled")
+        play("simulate", "--ticks", "3")
+        old_session = Path(installed["session"])
+        recording = (project / ".forge/sessions/play/session.json").read_bytes()
+        assert json.loads(recording)["contract"] == installed["contract"]
+        old_session.write_bytes(recording)
+        assert client("status")["hasSession"]
         # A same-version repack, an altered package after preparation, and a
         # publisher key change must never displace a published channel head.
         msg = project / "localization/en.json"
@@ -171,15 +218,44 @@ def check(work, render):
             assert pointer.read_bytes() == original and client("status")["version"] == "0.4.0"
             assert not list(install.rglob("*.part")) and "/unexpected" not in server.requests
         server.fault_path = None
-        updated = fetch(host=CLI)
-        assert updated["fetchedObjects"] == 1 and updated["previous"] == v1["digest"]
+        fetch(fail="--migrate-saves")
+        assert pointer.read_bytes() == original and old_session.read_bytes() == recording
+        old_session.write_bytes(b"corrupt")
+        fetch(migrate=True, fail="current player rejected")
+        assert pointer.read_bytes() == original
+        old_session.write_bytes(recording)
+        updated = fetch(host=CLI, migrate=True)
+        assert updated["fetchedObjects"] == 0 and updated["previous"] == v1["digest"]
+        assert Path(updated["session"]) != old_session and old_session.read_bytes() == recording
+        migrated = json.loads(Path(updated["session"]).read_bytes())
+        assert migrated["contract"] == updated["contract"] != installed["contract"]
+        for field in ("data", "world", "branch", "name", "settings"):
+            assert migrated[field] == json.loads(recording)[field], field
         verify(updated, new)
         counts = collections.Counter(p.removeprefix("/objects/") for p in server.requests if p.startswith("/objects/"))
         assert set(counts) == set(expected) and list(counts.values()) == [1]*(len(expected)-1) + [4], counts
+        if desktop:
+            play_window(updated, "2560x1440", "advance", lambda: client("rollback", fail=""))
+            played = json.loads(Path(updated["session"]).read_bytes())
+            assert played["world"] != migrated["world"] and old_session.read_bytes() == recording
+            play_window(updated, "2560x1440", "reopen", lambda: client("status", fail=""))
+            assert json.loads(Path(updated["session"]).read_bytes()) == played
+        frozen = pointer.read_bytes()
+        # The next release is intentionally incompatible with the play recording.
+        # It must never become active, even though its signature and files match.
+        manifest.write_bytes(manifest.read_bytes().replace(b'0.4.1', b'0.4.2').replace(b'seed = 42', b'seed = 43'))
+        prepare(build())
+        publish()
+        fetch(migrate=True, fail="new player rejected")
+        assert pointer.read_bytes() == frozen and old_session.read_bytes() == recording
         index.write_bytes(first)
         fetch(fail="older")
         assert client("status")["digest"] == v2["digest"]
         # A bad backup cannot be activated. A broken active copy can still roll back.
+        old_session.write_bytes(b"damaged")
+        client("rollback", fail="backup session")
+        assert pointer.read_bytes() == frozen
+        old_session.write_bytes(recording)
         oldfile = Path(installed["exe"]).parent / "game.toml"
         saved = oldfile.read_bytes()
         oldfile.write_bytes(b"damaged")
@@ -191,11 +267,14 @@ def check(work, render):
         restored = client("rollback", host=CLI)
         verify(restored, old)
         assert restored["digest"] == installed["digest"] and restored["previous"] is None
+        assert Path(restored["session"]) == old_session and old_session.read_bytes() == recording
         fetch(fail="older")
         return {"old": v1["version"], "new": v2["version"], "restored": restored["version"],
                 "files": installed["files"], "fullBytes": updated["installedBytes"],
                 "deltaBytes": sum(expected.values()), "deltaObjects": len(expected),
-                "resumedObjects": updated["fetchedObjects"], "smoke": 3 if render else 0}
+                "resumedObjects": sum(count > 1 for count in counts.values()), "smoke": 3 if render else 0,
+                "restoredSession": hashlib.sha256(recording).hexdigest(), "incompatibleRejected": True,
+                "isolatedLaunches": 4 if desktop else 0}
     finally:
         server.shutdown()
         thread.join()
@@ -207,7 +286,8 @@ if __name__ == "__main__":
         raise RuntimeError("Run on Windows without -O after building both hosts and the player")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--smoke", action="store_true", help="Render one offscreen frame from each installed version")
+    parser.add_argument("--desktop", action="store_true", help="Test saving and reopening on private Windows desktops")
     options = parser.parse_args()
     (ROOT / ".work").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT/".work", prefix="Beta тест ") as scratch:
-        print(json.dumps(check(Path(scratch), options.smoke)))
+        print(json.dumps(check(Path(scratch), options.smoke, options.desktop)))

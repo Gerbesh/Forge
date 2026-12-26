@@ -48,8 +48,14 @@ internal static class Program
         {
 #if PLAYER
             // No CLI, IPC or arbitrary project loading in the standalone executable.
-            var p=new Project(Project.Home);
-            using var s=new Session(p.Create,p.Contract,"play",p.Hz,p.Seed);
+            using var p=new Project(Project.Home);
+            if (args is ["--check-transfer", var profileId, var sourceContract])
+            {
+                InstalledProfile.CheckTransfer(p, profileId, sourceContract);
+                return 0;
+            }
+            using var gate = InstalledProfile.Open(out var save);
+            using var s=new Session(p.Create,p.Contract,"play",p.Hz,p.Seed,save);
             if(args.Length==1 && args[0]=="--smoke")
             {
                 var v=new View(){Design=p.Design};v.Render(s.Game,1920,1080);s.Advance(1);
@@ -58,6 +64,7 @@ internal static class Program
             ApplicationConfiguration.Initialize();
             using var player=new Player(s,null,p);
             Application.Run(player);
+            if (save != null) s.Save(save);
             return 0;
 #else
             Console.OutputEncoding = new UTF8Encoding(false);
