@@ -340,8 +340,11 @@ $studio = (Resolve-Path .\out\Forge-0.4.0\Studio).Path
 .\forge.cmd build windows --release --project samples/depot
 .\forge.cmd build windows --dev --project samples/depot
 python tools/bundle.py --name Forge-local
+python -B tests/source_input_test.py --archive out/Forge-local.zip
 python tests/portable.py out/Forge-local.zip
 ```
+
+Проверка `source_input_test.py` без флага запускает новый проект из шаблона и проверяет F8, перезагрузку и откат. С флагом `--archive` она распаковывает Studio во временную папку, сверяет файлы четырёх примеров и запускает программу из архива без SDK в PATH. Используйте локальный комплект из той же версии репозитория.
 
 Команды `build` создают новые папки в `dist` проекта. `tools/bundle.py` собирает локальный комплект с записью A/B, проверяет архив и сохраняет SHA-256. Указывайте свободное имя, чтобы сохранить предыдущий выпуск. Ничего не публикуется.
 

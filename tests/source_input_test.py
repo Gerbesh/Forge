@@ -2,10 +2,14 @@
 import argparse
 from contextlib import ExitStack
 import ctypes as c
+import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
+import subprocess
 import tempfile
+import zipfile
 
 from PIL import Image, ImageChops
 
@@ -14,11 +18,12 @@ from ui_panel_test import ROOT, CLI, SIZES, call
 
 
 def play(project,width,height,output,packaged=False):
+    cli=project/'forge.exe' if packaged else CLI
     flags=['--project',project,'--session',f'source-{width}']
     locale='ru' if width==1920 else 'en'
     with ExitStack() as stack:
         desk=Desktop(stack,f'{width}x{height}')
-        with desk.process([CLI,'run',*flags,'--locale',locale]) as (player,log):
+        with desk.process([cli,'run',*flags,'--locale',locale]) as (player,log):
             window=None
             try:
                 for _ in range(300):
@@ -41,7 +46,7 @@ def play(project,width,height,output,packaged=False):
                     send(0x202,0,x+(y<<16))
 
                 def live(*args):
-                    with desk.process([CLI,*args,'--live',*flags]) as (client,stdout):
+                    with desk.process([cli,*args,'--live',*flags]) as (client,stdout):
                         if not desk.finished(client,60000): raise TimeoutError('Live source request')
                         return json.loads(desk.result(client,stdout))
 
@@ -148,16 +153,52 @@ def play(project,width,height,output,packaged=False):
                     desk.result(player,log)
 
 
+def kit(archive,root,output):
+    # This test runs the Windows binaries from our local tools/bundle.py output.
+    # Work in a fresh extraction. Never write into a developer's Studio profile.
+    with zipfile.ZipFile(archive) as z:
+        prefix=archive.stem+'/Studio/'
+        members=[p for p in z.namelist() if p.startswith(prefix)]
+        assert members and all(not Path(p).anchor and '..' not in Path(p).parts for p in members)
+        assert all(p.startswith(prefix) for p in z.namelist() if p.lower().endswith('.cs'))
+        z.extractall(root,members)
+    project=root/prefix
+    os.environ.update(PATH=str(Path(os.environ['SYSTEMROOT'])/'System32'),DOTNET_ROOT=str(root/'missing'),
+                      DOTNET_MULTILEVEL_LOOKUP='0')
+    for sample,folder,actor in [('depot','.',7),('line','line',71),('cleanup','cleanup',31),('orbit','orbit',41)]:
+        raw=subprocess.check_output([project/'forge.exe','context',str(actor),'--code','1',
+            '--session','comparison','--branch','A','--project',project/folder],
+            cwd=root,timeout=60,creationflags=subprocess.CREATE_NO_WINDOW)
+        page=json.loads(raw)
+        assert page['declarations']
+        module=hashlib.sha256((project/folder/'Game.dll').read_bytes()).hexdigest().upper()
+        for link in page['declarations']:
+            assert link['status']=='archived'
+            path=Path(link['path'])
+            assert path.parts[0]=='code' and '..' not in path.parts
+            text=(ROOT/'samples'/sample/path).read_bytes()
+            assert (project/folder/'authoring/sources'/module/path).read_bytes()==text
+            lines=text.decode('utf-8-sig').splitlines()
+            assert link['symbol'] in lines[link['line']-1]
+        print(sample,len(page['declarations']),'packaged source links verified',flush=True)
+    for w,h in SIZES:
+        play(project,w,h,output,packaged=True)
+
+
 if __name__=='__main__':
     if not __debug__: raise RuntimeError('Assertions required')
     arg=argparse.ArgumentParser()
     arg.add_argument('--output',type=Path)
+    arg.add_argument('--archive',type=Path,help='Run the trusted local ZIP built from this checkout')
     opt=arg.parse_args()
     if opt.output: opt.output.mkdir(parents=True,exist_ok=False)
     c.windll.user32.SetProcessDpiAwarenessContext(c.c_void_p(-4))
     (ROOT/'.work').mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT/'.work') as d:
-        for w,h in SIZES:
-            p=Path(d)/f'Depot{w}'
-            call(p,'create',p,'--3d')
-            play(p,w,h,opt.output)
+        if opt.archive:
+            kit(opt.archive,Path(d),opt.output)
+        else:
+            for w,h in SIZES:
+                p=Path(d)/f'Depot{w}'
+                call(p,'create',p,'--3d')
+                play(p,w,h,opt.output)
