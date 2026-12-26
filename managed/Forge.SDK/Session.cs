@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.Win32.SafeHandles;
 
 namespace Forge;
@@ -143,17 +144,41 @@ public class Timeline<T> : IDisposable where T : class, ISimulation
     public object Report()=>new {session=Name,branch=Branch,revision=Revision,tick=Game.Tick,hash=Game.Hash(),world=Game.Inspect(0),rejection=Rejection};
     public JsonElement Submit(Input input,string? key=null,long? expected=null,long? at=null)
     {
-        var before=Dump();
+        if (at < 0) throw new ArgumentOutOfRangeException(nameof(at));
+        long start = Game.Tick;
         var result=core.Call(new {op="submit",branch=Branch,input,key=key??Guid.NewGuid().ToString("N"),expected=expected??Revision,at});
         if (result.GetProperty("duplicate").GetBoolean()) return result;
         if (result.GetProperty("at").GetInt64()==Game.Tick)
         {
-            byte[] rollback=Game.Save();
-            try { Game.Apply(input); }
-            catch { core.Call(new {op="load",value=before}); Game.Restore(rollback); throw; }
+            byte[]? rollback = null;
+            try
+            {
+                rollback = Game.Save();
+                Game.Apply(input);
+            }
+            catch
+            {
+                UndoHead(start, appended: true);
+                if (rollback != null) Game.Restore(rollback);
+                throw;
+            }
         }
         Revision=result.GetProperty("revision").GetInt64(); Dirty=true;
         return result;
+    }
+    // A native submit appends one entry, an advance only moves the clock.
+    // The session has one writer. Materialize the potentially large journal
+    // only on failure, then ask the kernel to validate it before replacement.
+    void UndoHead(long tick, bool appended)
+    {
+        var state = JsonSerializer.SerializeToNode(Dump())!;
+        var track = state["tracks"]![Branch]!;
+        var log = track["log"]!.AsArray();
+        if (log.Count != Revision - tick + (appended ? 1 : 0))
+            throw new InvalidDataException("Timeline changed during command execution");
+        if (appended) log.RemoveAt(log.Count - 1);
+        track["tick"] = tick;
+        core.Call(new { op = "load", value = state });
     }
     static string? Run(T game,JsonElement plan)
     {
@@ -162,9 +187,16 @@ public class Timeline<T> : IDisposable where T : class, ISimulation
         {
             var at=cmd.GetProperty("at").GetInt64();
             if (game.Tick<at) game.Step(at);
-            try { game.Apply(cmd.GetProperty("input").Deserialize<Input>(Wire.Json)!); }
-            catch(Exception e) when (cmd.GetProperty("issued").GetInt64()<at && e is ArgumentException or InvalidOperationException)
-            { rejection = $"{at}: {e.Message}"; }
+            var input = cmd.GetProperty("input").Deserialize<Input>(Wire.Json)!;
+            // A scheduled command can fail against a world that changed after issue.
+            // Save at its execution tick, after any earlier input at the same tick.
+            var rollback = cmd.GetProperty("issued").GetInt64() < at ? game.Save() : null;
+            try { game.Apply(input); }
+            catch(Exception e) when (rollback != null && e is ArgumentException or InvalidOperationException)
+            {
+                game.Restore(rollback);
+                rejection = $"{at}: {e.Message}";
+            }
         }
         long end=plan.GetProperty("tick").GetInt64();
         if (game.Tick<end) game.Step(end);
@@ -188,8 +220,15 @@ public class Timeline<T> : IDisposable where T : class, ISimulation
     }
     void AdvanceTo(long steps)
     {
+        long start = Game.Tick;
         var plan=core.Call(new {op="advance",branch=Branch,steps});
-        Rejection=Run(Game,plan)??Rejection;
+        try { Rejection=Run(Game,plan)??Rejection; }
+        catch
+        {
+            UndoHead(start, appended: false);
+            Game = Read(Branch);
+            throw;
+        }
         Revision=plan.GetProperty("revision").GetInt64();Dirty=true;
     }
     public JsonElement Snapshot(string name)

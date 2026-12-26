@@ -8,6 +8,7 @@ internal static partial class Program
     {
         public long Tick { get; private set; }
         public int Value { get; private set; }
+        public bool FailSave { get; set; }
         public void Start(int seed) => Value = seed;
         public void Step(long tick) => Tick = tick;
         public void Apply(Input input)
@@ -15,7 +16,8 @@ internal static partial class Program
             Value += input.X;
             if (input.Action == "reject") throw new InvalidOperationException("rejected");
         }
-        public byte[] Save() => JsonSerializer.SerializeToUtf8Bytes(new long[] { Tick, Value });
+        public byte[] Save() => FailSave ? throw new IOException("injected snapshot failure")
+            : JsonSerializer.SerializeToUtf8Bytes(new long[] { Tick, Value });
         public void Restore(byte[] snapshot)
         {
             var data = JsonSerializer.Deserialize<long[]>(snapshot)!;
@@ -31,6 +33,31 @@ internal static partial class Program
         string file = Path.Combine(root, "counter.json");
         try
         {
+            using var refused = new Timeline<Counter>(() => new(), "counter-v1", "reject", 10, 4);
+            refused.Submit(new("add", 1), "first", at: 5);
+            refused.Submit(new("reject", 30), "deferred", at: 5);
+            refused.Submit(new("add", 2), "last", at: 5);
+            refused.Advance(10);
+            Check(refused.Game.Value == 7 && refused.Rejection == "5: rejected" &&
+                refused.Read("A", cold: true).Hash() == refused.Game.Hash(),
+                "A failed scheduled input must roll back only its own changes");
+            string before = refused.Dump().GetRawText();
+            refused.Game.FailSave = true;
+            Reject<IOException>(() => refused.Submit(new("add", 3), "unrecorded"));
+            refused.Game.FailSave = false;
+            Check(refused.Dump().GetRawText() == before && refused.Game.Value == 7,
+                "A snapshot failure must leave the command log unchanged");
+            refused.Submit(new("add", 3), "unrecorded");
+            Check(refused.Game.Value == 10, "A failed command must allow a retry with the same key");
+            refused.Submit(new("add", 1), "late", at: 15);
+            before = refused.Dump().GetRawText();
+            refused.Game.FailSave = true;
+            Reject<IOException>(() => refused.Advance(10));
+            Check(refused.Game.Tick == 10 && refused.Game.Value == 10 && before == refused.Dump().GetRawText(),
+                "Failed advance must restore clock, game and pending input");
+            refused.Advance(10);
+            Check(refused.Game.Tick == 20 && refused.Game.Value == 11, "Lost pending input on retry");
+
             using var live = new Timeline<Counter>(() => new(), "counter-v1", "trial", 10, 4);
             live.Submit(new("add", 2), "a", at: 5);
             live.Snapshot("pending");
