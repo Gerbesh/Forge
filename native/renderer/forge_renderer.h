@@ -391,6 +391,12 @@ int32_t forge_renderer_present_dx12(const ForgeWindowFrame *frame,
         uint32_t world_width, uint32_t world_height, uint64_t hud_revision,
         const uint8_t *code, uint32_t length, const uint8_t *foreground, const float params[16],
         const ForgeTemporal *temporal, ForgeDx12Effect *effect);
+/* Same ABI. Allow up to 8000 microseconds of fence wait on a busy slot.
+   Zero retains the nonblocking behaviour of forge_renderer_present_dx12. */
+int32_t forge_renderer_present_dx12_wait(const ForgeWindowFrame *frame,
+        uint32_t world_width, uint32_t world_height, uint64_t hud_revision,
+        const uint8_t *code, uint32_t length, const uint8_t *foreground, const float params[16],
+        const ForgeTemporal *temporal, ForgeDx12Effect *effect, uint32_t wait_us);
 int32_t forge_renderer_drain_dx12(void);
 /* Borrow the prepared device to probe capabilities and create resources
    before choosing the scene size. Windows only. The visitor runs once

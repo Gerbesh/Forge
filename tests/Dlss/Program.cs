@@ -16,7 +16,7 @@ if (intel && amd) throw new ArgumentException("Choose one module");
 bool visual = args.Contains("--visual");
 args = args.Where(a=>a!="--xess" && a!="--fsr" && a!="--visual").ToArray();
 if (args.Length is not (3 or 4) || !int.TryParse(args[2], out var h) || h is not (1080 or 1440))
-    throw new ArgumentException("Expected module path, fresh output directory, 1080 or 1440, optional mode, --switch or --lifecycle, optional --xess or --fsr, and --visual");
+    throw new ArgumentException("Expected module path, fresh output directory, 1080 or 1440, optional mode, --pressure, --switch or --lifecycle, optional --xess or --fsr, and --visual");
 var module = Path.GetFullPath(args[0]);
 string output = Path.GetFullPath(args[1]);
 if (Directory.Exists(output)) throw new IOException("Use a fresh output directory");
@@ -86,6 +86,11 @@ try
     FrameRenderer.Prepare(WarmupPipelines.ForwardMotion | WarmupPipelines.Temporal);
     Console.WriteLine(FrameRenderer.Device);
     Require(!Enable(Path.Combine(output,"missing.dll"),"Quality",out _) && !r.TemporalReconstruction, "Missing runtime altered the renderer");
+    if (args.Length == 4 && args[3] == "--pressure")
+    {
+        Pressure();
+        return;
+    }
     if (args.Length == 4 && args[3] == "--switch")
     {
         ReconstructionPolicy.Switch(r,project,module,w,h);
@@ -116,6 +121,48 @@ void PrepareFrame(int width,int height)
 {
     if (session is FsrSession fsr && r.TemporalReconstruction)
         fsr.SetFrame(FsrCamera.Orthographic(.1f,150,27f*height/width,new Vector3(7,17,24).Length()),1000f/60);
+}
+
+// No readback between submissions. Exercise descriptor reuse, timeouts and
+// fallback while the camera moves. Busy counts depend on the adapter load.
+void Pressure()
+{
+    Require(Enable(module,"Quality",out var reason),reason);
+    var live=session!;
+    var focus=new Vector3(0,1.3f,0);
+    var projection=Matrix4x4.CreateOrthographic(27,27f*h/w,.1f,150);
+    void Draw(int i)
+    {
+        var eye=focus+Vector3.Transform(new Vector3(7,17,24),Matrix4x4.CreateRotationY(i*.003f));
+        PrepareFrame(w,h);
+        r.Submit(live.RenderWidth,live.RenderHeight,Matrix4x4.CreateLookAt(eye,focus,Vector3.UnitY)*projection);
+        r.PresentScaled(w,h,0,hud:hud,hudRevision:1);
+    }
+    Draw(-1);
+    r.Capture(pixels);
+    Require(r.LastDx12Status==Dx12Status.Applied,"Warmup failed");
+    foreach (uint budget in new uint[]{0,500,4000,8000,0})
+    {
+        r.ResetMotionHistory();
+        r.Dx12SlotWaitMicros=budget;
+        uint before=live.Statistics.Evaluations;
+        const int submissions=32;
+        int busy=0;
+        for (int i=0;i<submissions;i++)
+        {
+            Draw(i);
+            if (r.LastDx12Status==Dx12Status.Busy) busy++;
+            else Require(r.LastDx12Status==Dx12Status.Applied,"Unexpected refusal under load");
+        }
+        r.Capture(pixels);
+        Require(pixels[marker]==255 && pixels[marker+1]==0 && pixels[marker+2]==255,"Lost the UI");
+        uint applied=live.Statistics.Evaluations-before;
+        Require(applied>0 && applied+busy==submissions,"Busy frame reached the recorder");
+        Draw(submissions);
+        r.Capture(pixels);
+        Require(r.LastDx12Status==Dx12Status.Applied,"No recovery after GPU completion");
+        Console.WriteLine($"{provider} {w}x{h} budget={budget} us applied={applied} busy={busy}");
+    }
 }
 
 void Lifecycle()

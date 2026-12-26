@@ -3,8 +3,14 @@
 //! resource handle or plugin pointer is cached outside a recording call.
 use super::native::{Inputs, SLOTS};
 use super::*;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::time::{Duration, Instant};
 use windows::{
-    Win32::{Foundation::HANDLE, Graphics::Direct3D12::*},
+    Win32::{
+        Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
+        Graphics::Direct3D12::*,
+        System::Threading::{CreateEventW, WaitForSingleObject},
+    },
     core::Interface,
 };
 
@@ -75,6 +81,8 @@ pub(crate) struct NativePass {
     device: ID3D12Device,
     queue: ID3D12CommandQueue,
     fence: ID3D12Fence,
+    wake: Option<OwnedHandle>,
+    armed: u64,
     last: u64,
     next: usize,
     slots: [Option<Slot>; SLOTS],
@@ -100,19 +108,72 @@ impl NativePass {
             device: native,
             queue,
             fence,
+            wake: None,
+            armed: 0,
             last: 0,
             next: 0,
             slots: std::array::from_fn(|_| None),
         })
     }
 
-    pub(super) fn available(&self) -> bool {
-        self.slots[self.next]
-            .as_ref()
-            .is_none_or(|s| unsafe { self.fence.GetCompletedValue() } >= s.complete)
+    pub(super) fn available(&mut self, wait_us: u32) -> Result<bool, String> {
+        let Some(slot) = &self.slots[self.next] else {
+            return Ok(true);
+        };
+        let target = slot.complete;
+        let ready = || {
+            // D3D12 reports UINT64_MAX on device removal. Never treat that
+            // sentinel as permission to reset a command allocator.
+            match unsafe { self.fence.GetCompletedValue() } {
+                u64::MAX => Err("DX12 fence lost its device".to_owned()),
+                done => Ok(done >= target),
+            }
+        };
+        if ready()? {
+            return Ok(true);
+        }
+        if wait_us == 0 {
+            return Ok(false);
+        }
+        let deadline = Instant::now() + Duration::from_micros(wait_us.into());
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return ready();
+            }
+            if left.as_millis() == 0 {
+                // Win32 event waits only take whole milliseconds.
+                std::thread::sleep(left.min(Duration::from_micros(100)));
+            } else {
+                if self.wake.is_none() {
+                    let event = unsafe { CreateEventW(None, false, false, None) }
+                        .map_err(|e| e.to_string())?;
+                    // Unique owner. Drain completes before the event is closed.
+                    self.wake = Some(unsafe { OwnedHandle::from_raw_handle(event.0) });
+                }
+                let event = HANDLE(self.wake.as_ref().unwrap().as_raw_handle());
+                if self.armed < target {
+                    unsafe { self.fence.SetEventOnCompletion(target, event) }
+                        .map_err(|e| e.to_string())?;
+                    self.armed = target;
+                }
+                // A notification left by an earlier timed-out wait may be
+                // signalled. Only the monotonic fence value grants reuse.
+                let ms = deadline
+                    .saturating_duration_since(Instant::now())
+                    .as_millis() as u32;
+                match unsafe { WaitForSingleObject(event, ms) } {
+                    WAIT_OBJECT_0 | WAIT_TIMEOUT => {}
+                    _ => return Err(windows::core::Error::from_win32().to_string()),
+                }
+            }
+            if ready()? {
+                return Ok(true);
+            }
+        }
     }
 
-    // Only explicit unload or renderer teardown can wait on the CPU.
+    // Only explicit unload or renderer teardown drains the entire queue.
     pub(super) fn drain(&mut self) -> Result<(), String> {
         if self.last != 0 && unsafe { self.fence.GetCompletedValue() } < self.last {
             unsafe {

@@ -119,6 +119,8 @@ renderer.View = FrameView.Color;
 
 Для внешнего прохода назначьте `renderer.Dx12Effect = new Dx12Effect(record, context)`. Получите указатель `record` через `NativeLibrary.GetExport` у доверенного модуля. После `Present` или `PresentScaled` проверьте `renderer.LastDx12Status`. Только `Applied` означает, что модуль обработал кадр. Пример [ForgeSharpen](../../samples/dx12-sharpen/README.md) показывает экспорт функций создания, записи команд и освобождения.
 
+При коротких задержках GPU свойство `Dx12SlotWaitMicros` позволяет запросить до 8000 мкс ожидания следующего слота. Значение по умолчанию равно нулю. Проверьте долю `Busy` и задержку ввода на целевых устройствах, прежде чем увеличивать время ожидания. Этот параметр не меняет лимит Vulkan.
+
 Перед выгрузкой снимите обработчик со всех экземпляров через `renderer.Dx12Effect = default` и вызовите `FrameRenderer.DrainDx12()`. Освобождайте контекст и DLL только после успешного ожидания. [Контракт ресурсов](../../native/renderer/README.md#внешний-проход-direct3d-12) описывает управление памятью и порядок проходов.
 
 На Windows и Linux можно назначить `renderer.VulkanEffect = new VulkanEffect(record, context)`. Указывайте только один обработчик на экземпляр. У Vulkan и DX12 разные типы ресурсов и разные функции записи. Свойство `LastNativeStatus` возвращает статус любого из двух вариантов после вывода. При смене режима сначала сбросьте `VulkanEffect` и дождитесь `FrameRenderer.DrainVulkan()`, затем освобождайте ресурсы модуля и устройство. [Пример Vulkan](../../samples/vulkan-sharpen/README.md) показывает компиляцию HLSL в SPIR-V, создание вычислительного конвейера и работу со слотами.
@@ -182,6 +184,12 @@ $env:WGPU_BACKEND = 'dx12'
 
 ```powershell
 dotnet run --project tests/Dlss -c Release -- .work .work/switch-test 1080 --switch
+```
+
+Отдельная проверка `--pressure` последовательно отправляет серии по 32 кадра с движущейся камерой без синхронного скачивания каждого кадра. Она печатает число выполненных и пропущенных проходов, проверяет целостность HUD и восстановление после завершения команд. Результаты зависят от загрузки видеокарты.
+
+```powershell
+dotnet run --project tests/Dlss -c Release -- .work/fsr/ForgeFsr.dll .work/fsr-pressure 1440 --pressure --fsr
 ```
 
 ## Замена встроенного TAA

@@ -79,10 +79,10 @@ impl NativePass {
             history: None,
         })
     }
-    pub(super) fn available(&self, wait_us: u32) -> Result<bool, String> {
-        match &self.recorder {
+    pub(super) fn available(&mut self, wait_us: u32) -> Result<bool, String> {
+        match &mut self.recorder {
             #[cfg(windows)]
-            Recorder::Dx12(p) => Ok(p.available()),
+            Recorder::Dx12(p) => p.available(wait_us),
             Recorder::Vulkan(p) => p.available(wait_us),
         }
     }

@@ -202,6 +202,10 @@ public sealed partial class FrameRenderer
                 ? forge_renderer_present_vulkan(&frame,Width,Height,filtered?0:hudRevision,
                     filtered?filter:null,filtered?filterBytes.Length:0,filtered?front:null,filtered?args:null,
                     sample.Current!=0?&sample:null,&native)
+                : native.Record!=0 && Dx12SlotWaitMicros!=0
+                ? forge_renderer_present_dx12_wait(&frame,Width,Height,filtered?0:hudRevision,
+                    filtered?filter:null,filtered?filterBytes.Length:0,filtered?front:null,filtered?args:null,
+                    sample.Current!=0?&sample:null,&native,Dx12SlotWaitMicros)
                 : native.Record!=0
                 ? forge_renderer_present_dx12(&frame,Width,Height,filtered?0:hudRevision,
                     filtered?filter:null,filtered?filterBytes.Length:0,filtered?front:null,filtered?args:null,

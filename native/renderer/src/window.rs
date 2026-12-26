@@ -1082,7 +1082,7 @@ pub unsafe extern "C" fn forge_renderer_present_temporal(
 }
 
 /// # Safety
-/// Same as present_temporal. effect must be null or a valid, writable v1
+/// Same as present_temporal. effect must be null or a valid, writable v1/v2
 /// descriptor. The trusted callback must obey forge_renderer.h.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn forge_renderer_present_dx12(
@@ -1098,6 +1098,39 @@ pub unsafe extern "C" fn forge_renderer_present_dx12(
     effect: *mut NativeEffect,
 ) -> i32 {
     unsafe {
+        forge_renderer_present_dx12_wait(
+            frame,
+            source_width,
+            source_height,
+            revision,
+            code,
+            code_len,
+            front,
+            params,
+            temporal,
+            effect,
+            0,
+        )
+    }
+}
+
+/// # Safety
+/// Same descriptor and pointer requirements as forge_renderer_present_dx12.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn forge_renderer_present_dx12_wait(
+    frame: *const Frame,
+    source_width: u32,
+    source_height: u32,
+    revision: u64,
+    code: *const u8,
+    code_len: u32,
+    front: *const u8,
+    params: *const f32,
+    temporal: *const temporal::Frame,
+    effect: *mut NativeEffect,
+    wait_us: u32,
+) -> i32 {
+    unsafe {
         present_native(
             frame,
             source_width,
@@ -1110,7 +1143,7 @@ pub unsafe extern "C" fn forge_renderer_present_dx12(
             temporal,
             effect,
             Backend::Dx12,
-            0,
+            wait_us,
         )
     }
 }
@@ -1121,7 +1154,7 @@ pub extern "C" fn forge_renderer_drain_dx12() -> i32 {
 }
 
 /// # Safety
-/// Same as present_temporal. effect must be null or a valid, writable v1
+/// Same as present_temporal. effect must be null or a valid, writable v1/v2
 /// descriptor. The trusted callback must obey forge_renderer.h.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn forge_renderer_present_vulkan(
