@@ -462,6 +462,25 @@ int32_t forge_renderer_present_vulkan_wait(const ForgeWindowFrame *frame,
         const uint8_t *code, uint32_t length, const uint8_t *foreground, const float params[16],
         const ForgeTemporal *temporal, ForgeVulkanEffect *effect, uint32_t wait_us);
 int32_t forge_renderer_drain_vulkan(void);
+/* Full window in BGRA8, with a viewport placed at x,y. frame dimensions,
+   optional HUD and native effect all refer to the viewport. The background
+   is opaque, tightly packed width*height*4 bytes. Use revision 0 for mutable
+   data or a unique nonzero version across hosts. vulkan selects the type
+   of the optional effect (0 ForgeDx12Effect, 1 ForgeVulkanEffect). */
+typedef struct {
+    uint32_t width, height, x, y;
+    uint64_t revision;
+    const uint8_t *bgra;
+} ForgeCanvas;
+int32_t forge_renderer_present_canvas(const ForgeWindowFrame *frame,
+        uint32_t world_width, uint32_t world_height, const ForgeTemporal *temporal,
+        void *effect, uint32_t vulkan, uint32_t wait_us, const ForgeCanvas *canvas);
+/* The canvas includes the surrounding UI. The regular capture still
+   reads the viewport alone. token is the submitted motion token or 0. */
+int32_t forge_renderer_capture_canvas(uint8_t *bgra, uint32_t width, uint32_t height, uint64_t token);
+/* Direct scene only. Requires a nonzero, unique motion token. Coordinates
+   address the jittered input, before reconstruction. Writes one ID. */
+int32_t forge_renderer_presented_id(uint64_t token, uint32_t x, uint32_t y, uint32_t *id);
 int32_t forge_renderer_capture(uint8_t *bgra, uint32_t width, uint32_t height);
 void forge_renderer_detach(void);
 /* One outstanding RGBA8 preview per device. A newer request supersedes it.

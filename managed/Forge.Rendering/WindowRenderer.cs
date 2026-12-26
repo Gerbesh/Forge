@@ -222,6 +222,7 @@ public sealed partial class FrameRenderer
             PresentedTemporal=sample.Current!=0;
             LastNativeStatus=(NativePassStatus)native.Status;
             if(!vk)LastDx12Status=native.Status;
+            canvasWidth=canvasHeight=0;
             PresentedWidth=outputWidth;
             PresentedHeight=outputHeight;
         }

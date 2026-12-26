@@ -10,6 +10,8 @@ mod native;
 mod vulkan;
 #[cfg(any(windows, target_os = "linux"))]
 pub(crate) use native::NativePass;
+#[path = "canvas.rs"]
+mod canvas;
 #[path = "temporal.rs"]
 mod temporal;
 #[path = "window_filter.rs"]
@@ -100,6 +102,8 @@ pub(super) struct Screen {
     last_atlas: u64,
     quads: Buffer,
     capacity: usize,
+    canvas: Option<canvas::Canvas>,
+    pick: Option<Buffer>,
     swap: Option<Swap>,
     pub(super) result: Image,
 }
@@ -167,11 +171,11 @@ fn upload(queue: &Queue, img: &Image, bytes: &[u8]) {
 impl Screen {
     // Keep an exact copy of the previous HUD. Most frames only change a few
     // controls. Coalesce adjacent changed rows to bound staging allocations.
-    fn update_hud(&mut self, queue: &Queue, bytes: &[u8]) {
-        let texture = &self.hud_image.texture;
-        if self.hud_bytes.is_empty() {
-            upload(queue, &self.hud_image, bytes);
-            self.hud_bytes.extend_from_slice(bytes);
+    fn update_ui(queue: &Queue, image: &Image, previous: &mut Vec<u8>, bytes: &[u8]) {
+        let texture = &image.texture;
+        if previous.is_empty() {
+            upload(queue, image, bytes);
+            previous.extend_from_slice(bytes);
             return;
         }
         let pitch = texture.width() as usize * 4;
@@ -179,7 +183,7 @@ impl Screen {
         let mut changes = 0;
         for (i, (src, dst)) in bytes
             .chunks(8 * pitch)
-            .zip(self.hud_bytes.chunks_mut(8 * pitch))
+            .zip(previous.chunks_mut(8 * pitch))
             .enumerate()
         {
             let top = i * 8;
@@ -341,6 +345,8 @@ impl Screen {
             last_atlas: 0,
             quads,
             capacity,
+            canvas: None,
+            pick: None,
             swap: None,
             result,
         }
@@ -409,8 +415,8 @@ impl Screen {
                 TextureUsages::RENDER_ATTACHMENT
             },
             format,
-            width: self.result.texture.width(),
-            height: self.result.texture.height(),
+            width: self.display().texture.width(),
+            height: self.display().texture.height(),
             present_mode: if sync {
                 PresentMode::AutoVsync
             } else {
@@ -430,7 +436,7 @@ impl Screen {
                 bind(
                     device,
                     &self.world,
-                    &[BindingResource::TextureView(&self.result.view)],
+                    &[BindingResource::TextureView(&self.display().view)],
                 )
             }),
             handle,
@@ -464,6 +470,7 @@ impl Gpu {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     unsafe fn present(
         &mut self,
         f: &Frame,
@@ -472,6 +479,7 @@ impl Gpu {
         source_size: Option<(u32, u32)>,
         temporal: Option<&temporal::Frame>,
         native: Option<(Backend, u32, &mut NativeEffect)>,
+        canvas: Option<&canvas::CanvasFrame>,
     ) -> Result<(), String> {
         let src = self
             .surface
@@ -493,6 +501,9 @@ impl Gpu {
             || dst.0 * dst.1 > 16_777_216
         {
             return Err("Invalid presentation size".into());
+        }
+        if let Some(args) = canvas {
+            args.validate(dst)?;
         }
         if f.count as usize > MAX_QUADS
             || (f.count > 0 && f.quads.is_null())
@@ -560,6 +571,9 @@ impl Gpu {
                 program,
             ));
         }
+        unsafe {
+            screen.prepare_canvas(&self.device, &self.queue, canvas);
+        }
         screen.attach(
             &self.instance,
             &self.adapter,
@@ -568,9 +582,12 @@ impl Gpu {
             f.sync != 0,
         )?;
         if !f.hud.is_null() && (hud_revision == 0 || screen.hud_revision != hud_revision) {
-            screen.update_hud(&self.queue, unsafe {
-                std::slice::from_raw_parts(f.hud, (f.width * f.height * 4) as usize)
-            });
+            Screen::update_ui(
+                &self.queue,
+                &screen.hud_image,
+                &mut screen.hud_bytes,
+                unsafe { std::slice::from_raw_parts(f.hud, (f.width * f.height * 4) as usize) },
+            );
             screen.hud_revision = hud_revision;
         }
         if f.atlas_width > 0 && (f.atlas_revision == 0 || screen.last_atlas != f.atlas_revision) {
@@ -827,6 +844,7 @@ impl Gpu {
                 effect.params,
             );
         }
+        screen.composite_canvas(&mut encoder);
         let swap = if let Some(window) = &screen.swap {
             match window.surface.get_current_texture() {
                 Ok(next) => {
@@ -854,7 +872,7 @@ impl Gpu {
                         pass.draw(0..3, 0..1);
                     } else {
                         encoder.copy_texture_to_texture(
-                            screen.result.texture.as_image_copy(),
+                            screen.display().texture.as_image_copy(),
                             next.texture.as_image_copy(),
                             next.texture.size(),
                         );
@@ -982,6 +1000,7 @@ pub unsafe extern "C" fn forge_renderer_present(frame: *const Frame) -> i32 {
             None,
             None,
             None,
+            None,
         )
     })
 }
@@ -995,6 +1014,7 @@ pub unsafe extern "C" fn forge_renderer_present_hud(frame: *const Frame, revisio
             frame.as_ref().ok_or("Missing presentation inputs")?,
             None,
             revision,
+            None,
             None,
             None,
             None,
@@ -1144,6 +1164,7 @@ pub unsafe extern "C" fn forge_renderer_present_dx12_wait(
             effect,
             Backend::Dx12,
             wait_us,
+            None,
         )
     }
 }
@@ -1216,6 +1237,7 @@ pub unsafe extern "C" fn forge_renderer_present_vulkan_wait(
             effect,
             Backend::Vulkan,
             wait_us,
+            None,
         )
     }
 }
@@ -1239,6 +1261,7 @@ unsafe fn present_native(
     effect: *mut NativeEffect,
     backend: Backend,
     wait_us: u32,
+    canvas: Option<&canvas::CanvasFrame>,
 ) -> i32 {
     call(|gpu| unsafe {
         let native = effect.as_mut();
@@ -1258,7 +1281,7 @@ unsafe fn present_native(
         let temporal = temporal.as_ref();
         let source_size = Some((source_width, source_height));
         if code_len == 0 && code.is_null() && front.is_null() && params.is_null() {
-            return gpu.present(f, None, revision, source_size, temporal, native);
+            return gpu.present(f, None, revision, source_size, temporal, native, canvas);
         }
         if code_len == 0
             || code_len > 32768
@@ -1288,6 +1311,7 @@ unsafe fn present_native(
             source_size,
             temporal,
             native,
+            canvas,
         )
     })
 }
