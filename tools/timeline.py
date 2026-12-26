@@ -52,6 +52,55 @@ def validate(trace):
         recorded = sum(r["wallMs"] > threshold for r in rows)
         require(type(trace[key]) is int and recorded == min(trace[key], len(rows)) and trace[key] <= n)
     require(trace["over33"] >= trace["over50"])
+    work = trace.get("work")
+    if work is not None:
+        require(type(work) is dict)
+        wait = work["waitPhase"]
+        require(wait is None or type(wait) is str and wait in trace["phasesMs"])
+        require(number(work["workMs"]) and close(work["workMs"] + trace["phasesMs"].get(wait, 0), trace["elapsedMs"]))
+        for key in ("overBudget", "over33", "over50"):
+            require(type(work[key]) is int and 0 <= work[key] <= trace[key])
+            if wait is None:
+                require(work[key] == trace[key])
+        require(work["over33"] >= work["over50"])
+        ranges = work["ranges"]
+        require(type(ranges) is list and 1 <= len(ranges) <= min(128, n))
+        last = 0
+        start = 0
+        for r in ranges:
+            for k in ("first", "last", "peakFrame", "overBudget", "allocatedBytes"):
+                require(type(r[k]) is int and r[k] >= 0)
+            for k in ("startMs", "wallMs", "workMs", "peakMs", "gcPauseMs"):
+                require(number(r[k]))
+            require(r["peakTick"] is None or type(r["peakTick"]) is int)
+            require(r["first"] == last + 1 and r["first"] <= r["peakFrame"] <= r["last"] <= n)
+            require(close(start, r["startMs"]))
+            size = r["last"] - last
+            require(r["peakMs"] <= r["workMs"] <= r["wallMs"])
+            require(r["peakMs"] * size + 1e-6 >= r["workMs"])
+            require(r["overBudget"] <= size and (r["peakMs"] > trace["budgetMs"]) == bool(r["overBudget"]))
+            for row in rows:
+                if last < row["frame"] <= r["last"]:
+                    duration = row["wallMs"] - row["phasesMs"].get(wait, 0)
+                    require(duration <= r["peakMs"] + 1e-6)
+                    if row["frame"] == r["peakFrame"]:
+                        require(close(duration, r["peakMs"]) and row["tick"] == r["peakTick"])
+            last = r["last"]
+            start += r["wallMs"]
+        require(last == n and close(start, trace["elapsedMs"]))
+        for totals, keys in ((trace, ("allocatedBytes", "gcPauseMs")), (work, ("workMs", "overBudget"))):
+            for key in keys:
+                require(close(sum(r[key] for r in ranges), totals[key]))
+        limit = max(r["peakMs"] for r in ranges)
+        previous = 0
+        for key in ("p50UpperMs", "p95UpperMs", "p99UpperMs"):
+            upper = work[key]
+            if upper is None:
+                require(limit > 1000)
+                previous = math.inf
+            else:
+                require(number(upper) and previous <= upper <= min(limit + .100001, 1000))
+                previous = upper
     # Optional in older traces and absent when the host recorded no picks.
     picks = trace.get("picks")
     if picks is not None:

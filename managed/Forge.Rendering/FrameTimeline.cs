@@ -19,6 +19,8 @@ public sealed record FrameTimelineReport(
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public PickReport? Picks { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public WorkReport? Work { get; init; }
 }
 
 /// <summary>Bounded profiler for one frame loop. No per-frame allocations, I/O or GPU waits.
@@ -119,6 +121,7 @@ public sealed partial class FrameTimeline
         long now = Stopwatch.GetTimestamp(), ticks = now - begin;
         double ms = Ms(ticks);
         frames++;
+        work?.Add(this, ticks, tick, after);
         if (pendingPick.HasValue) FinishPick(tick, ms);
         presentedAt = null;
         if (ms > budgetMs) overBudget++;
@@ -217,6 +220,6 @@ public sealed partial class FrameTimeline
         return new(frames, Ms(elapsed), budgetMs, overBudget, over33, over50,
             Breakdown(totals, 0), Ms(unmarked), allocated, RuntimeMs(paused), RuntimeMs(jit),
             rows.OrderByDescending(row => row.WallMs).ThenBy(row => row.Frame).ToArray())
-        { Picks = PickSnapshot() };
+        { Picks = PickSnapshot(), Work = work?.Snapshot(this) };
     }
 }

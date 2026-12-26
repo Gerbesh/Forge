@@ -128,7 +128,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
         using var bottom = new StreamingLayer(renderer);
         Check(SDL_SetRenderDrawColor(renderer, 6, 13, 18, 255));
         sound.Observe(Game, session.Branch, false);
-        trace = keep == 0 ? null : new FrameTimeline(Enum.GetNames<Phase>(), keep);
+        trace = keep == 0 ? null : new FrameTimeline(Enum.GetNames<Phase>(), keep).TrackWork((int)Phase.Wait);
         trace?.Start();
         string pickMarker = "";
         while (!quit)

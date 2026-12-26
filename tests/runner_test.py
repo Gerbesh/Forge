@@ -76,6 +76,10 @@ def exercise(root,render):
     def verify_trace(result,capacity):
         t=result['timeline']
         assert result['steps']==t['frames'] and t['budgetMs']>0
+        work=t['work']
+        assert work['waitPhase'] is None and work['workMs']==t['elapsedMs']
+        assert work['overBudget']==t['overBudget'] and 0<len(work['ranges'])<=128
+        assert work['ranges'][0]['first']==1 and work['ranges'][-1]['last']==t['frames']
         assert t['overBudget']>=t['over33']>=t['over50']>=0
         assert len(t['slowest'])==min(t['frames'],capacity)
         assert abs(sum(t['phasesMs'].values())+t['unmarkedMs']-t['elapsedMs'])<1e-5
@@ -110,6 +114,16 @@ def exercise(root,render):
     assert label not in html and 'alert(1)' in html and '{{TIMELINES}}' not in html
     assert subprocess.run(tool,capture_output=True,timeout=10).returncode
     target.unlink()
+    w=traced['timeline']['work']
+    first=w['ranges'][0]
+    for obj,key,bad in [(w,'waitPhase','invalid'),(w,'workMs',-1),(w,'p50UpperMs',1001),
+                        (first,'first',2),(first,'peakFrame',-1),(first,'peakMs',first['wallMs']+1),
+                        (first,'allocatedBytes',first['allocatedBytes']+10)]:
+        value=obj[key]
+        obj[key]=bad
+        source.write_text(json.dumps(traced),encoding='utf-8')
+        assert subprocess.run(tool,capture_output=True,timeout=10).returncode and not target.exists()
+        obj[key]=value
     traced['timeline']['slowest'][0]['wallMs']+=100
     source.write_text(json.dumps(traced),encoding='utf-8')
     assert subprocess.run(tool,capture_output=True,timeout=10).returncode and not target.exists()

@@ -71,6 +71,77 @@ static class TimelineTests
             "independent pick statistics");
     }
 
+    static void CheckWork()
+    {
+        var trace = new FrameTimeline(["wait", "draw"], capacity: 4, budgetMs: .2);
+        Reject<ArgumentOutOfRangeException>(() => trace.TrackWork(-1));
+        Reject<ArgumentOutOfRangeException>(() => trace.TrackWork(2));
+        trace.TrackWork(0);
+        Reject<InvalidOperationException>(() => trace.TrackWork(1));
+        trace.Start();
+        Reject<InvalidOperationException>(() => trace.TrackWork());
+        Check(trace.Report().Work is { Ranges.Length: 0, P95UpperMs: null }, "empty work report");
+        // Mark only pacing and the boundary. Compute reference percentiles
+        // independently from individual reports, including after compaction.
+        var oracle = new List<double>();
+        var fresh = new FrameTimeline(["wait", "draw"], capacity: 256, budgetMs: .2).TrackWork(0);
+        fresh.Start();
+        for (int i = 0; i < 253; i++)
+        {
+            if (i == 1) Thread.Sleep(9);
+            fresh.Mark(0);
+            if (i % 30 == 0) Thread.Sleep(12);
+            else if (i % 5 == 0) Thread.Sleep(1);
+            fresh.Mark(1);
+            fresh.Finish(i);
+        }
+        var snapshot = fresh.Report();
+        var ordered = snapshot.Slowest.OrderBy(r => r.Frame).ToArray();
+        foreach (var r in ordered) oracle.Add(r.WallMs - r.PhasesMs["wait"]);
+        var w = snapshot.Work;
+        static bool Near(double a, double b) => Math.Abs(a - b) < 1e-6;
+        Check(w.WaitPhase == "wait" && Near(w.WorkMs, oracle.Sum()) &&
+            w.OverBudget == oracle.Count(t => t > .2) && w.Over33 == oracle.Count(t => t > 33) &&
+            w.Over50 == oracle.Count(t => t > 50), "wait exclusion");
+        foreach (var range in w.Ranges)
+        {
+            var a = ordered[(int)(range.First - 1)..(int)range.Last];
+            var d = oracle.GetRange((int)range.First - 1, a.Length);
+            Check(Near(range.WorkMs, d.Sum()) && Near(range.WallMs, a.Sum(r => r.WallMs))
+                && Near(range.PeakMs, d.Max()) && Near(range.PeakMs, oracle[(int)range.PeakFrame - 1])
+                && range.PeakTick == range.PeakFrame - 1 && range.OverBudget == d.Count(t => t > .2)
+                && range.AllocatedBytes == a.Sum(r => r.AllocatedBytes)
+                && Near(range.GcPauseMs, a.Sum(r => r.GcPauseMs)), "work range");
+        }
+        oracle.Sort();
+        void Quantile(int percentile, double? upper)
+        {
+            var n = oracle[(oracle.Count * percentile + 99) / 100 - 1];
+            double resolution = n <= 1 ? .001 : n <= 10 ? .01 : .1;
+            Check(n > 1000 ? upper == null : upper >= n - 1e-6 && upper <= n + resolution + 1e-6, "quantile");
+        }
+        Quantile(50, w.P50UpperMs);
+        Quantile(95, w.P95UpperMs);
+        Quantile(99, w.P99UpperMs);
+        var hot = new FrameTimeline(["draw"], 2).TrackWork();
+        hot.Start();
+        for (int i = 0; i < 128; i++) hot.Finish(i);
+        var before = hot.Report();
+        long bytes = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 4097; i++) hot.Finish(i);
+        Check(GC.GetAllocatedBytesForCurrentThread() == bytes, "work series allocation");
+        var whole = hot.Report();
+        var ranges = whole.Work.Ranges;
+        Check(before.Work.Ranges.Length == 128 && before.Work.Ranges[^1].Last == 128
+            && ranges.Length == 67 && ranges[0].First == 1 && ranges[^1].Last == 4225
+            && Near(whole.Work.WorkMs, whole.ElapsedMs) && whole.Work.WaitPhase == null
+            && whole.Work.OverBudget == whole.OverBudget && ranges.Sum(r => r.AllocatedBytes) == whole.AllocatedBytes
+            && Near(ranges.Sum(r => r.WallMs), whole.ElapsedMs), "bounded multi-level compaction");
+        for (int i = 1; i < ranges.Length; i++)
+            Check(ranges[i].First == ranges[i-1].Last + 1 &&
+                Near(ranges[i].StartMs, ranges[i-1].StartMs + ranges[i-1].WallMs), "coverage");
+    }
+
     public static void Run()
     {
         Reject<ArgumentException>(() => new FrameTimeline(["x","x"]));
@@ -165,6 +236,7 @@ static class TimelineTests
 
         Check(report.Picks == null, "synthetic input");
         CheckPicks();
+        CheckWork();
         var hot = new FrameTimeline(["loop"], 1);
         hot.Start();
         for (int i = 0; i < 128; i++) { hot.Mark(0); hot.Finish(i); }
@@ -185,6 +257,6 @@ static class TimelineTests
         var picks = hot.Report().Picks;
         Check(picks.Presented==1128 && picks.Hits==0 && picks.Slowest.Single().QueueMs==null,
             "unavailable queue age and bounded retention");
-        Console.WriteLine("Frame timeline: phases, thresholds, bounded frame and pick retention, GPU tickets, resume, embedded HTML and zero hot-loop allocations passed");
+        Console.WriteLine("Frame timeline: phases, thresholds, bounded frame, work and pick retention, GPU tickets, resume, embedded HTML and zero hot-loop allocations passed");
     }
 }

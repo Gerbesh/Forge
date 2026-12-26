@@ -17,6 +17,20 @@ select{max-width:100%}#run{max-width:min(86vw,580px)}label{display:grid;gap:4px}
 .stats{border-radius:16px;background:#152f42;color:white;display:grid;grid-template-columns:repeat(5,1fr);margin:22px 0;padding:20px;gap:14px}
 .stats small{color:#bbcedc}.stats strong{font-size:25px;display:block;font-weight:600}.stats div{padding:0 12px}
 #long{color:#ffcb8f}section{border:1px solid #dfe5e9;padding:22px;border-radius:15px;background:white;min-width:0}
+#workPanel{border:1px solid #dfe5e9;padding:18px 22px;border-radius:15px;background:white;margin-bottom:18px}
+#workPanel summary{cursor:pointer;font-size:19px;font-weight:700}
+#workSummary{font-size:15px;font-weight:500;margin-left:12px;color:#0a7065}
+.workMetrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(115px,1fr));gap:10px;margin:12px 0}
+.workMetrics b{display:block;font-size:18px}
+#workBars{display:flex;height:110px;gap:1px;background:repeating-linear-gradient(#dae5ed 0 1px,transparent 1px 25%);border-bottom:1px solid #cbd4dc;position:relative;cursor:crosshair}
+#workBars i{position:relative;min-width:0;height:100%}#workBars i::before,#workBars i::after{content:"";position:absolute;bottom:0;left:0;right:0}
+#workBars i::before{height:var(--peak);background:#dca059}#workBars i::after{height:var(--mean);background:#078273}
+#workBars i.active{outline:2px solid #163f58;outline-offset:1px;background:#d7e4ea}
+#workBars i.clipped::after{border-top:4px solid #bc3d34;height:100%;background:linear-gradient(to top,#078273 var(--mean),transparent var(--mean))}
+#workZoom{padding:3px 8px;font-size:14px}
+#workSlider{width:100%;margin:12px 0;accent-color:#08776c;cursor:pointer}
+#workPanel .rangeInfo{padding:10px 12px;background:#f3f6f7;border-radius:8px;min-height:60px}
+#workPanel p{margin-top:5px}.workLegend{margin:8px 0}.workLegend b{font-size:14px}
 #pickPanel{margin-bottom:18px}
 #pickPanel p{margin-top:5px}
 #pickPanel .runtime{margin:16px 0 0;padding:14px 16px;background:#edf6f5;border-radius:10px;grid-template-columns:repeat(auto-fit,minmax(158px,1fr));align-items:center}
@@ -66,6 +80,23 @@ footer{padding:16px 0}#detail{overflow-wrap:anywhere}
 </div>
 <p id="pickHint">От начала чтения ID до возврата из функции показа кадра. Время в очереди SDL учтено отдельно. Задержка монитора не измеряется.</p>
 </section>
+<details id="workPanel" hidden>
+<summary>Время работы над кадром <span id="workSummary"></span></summary>
+<div class="workMetrics">
+<div><small>В среднем</small><b id="workMean"></b></div>
+<div><small>Медиана</small><b id="workMedian"></b></div>
+<div><small>95% кадров</small><b id="workP95"></b></div>
+<div><small>99% кадров</small><b id="workP99"></b></div>
+<div><small>Дольше 33 мс</small><b id="work33"></b></div>
+<div><small>Дольше 50 мс</small><b id="work50"></b></div>
+</div>
+<p id="workNote"></p>
+<div class="row workLegend"><div><b style="color:#076b60">● Среднее</b>　<b style="color:#9c5712">● Пик</b></div><div><small id="workScale"></small> <button id="workZoom"></button></div></div>
+<div id="workBars" aria-hidden="true"></div>
+<input type="range" min="0" step="1" value="0" id="workSlider" aria-label="Интервал кадров">
+<div class="row rangeInfo"><div aria-live="polite"><b id="workFocus"></b><p id="workValues"></p></div>
+<button id="workInspect">Фазы пика ↓</button><small id="workAbsent">Фазы пика не сохранены</small></div>
+</details>
 <div class="grid">
 <section>
 <div class="row"><h2>Долгие кадры</h2><select aria-label="Сортировка" id="order"><option value="slow">По длительности</option><option value="time">По времени начала</option></select></div>
@@ -97,7 +128,7 @@ const el=id=>document.getElementById(id);
 const put=(id,t)=>el(id).textContent=t;
 const make=(tag,t='')=>{const e=document.createElement(tag);e.textContent=t;return e};
 const fmt=(n,d=2)=>n.toLocaleString('ru-RU',{minimumFractionDigits:d,maximumFractionDigits:d});
-const ms=n=>n==null?'—':fmt(n)+' мс';
+const ms=n=>n==null?'—':n>0&&n<.1?fmt(n*1000,1)+' мкс':fmt(n)+' мс';
 const colors=['#3776a7','#9471b8','#0a8575','#c85a45','#467b92','#bf8223','#6661aa','#548b57','#d96232','#758795'];
 const parts=r=>[...Object.entries(r.phasesMs),['Вне фаз',r.unmarkedMs]];
 let target=0;
@@ -123,6 +154,63 @@ function choose(r){
   put('gc',ms(r.gcPauseMs));put('jit',ms(r.jitMs));put('alloc',fmt(r.allocatedBytes/1024,1)+' КиБ');
   put('world',ms(r.gpuWorldMs));put('screen',ms(r.gpuScreenMs));put('gens',[r.gen0,r.gen1,r.gen2].join(' / '));
 }
+function inspectFrame(row){
+  choose(row);
+  el('list').querySelector('[aria-pressed=true]').scrollIntoView({block:'nearest'});
+  el('detail').scrollIntoView({block:'nearest'});
+}
+function showWork(t){
+  const w=t.work,panel=el('workPanel'),bars=el('workBars'),slider=el('workSlider');
+  panel.hidden=!w;
+  bars.replaceChildren();
+  slider.oninput=el('workInspect').onclick=null;
+  if(!w)return;
+  panel.open=!t.picks;
+  const rows=w.ranges;
+  const peak=rows.reduce((a,b)=>a.peakMs>=b.peakMs?a:b);
+  const bound=n=>n==null?'> 1 000 мс':'≤ '+fmt(n,n<=1?3:n<=10?2:1)+' мс';
+  put('workSummary','Пик '+ms(peak.peakMs)+'　·　Дольше '+ms(t.budgetMs)+' — '+fmt(w.overBudget,0));
+  put('workMean',ms(w.workMs/t.frames));put('workMedian',bound(w.p50UpperMs));
+  put('workP95',bound(w.p95UpperMs));put('workP99',bound(w.p99UpperMs));
+  put('work33',fmt(w.over33,0));put('work50',fmt(w.over50,0));
+  put('workNote',(w.waitPhase==null?'Учитывается весь интервал.':'Исключена фаза «'+w.waitPhase+'». Ожидание заняло '+ms(t.phasesMs[w.waitPhase])+' за прогон.')+' Время блокирующих вызовов входит в замер. Верхние границы округлены вверх с шагом от 1 до 100 мкс.');
+  const zoom=el('workZoom'),limit=w.p99UpperMs==null?peak.peakMs:Math.max(.001,1.5*w.p99UpperMs);
+  zoom.hidden=peak.peakMs<=limit;
+  function scale(full){
+    const ceiling=full?peak.peakMs:limit;
+    const height=n=>Math.min(100,100*n/Math.max(1e-12,ceiling))+'%';
+    put('workScale','Шкала до '+ms(ceiling)+(full?'':'　·　Красным отмечено превышение'));
+    put('workZoom',full?'Увеличить':'Вся шкала');
+    rows.forEach((r,i)=>{
+      const col=bars.children[i];
+      col.style.setProperty('--mean',height(r.workMs/(r.last-r.first+1)));
+      col.style.setProperty('--peak',height(r.peakMs));
+      col.classList.toggle('clipped',r.peakMs>ceiling);
+    });
+    zoom.onclick=()=>scale(!full);
+  }
+  slider.max=rows.length-1;
+  slider.value=rows.indexOf(peak);
+  rows.forEach((r,i)=>{
+    const col=make('i'),count=r.last-r.first+1;
+    col.style.flex=count+' 1 0';
+    col.title='№ '+r.first+'–'+r.last+' · '+ms(r.peakMs);
+    col.onclick=()=>{slider.value=i;slider.oninput()};
+    bars.append(col);
+  });
+  scale(zoom.hidden);
+  slider.oninput=()=>{
+    const r=rows[+slider.value],row=t.slowest.find(f=>f.frame===r.peakFrame);
+    for(const col of bars.children)col.classList.toggle('active',col===bars.children[+slider.value]);
+    const caption='№ '+r.first+'–'+r.last+'　·　Среднее '+ms(r.workMs/(r.last-r.first+1))+'　·　Пик '+ms(r.peakMs)+' на кадре № '+r.peakFrame;
+    slider.setAttribute('aria-valuetext',caption);
+    put('workFocus',caption);
+    put('workValues','Начало '+fmt(r.startMs/1000,2)+' с　·　Пик на шаге '+(r.peakTick??'—')+'　·　Выделено '+fmt(r.allocatedBytes/1048576,2)+' МиБ　·　Паузы GC '+ms(r.gcPauseMs));
+    el('workInspect').hidden=!row;el('workAbsent').hidden=!!row;
+    el('workInspect').onclick=row?()=>inspectFrame(row):null;
+  };
+  slider.oninput();
+}
 function showPicks(t){
   const p=t.picks,select=el('pick');
   el('pickPanel').hidden=!p;
@@ -141,17 +229,13 @@ function showPicks(t){
     put('lookup',fmt(s.lookupMs*1000,1)+' мкс');
     put('response',ms(s.toPresentMs));put('pickWall',ms(s.wallMs));
     el('inspect').hidden=!row;el('missing').hidden=!!row;
-    el('inspect').onclick=row?()=>{
-      choose(row);
-      el('list').querySelector('[aria-pressed=true]').scrollIntoView({block:'nearest'});
-      el('detail').scrollIntoView({block:'nearest'});
-    }:null;
+    el('inspect').onclick=row?()=>inspectFrame(row):null;
   };
   select.onchange();
 }
 function draw(reset){
   const t=data[+el('run').value].trace,peak=t.slowest[0];
-  if(reset)showPicks(t);
+  if(reset){showPicks(t);showWork(t)}
   const rows=t.slowest.slice();
   if(el('order').value==='time')rows.sort((a,b)=>a.frame-b.frame);
   put('count',fmt(t.frames,0));put('average',ms(t.elapsedMs/t.frames));put('long',ms(peak.wallMs));

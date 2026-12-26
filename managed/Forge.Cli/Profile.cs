@@ -77,7 +77,7 @@ internal static class Profile
         if (render) for (int i = 0; i < 5; i++) Frame();
         Start();
         List<double> samples = [], gpu = [];
-        if (keep > 0) trace = new FrameTimeline(["loop", "commandsAndReset", "simulation", "render"], keep);
+        if (keep > 0) trace = new FrameTimeline(["loop", "commandsAndReset", "simulation", "render"], keep).TrackWork();
         using var process = Process.GetCurrentProcess();
         var cpuStart = process.TotalProcessorTime;
         var initialBytes = Environment.WorkingSet;

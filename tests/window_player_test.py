@@ -60,7 +60,8 @@ def windows(args, resolution, *, audio_file=None):
                 require(desktop.post(hwnd, 0x201, 1, xy))
                 require(desktop.post(hwnd, 0x202, 0, xy))
             else:
-                vk, scan = {'d': (68, 0x20), 'z': (90, 0x2c), 'c': (67, 0x2e), 'r': (82, 0x13),
+                vk, scan = {'d': (68, 0x20), 'g': (71, 0x22), 'x': (88, 0x2d),
+                            'z': (90, 0x2c), 'c': (67, 0x2e), 'r': (82, 0x13),
                             'q': (81, 0x10), 'Tab': (9, 15), 'Return': (13, 28), 'F9': (120, 67), 'F12': (123, 88)}[key]
                 post(0x100, vk, 1 | (scan << 16))
                 post(0x101, vk, 0xc0000001 | (scan << 16))
@@ -281,6 +282,10 @@ def exercise(work, sample, size, locale, frames, capture_audio, pick_pairs=1):
     assert (result['width'], result['height']) == (width, height)
     trace = validate_timeline(result["timeline"])
     assert trace["frames"] == result["frames"]
+    series = trace["work"]
+    assert series["waitPhase"] == "Wait" and series["workMs"] < trace["elapsedMs"]
+    assert series["overBudget"] <= trace["overBudget"]
+    assert series["ranges"][-1]["last"] == result["frames"]
     if sample == 'depot':
         picks = trace["picks"]
         assert picks["presented"] == len(responses) and picks["hits"] == 2 * pick_pairs
