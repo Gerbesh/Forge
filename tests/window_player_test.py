@@ -1,0 +1,258 @@
+"""Use desktop input only on a private Win32 desktop or a new Xvfb server."""
+from contextlib import contextmanager, ExitStack
+from pathlib import Path
+import argparse
+import ctypes
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import zlib
+
+from runner_test import check_png
+
+ROOT = Path(__file__).resolve().parents[1]
+RUNNER = ROOT / 'out/runner/Forge.Runner.dll'
+CLI = [shutil.which("dotnet"), str(RUNNER)]
+
+
+def wait(check, timeout=60):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if result := check():
+            return result
+        time.sleep(.045)
+    raise TimeoutError(str(check))
+
+
+@contextmanager
+def windows(args, resolution):
+    from isolated_player import Desktop, require
+    with ExitStack() as stack:
+        desktop = Desktop(stack, resolution)
+        proc, output = stack.enter_context(desktop.process(args))
+
+        def window():
+            if desktop.finished(proc, 0):
+                raise RuntimeError(desktop.result(proc, output))
+            return desktop.window(proc)
+        hwnd = wait(window)
+        assert desktop.size(hwnd) == tuple(map(int, resolution.split('x'))), desktop.size(hwnd)
+
+        def post(message, key, value):
+            assert window() == hwnd
+            require(desktop.post(hwnd, message, key, value))
+
+        def send(key):
+            if isinstance(key, tuple):
+                xy = key[0] | key[1] << 16
+                # SDL2 reads the position from the last motion. Queue the three
+                # messages together before the private desktop can signal leave.
+                assert window() == hwnd
+                require(desktop.post(hwnd, 0x200, 0, xy))
+                require(desktop.post(hwnd, 0x201, 1, xy))
+                require(desktop.post(hwnd, 0x202, 0, xy))
+            else:
+                vk, scan = {'d': (68, 0x20), 'z': (90, 0x2c), 'c': (67, 0x2e), 'r': (82, 0x13),
+                            'q': (81, 0x10), 'Tab': (9, 15), 'Return': (13, 28), 'F12': (123, 88)}[key]
+                post(0x100, vk, 1 | (scan << 16))
+                post(0x101, vk, 0xc0000001 | (scan << 16))
+
+        def title():
+            buf = ctypes.create_unicode_buffer(256)
+            require(desktop.title(window(), buf, len(buf)))
+            return buf.value
+
+        def finish():
+            desktop.send(proc, hwnd)
+            assert desktop.finished(proc, 15000)
+            return json.loads(desktop.result(proc, output))
+
+        yield send, title, finish
+
+
+@contextmanager
+def linux(args, resolution):
+    # Start our own X server, never issue input to an inherited DISPLAY.
+    with subprocess.Popen(['Xvfb', '-displayfd', '1', '-screen', '0', '3200x1800x24', '-nolisten', 'tcp'],
+                          stdout=subprocess.PIPE) as xvfb:
+        try:
+            display = xvfb.stdout.readline().strip()
+            assert display.isdigit()
+            env = dict(os.environ, DISPLAY=':' + display.decode(), SDL_VIDEODRIVER='x11')
+            env.pop('WAYLAND_DISPLAY', None)
+            env.pop('XAUTHORITY', None)
+
+            def tool(*cmd):
+                assert xvfb.poll() is None
+                return subprocess.run(['xdotool', *map(str, cmd)], env=env, text=True,
+                                      capture_output=True, timeout=6)
+            with subprocess.Popen(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
+                try:
+                    def window():
+                        if proc.poll() is not None:
+                            raise RuntimeError(proc.stdout.read()[-1500:])
+                        result = tool('search', '--onlyvisible', '--all', '--pid', proc.pid, '--name', '/  Forge$')
+                        return result.stdout.strip().splitlines()[0] if not result.returncode else None
+
+                    hwnd = wait(window)
+                    tool('windowfocus', '--sync', hwnd).check_returncode()
+                    dims = tool('getwindowgeometry', '--shell', hwnd).stdout
+                    w, h = resolution.split('x')
+                    assert 'WIDTH='+w+'\n' in dims and 'HEIGHT='+h+'\n' in dims, dims
+
+                    def title():
+                        if proc.poll() is not None:
+                            raise RuntimeError(proc.stdout.read()[-1500:])
+                        return tool('getwindowname', hwnd).stdout.strip()
+
+                    def send(key):
+                        assert tool('getwindowfocus').stdout.strip() == hwnd
+                        if isinstance(key, tuple):
+                            tool('mousemove', '--window', hwnd, *key, 'click', '1').check_returncode()
+                        else:
+                            tool('key', '--delay', '25', key).check_returncode()
+
+                    def finish():
+                        send('ctrl+q')
+                        data = proc.communicate(timeout=20)[0]
+                        assert not proc.returncode, data[-1500:]
+                        return json.loads(data.strip().splitlines()[-1])
+
+                    yield send, title, finish
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+        finally:
+            xvfb.terminate()
+
+
+def region(path, width, box):
+    # check_png has already validated the single IDAT and the zero scanline filters.
+    png = path.read_bytes()
+    length = int.from_bytes(png[33:37], 'big')
+    raw = zlib.decompress(png[41:41+length])
+    left, top, right, bottom = (round(n * width / 1920) for n in box)
+    stride = 4 * width + 1
+    return b''.join(raw[y*stride+1+4*left:y*stride+1+4*right] for y in range(top,bottom))
+
+
+def exercise(work, sample, size, locale, frames):
+    project = work / sample
+    width, height = map(int, size.split('x'))
+    os.environ['FORGE_QA_RESOLUTION'] = size
+
+    def cli(*words):
+        p = subprocess.run([*CLI, *map(str, words)], capture_output=True, cwd=work, timeout=120)
+        assert not p.returncode, (p.stdout[-800:], p.stderr[-500:])
+        return json.loads(p.stdout)
+
+    platform = cli('doctor')['platform']
+    name = locale + str(width)
+    if not project.exists():
+        cli('create', project, '--sample', sample)
+    opts = ['--project', str(project), '--session', name]
+    command = [*CLI, 'play', *opts, '--width', str(width), '--height', str(height), '--locale', locale]
+    root = project / '.forge/runner' / platform / name
+    desktop = windows if os.name == 'nt' else linux
+
+    with desktop(command, size) as (send, title, finish):
+        def at(tick):
+            wait(lambda: (' ' + str(tick) + '   /  Forge') in title())
+
+        def shot(tick):
+            before = set((root/'screens').glob('*.png'))
+            send('F12')
+            def inspect():
+                title()
+                for path in set((root/'screens').glob('*.png')) - before:
+                    try:
+                        if not path.read_bytes().endswith(b'IEND\xaeB\x60\x82'):
+                            continue
+                    except PermissionError:
+                        continue
+                    assert f'-{tick}-' in path.name, path.name
+                    check_png(path, width, height)
+                    return path
+            return wait(inspect)
+
+        at(0)
+        first = shot(0)
+        if sample == 'depot':
+            send('q')
+            turned = shot(0)
+            view, card = (100, 160, 1380, 900), (1440, 118, 1885, 930)
+            assert region(first, width, view) != region(turned, width, view)
+            assert region(first, width, card) == region(turned, width, card)
+            send('d')
+            at(40)
+            blocked = shot(40)
+            # The crate is visible in the rotated ID buffer. Selecting it must update the card.
+            send((round(width*717/1920), round(height*513/1080)))
+            selected = shot(40)
+            entity = (1468, 320, 1862, 370)
+            assert region(selected, width, entity) != region(blocked, width, entity)
+            send('d')  # Disabled while waiting. Must not append a second dispatch.
+            # Click the centre of "clear" in the declarative order card.
+            send((round(width*1250/1440), round(height*605/810)))
+            at(96)
+            delivered = shot(96)
+            assert delivered.read_bytes() != blocked.read_bytes()
+        else:
+            send('Tab')
+            buttons = (1460, 666, 1875, 908)
+            assert region(shot(0), width, buttons) != region(first, width, buttons)
+            send('Return')
+            at(74)
+            assert shot(74).read_bytes() != first.read_bytes()
+        result = finish()
+    assert (result['width'], result['height']) == (width, height)
+    replay = cli('replay', *opts)
+    assert replay['matchesHead'] and replay['hash'] == result['hash']
+    if sample == 'depot':
+        assert result['score'] == 1 and result['commands'] == 2 and result['tick'] == 96, result
+        assert replay['hash'] == '87a685d9d440737d75b1e1042e9a891d840285f6ec1a686c0f8a3adfbdca2bcc'
+        assert replay['world']['delivered'] == 1
+        with desktop(command, size) as (send, title, finish):
+            at(96)
+            send('r')
+            at(0)
+            restarted = finish()
+        assert restarted['branch'] == 'run1' and restarted['score'] == 0
+        assert cli('replay', *opts, '--branch', 'A')['hash'] == result['hash']
+    else:
+        assert result['commands'] == 1 and result['tick'] == 74 and result['score'] == 20
+        assert replay['hash'] == 'ED98A085537F8C623008A64D3F4FF9B445792BFE8699DFF14264F55394F26EBF'
+        assert replay['world']['completed'] == 1 and replay['world']['solver'] == 'Rapier 2D'
+    if frames:
+        for index, file in enumerate(result['screenshots']):
+            shutil.copyfile(file, frames / f'{sample}-{size}-{locale}-{index}.png')
+    print(json.dumps(dict(project=sample, size=size, locale=locale, tick=result['tick'],
+                          score=result['score'], device=result['device'], shots=len(result['screenshots']),
+                          replay=replay['hash'])), flush=True)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--output', type=Path)
+    parser.add_argument('--frames', type=Path)
+    p = parser.parse_args()
+    if p.frames:
+        p.frames.mkdir(parents=True, exist_ok=False)
+    if not __debug__ or sys.platform not in ('win32','linux'):
+        raise RuntimeError('Expected Windows or Linux, with assertions enabled')
+    os.environ.update(FORGE_QA_SILENT='1', SDL_AUDIODRIVER='dummy', SDL_RENDER_DRIVER='software')
+    if os.name == 'nt':
+        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    with ExitStack() as stack:
+        if p.output:
+            work = p.output.resolve()
+            work.mkdir(parents=True, exist_ok=False)
+        else:
+            work = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='Window play ')))
+        for size, locale in [('1920x1080','ru'), ('2560x1440','en')]:
+            for sample in ['depot','orbit']:
+                exercise(work, sample, size, locale, p.frames)

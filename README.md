@@ -29,6 +29,8 @@ dotnet out/runner/Forge.Runner.dll scenario delivery --project my_depot --sessio
 dotnet out/runner/Forge.Runner.dll replay --project my_depot --session first
 ```
 
+Для игры в окне на Linux и Windows используйте [режим play и зависимости SDL2](managed/Forge.Runner/README.md#игра-в-окне). Например, запустите `dotnet out/runner/Forge.Runner.dll play --project my_depot --session evening` и отправьте курьера клавишей D.
+
 Сценарий оставит в истории 120 шагов и одну доставку. Повтор вернёт `matchesHead: true`. Для нового прогона задайте другое имя сессии. [Проверку сервера](managed/Forge.Server/README.md) можно провести без графики. Heal it для сборки и запуска не требуется.
 
 ## Локальный комплект Windows 0.4.0
@@ -309,7 +311,7 @@ $studio = (Resolve-Path .\out\Forge-0.4.0\Studio).Path
 | [native/renderer](native/renderer) | Собственный рендерер поверх wgpu 24.0.5. Граф проходов теней, сцены, свечения и композиции, буферы ID и глубины |
 | [samples/dx12-sharpen](samples/dx12-sharpen/README.md) | Внешний модуль Direct3D 12 на C++ и HLSL. Масштабирует и повышает резкость 3D до наложения интерфейса |
 | [managed/Forge.Rendering](managed/Forge.Rendering/README.md) | Отрисовка из C#, кеш геометрии, палитра матриц, выбор объектов и обработка цвета в WGSL |
-| [managed/Forge.Runner](managed/Forge.Runner/README.md) | Консольный запуск на трёх ОС, сценарии, MCP и рендер без окна |
+| [managed/Forge.Runner](managed/Forge.Runner/README.md) | Консольный запуск на трёх ОС, сценарии, MCP, рендер без окна и режим игры через SDL2 |
 | [managed/Forge.Cli](managed/Forge.Cli) | CLI, MCP, кадры, граф, WinForms, инспектор, профилирование и упаковка |
 | [samples/cleanup](samples/cleanup) | Робот, установка щётки, два маршрута уборки, ожидание и оценка |
 | [native/modules](native/modules) | ABI для физики Rapier 2D и расчёта очков в Lua и Wasm |

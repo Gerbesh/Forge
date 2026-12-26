@@ -13,6 +13,7 @@ on:
       - 'tests/telemetry_test.py'
       - 'tests/sdk_contract_test.py'
       - 'tests/trailer_test.py'
+      - 'tests/window_player_test.py'
       - 'managed/Forge.Rendering/**'
       - 'tests/Rendering/**'
       - 'managed/Forge.Cli/**'
@@ -70,15 +71,27 @@ jobs:
           python-version: '3.12'
       - name: Check offline frame viewer archives
         run: python -B tests/frame_inspector_test.py
-      - name: Install software Vulkan on the temporary Linux host
+      - name: Install software Vulkan, SDL2 and a private X display on the temporary Linux host
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers vulkan-validationlayers
+          sudo apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers vulkan-validationlayers \
+            libsdl2-2.0-0 libsdl2-ttf-2.0-0 fonts-dejavu-core xvfb xdotool
           echo "XDG_RUNTIME_DIR=$RUNNER_TEMP/xdg" >> "$GITHUB_ENV"
           mkdir -m 700 "$RUNNER_TEMP/xdg"
       - name: Build native libraries and portable C# host
         run: python -B tools/build_runner.py
+      - name: Drive 3D and 2D game windows, check framebuffer, save, reopen and replay
+        if: runner.os == 'Linux'
+        run: python -B tests/window_player_test.py --frames out/linux-frames
+      - name: Preserve the Linux window captures
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: linux-window-frames
+          path: out/linux-frames/*.png
+          if-no-files-found: warn
+          retention-days: 14
       - name: Verify pinned Windows dependency notices offline
         if: runner.os == 'Windows'
         run: python -B tests/notices_test.py

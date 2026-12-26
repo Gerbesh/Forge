@@ -5,12 +5,12 @@ using System.Text.Json;
 
 namespace Forge;
 
-// Same projects, timeline, simulation, MCP and GPU paths as Studio. No desktop framework.
+// Same projects, timeline, simulation, MCP and GPU paths as Studio. Only play loads SDL.
 internal static class Runner
 {
     static readonly string[] Commands = ["doctor","create","validate","design","actions","command","simulate",
         "snapshot","fork","switch","branches","replay","compare","inspect","context","support","capture",
-        "profile","benchmark","mcp","scenario","release","publish","update","telemetry","trailer"];
+        "profile","benchmark","mcp","scenario","release","publish","update","telemetry","trailer","play"];
 
     static int Main(string[] argv)
     {
@@ -34,10 +34,11 @@ internal static class Runner
     static object Execute(Args a)
     {
         if (a.Op=="help") return new {engine="Forge.Runner", commands=Commands, distribution=Delivery.Help, crashes=Diagnostics.CrashHelp, telemetry=TelemetryCommands.Help,
+            play="play --project PATH [--session NAME] [--branch NAME] [--width 1920 --height 1080] [--locale ru|en] (SDL2 + SDL2_ttf)",
             trailer="trailer check|preview|render PLAN [--expect DIGEST] [--captions vtt]",
             usage="scenario NAME --project PATH [--session NAME]", rendering="--shading forward|deferred --view color|normals|depth|ao|light --layers all"};
         if (!Commands.Contains(a.Op) || a.Has("live") || a.Has("ui"))
-            throw new ArgumentException("Unsupported Runner command or option. Use help to list headless commands.");
+            throw new ArgumentException("Unsupported Runner command or option. Use help to list commands.");
         if (a.Op=="support" && a[1]=="crash") return Diagnostics.CrashCommand(a);
         if (a.Op == "telemetry") return TelemetryCommands.Execute(a);
         if (Delivery.Handles(a.Op)) return Delivery.Execute(a);
@@ -57,7 +58,9 @@ internal static class Runner
         }
         if (a.InspectFrame)
             return Frames.Inspect(SessionRoot(Path.GetFullPath(a.Get("project") ?? Project.Default), a), a);
+        if (a.Op=="play") WindowPlayer.Validate(a);
         using var project = Open(a);
+        if (a.Op=="play") return WithSession(project,a,(s,host)=>WindowPlayer.Run(project,s,host,a));
         if (a.Op=="support" && a[1]=="verify") return Diagnostics.Verify(project,a[2]);
         if (a.Op=="support" && a[1]=="batch") return Diagnostics.Batch(project,Console.OpenStandardInput());
         if (a.Op=="validate") return ProjectGraph.Validate(project.Root);

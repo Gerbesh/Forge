@@ -1,0 +1,296 @@
+using System.Diagnostics;
+using Forge.UI;
+using static Forge.Sdl;
+using static Forge.WindowUi;
+
+namespace Forge;
+
+// A local window over Runner's regular, exclusively locked recording. The game
+// still owns the world; the GPU ID buffer belongs to the last presented view.
+internal sealed class WindowPlayer(Project project, Session session, Host host, nint window, nint renderer)
+{
+    internal static void Validate(Args args)
+    {
+        args.Expect(1, "project", "session", "branch", "width", "height", "locale", "light", "bloom", "shading", "navigation");
+        if (args.Int("width", 1280) is < 960 or > 3840 || args.Int("height", 720) is < 540 or > 2160)
+            throw new ArgumentException("Expected 960x540 to 3840x2160");
+    }
+
+    internal static object Run(Project project, Session session, Host host, Args args)
+    {
+        if (args.Get("branch") is string branch) session.Switch(branch);
+        Resolve();
+        try
+        {
+            Check(SDL_Init(0x20)); // video and events, no audio
+            try
+            {
+                Check(TTF_Init());
+                try
+                {
+                    const int centered = 0x2fff0000;
+                    var window = Require(SDL_CreateWindow("Forge", centered, centered,
+                        args.Int("width", 1280), args.Int("height", 720), 0x20 | 0x2000)); // resizable, high DPI
+                    try
+                    {
+                        SDL_SetWindowMinimumSize(window, 960, 540);
+                        var renderer = Require(SDL_CreateRenderer(window, -1, 0));
+                        try { return new WindowPlayer(project, session, host, window, renderer).Loop(); }
+                        finally { SDL_DestroyRenderer(renderer); }
+                    }
+                    finally { SDL_DestroyWindow(window); }
+                }
+                finally { TTF_Quit(); }
+            }
+            finally { SDL_Quit(); }
+        }
+        catch (DllNotFoundException ex) when (ex.Message.Contains("SDL2", StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException("play requires system SDL2 and SDL2_ttf. See managed/Forge.Runner/README.md", ex);
+        }
+    }
+
+    readonly View view = new() { Design = project.Design };
+    readonly Stopwatch clock = new();
+    IGame Game => session.Game;
+    StudioDesign Design => project.Design;
+    string T(string id) => Design.Text(id);
+    uint selected = session.Game.Info.Actor;
+    string? focused, notice;
+    bool paused = true, quit, redraw = true, dragging, capture;
+    int windowWidth, windowHeight, width, height, frames, commands;
+    float scale, zoom = 1, angle;
+    double elapsed;
+    UiRect viewport, panel, header, footer;
+    UiLayout order = null!, controls = null!;
+    PanelState? previous;
+    ActionSpec[] previousActions = [];
+    string? previousFocus;
+    (string Branch, bool Paused)? bar;
+    readonly List<string> screenshots = [];
+
+    object Loop()
+    {
+        using var ui = new WindowUi();
+        using var scene = new StreamingLayer(renderer);
+        using var card = new StreamingLayer(renderer);
+        using var top = new StreamingLayer(renderer);
+        using var bottom = new StreamingLayer(renderer);
+        Check(SDL_SetRenderDrawColor(renderer, 6, 13, 18, 255));
+        while (!quit)
+        {
+            if (!paused)
+            {
+                elapsed += Math.Min(.25, clock.Elapsed.TotalSeconds) * session.Hz;
+                clock.Restart();
+                while (elapsed >= 1)
+                {
+                    elapsed--;
+                    session.Advance(1);
+                    redraw = true;
+                    if (!Game.Active && session.Head().GetProperty("pending").GetInt32() == 0)
+                    {
+                        paused = true;
+                        host.Save();
+                        break;
+                    }
+                }
+            }
+            if (redraw && Size())
+            {
+                redraw = false;
+                view.Render(Game, viewport.Width, viewport.Height, selected, angle, zoom, depth:false);
+                scene.Upload(view.Bgra, viewport.Width, viewport.Height);
+                var state = PanelState.From(Game, Design, selected, false, default);
+                if (notice != null) state = state with { Hint = notice };
+                var actions = Game.Actions;
+                if (state != previous || previousFocus != focused || !previousActions.SequenceEqual(actions))
+                {
+                    order = ui.Order(Design, state, scale, actions);
+                    if (focused != null && !order.Focus.Contains(focused)) focused = null;
+                    ui.Paint(card, order, focused);
+                    (previous, previousFocus, previousActions) = (state, focused, actions.ToArray());
+                }
+                if (bar != (session.Branch, paused))
+                {
+                    var title = Strip(Design, header, scale, [
+                        Label("brand", "FORGE", 128, 18, true, Design.Card.Accent),
+                        Label("game", Game.Info.Name, 0, 23, true),
+                        Label("branch", T("branch") + "   " + session.Branch, 288, 16, true, "#AAC2CF"),
+                        Label("state", T(paused ? "paused" : "running"), 124, 17, true, paused ? "#FFB05D" : Design.Card.Accent)
+                    ]);
+                    controls = Strip(Design, footer, scale, [
+                        Label("help", T("camera"), 0, 16, false, "#AAC2CF"),
+                        Button("reset", T("reset") + "    Home", 248),
+                        Button("restart", T("restart") + "    R", 174),
+                        Button("toggle", T(paused ? "play" : "pause") + "    Space", 206)
+                    ]);
+                    ui.Paint(top, title);
+                    ui.Paint(bottom, controls);
+                    bar = (session.Branch, paused);
+                }
+                Check(SDL_RenderClear(renderer));
+                scene.Draw(viewport);
+                top.Draw(header);
+                card.Draw(panel);
+                bottom.Draw(footer);
+                if (capture) Screenshot();
+                SDL_RenderPresent(renderer);
+                frames++;
+                SDL_SetWindowTitle(window, $"{Game.Info.Name}   /   {session.Branch}   /   {T("step")} {Game.Tick}   /  Forge");
+                if (frames == 1) host.Save();
+            }
+            int ms = paused ? 100 : Math.Clamp((int)(1000 * ((1 - elapsed) / session.Hz - clock.Elapsed.TotalSeconds)), 1, 16);
+            if (SDL_WaitEventTimeout(out var ev, ms) != 0)
+            {
+                Handle(ev);
+                // Keep the frame loop responsive under sustained mouse motion.
+                for (int count = 0; count < 128 && !quit && SDL_PollEvent(out ev) != 0; count++) Handle(ev);
+            }
+        }
+        host.Save();
+        return new { project = project.Id, session.Name, session.Branch, tick = Game.Tick, hash = Game.Hash(),
+            score = Game.Score, frames, commands, width, height, screenshots, device = View.Device };
+    }
+
+    bool Size()
+    {
+        SDL_GetWindowSize(window, out windowWidth, out windowHeight);
+        Check(SDL_GetRendererOutputSize(renderer, out int w, out int h));
+        if (windowWidth <= 0 || windowHeight <= 0 || w < 320 || h < 180) return false;
+        if (w == width && h == height) return true;
+        (width, height) = (w, h);
+        scale = Math.Min(3840 / 1440f, Math.Min(w / 1440f, h / 810f));
+        int P(int n) => (int)Math.Round(n * scale);
+        int x = (w - P(1440)) / 2, y = (h - P(810)) / 2;
+        UiRect Box(int left, int pos, int across, int down) => new(x + P(left), y + P(pos), P(across), P(down));
+        header = Box(18, 12, 1404, 60);
+        viewport = Box(18, OrderPanel.Y, 1044, OrderPanel.Height);
+        panel = Box(OrderPanel.X, OrderPanel.Y, OrderPanel.Width, OrderPanel.Height);
+        footer = Box(18, 720, 1404, 72);
+        previous = null;
+        bar = null;
+        return true;
+    }
+
+    unsafe void Screenshot()
+    {
+        capture = false;
+        if (width > 4096 || height > 4096 || (long)width * height > 12_000_000) return;
+        byte[] pixels = new byte[width * height * 4];
+        fixed (byte* p = pixels) Check(SDL_RenderReadPixels(renderer, 0, Argb8888, (nint)p, width * 4));
+        string directory = Path.Combine(host.State, "screens");
+        Directory.CreateDirectory(directory);
+        string file = Path.Combine(directory, $"{session.Branch}-{Game.Tick}-{Guid.NewGuid():N}.png");
+        FrameArchive.WritePng(file, width, height, pixels);
+        screenshots.Add(file);
+    }
+
+    void Handle(Event e)
+    {
+        switch (e.Type)
+        {
+            case 0x100: quit = true; break; // SDL_QUIT
+            case 0x200:
+                if (e.WindowEvent == 14) quit = true;
+                if (e.WindowEvent == 13) { dragging = false; paused = true; host.Save(); }
+                redraw = true;
+                break;
+            case 0x300 when e.Scan == 20 && (e.Modifiers & 0xC0) != 0: quit = true; break; // Ctrl+Q
+            case 0x300 when e.Repeat == 0: Key(e.Scan, (e.Modifiers & 3) != 0); break;
+            case 0x400 when dragging: angle += e.DeltaX * .007f; redraw = true; break;
+            case 0x401 when windowWidth > 0 && windowHeight > 0 && frames > 0:
+                int x = (int)((long)e.X * width / windowWidth), y = (int)((long)e.Y * height / windowHeight);
+                if (e.Button == 3 && viewport.Contains(x, y) && !Game.Flat) dragging = true;
+                if (e.Button == 1) Click(x, y);
+                break;
+            case 0x402 when e.Button == 3: dragging = false; break;
+            case 0x403: Zoom(e.Direction == 1 ? -e.Wheel : e.Wheel); break;
+        }
+    }
+
+    void Key(int scan, bool shift)
+    {
+        // Physical SDL scancodes keep action keys usable with a Cyrillic keyboard layout.
+        switch (scan)
+        {
+            case 41: selected = Game.Info.Actor; focused = null; notice = null; break;
+            case 40 when focused != null: Issue(new Input(focused)); break;
+            case 43 or 81 or 82 when frames > 0: focused = order.Move(focused, scan == 82 || (scan == 43 && shift) ? -1 : 1); break;
+            case 44: Control("toggle"); break;
+            case 74: Control("reset"); break;
+            case 21: Control("restart"); break;
+            case 69: capture = true; break; // F12
+            case 20 or 8 when !Game.Flat: angle += scan == 20 ? -.14f : .14f; break;
+            case 45 or 86: Zoom(-1); break;
+            case 46 or 87: Zoom(1); break;
+            case >= 4 and <= 29:
+                string key = ((char)('A' + scan - 4)).ToString();
+                if (Game.Actions.FirstOrDefault(a => a.Key == key && !a.TakesCell && !a.TakesPath) is { } action)
+                    Issue(new Input(action.Id));
+                break;
+            default: return;
+        }
+        redraw = true;
+    }
+
+    void Zoom(int steps) { zoom = Math.Clamp(zoom + steps * .1f, .65f, 2.4f); redraw = true; }
+
+    void Click(int x, int y)
+    {
+        if (controls.Hit(x - footer.X, y - footer.Y) is string control) { Control(control); return; }
+        if (order.Hit(x - panel.X, y - panel.Y) is string action) { Issue(new Input(action)); return; }
+        if (!viewport.Contains(x, y)) return;
+        uint id = view.Pick(x - viewport.X, y - viewport.Y);
+        if (Game.PickAction(id) is Input immediate) { Issue(immediate); return; }
+        redraw = true;
+        notice = null;
+        focused = null;
+        if (selected == Game.Info.Cargo && Game.PickCell(id) is Cell cell)
+        {
+            if (Game.Place(cell) is Input move) Issue(move);
+            else notice = T("occupied");
+        }
+        else selected = id == 0 ? Game.Info.Actor : id;
+    }
+
+    void Control(string id)
+    {
+        switch (id)
+        {
+            case "reset": angle = 0; zoom = 1; break;
+            case "restart":
+                var taken = session.List().EnumerateArray().Select(b => b.GetProperty("branch").GetString()).ToHashSet();
+                int n = 1;
+                while (taken.Contains("run" + n)) n++;
+                session.Fork("run" + n, point:"origin");
+                selected = Game.Info.Actor;
+                focused = notice = null;
+                paused = true;
+                break;
+            case "toggle": paused = !paused; elapsed = 0; clock.Restart(); break;
+        }
+        host.Save();
+        redraw = true;
+    }
+
+    void Issue(Input input)
+    {
+        if (!Game.CanApply(input.Action)) return;
+        try { session.Submit(input); }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            notice = ex.Message;
+            redraw = true;
+            return;
+        }
+        commands++;
+        focused = notice = null;
+        selected = Game.Info.Actor;
+        paused = !Game.Active;
+        elapsed = 0;
+        host.Save();
+        clock.Restart();
+        redraw = true;
+    }
+}
