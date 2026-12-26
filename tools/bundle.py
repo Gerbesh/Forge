@@ -56,6 +56,27 @@ def smoke(root, profile):
     require(command('replay')['matchesHead'], 'B did not replay')
     require(command('switch', 'A')['hash'] == a['hash'], 'A was modified')
     require(command('replay')['matchesHead'], 'A did not replay')
+    # Same floor and clock. The only change after the fork is the courier's input.
+    def route(*args):
+        return json.loads(run([exe, *args, '--project', studio, '--session', 'routes'], profile, env))
+
+    plan = json.loads((studio/'scenarios/waypoints.json').read_text(encoding='utf-8'))
+    points = plan['commands'][0]['input']['data']
+    sketch = studio/'authoring/routes/aisle.json'
+    sketch.parent.mkdir(parents=True, exist_ok=True)
+    sketch.write_text(json.dumps(points, separators=(',', ':'))+'\n', encoding='utf-8')
+    route('command','clear')
+    route('snapshot','open')
+    route('command','dispatch')
+    direct = route('simulate','--ticks','96')
+    route('fork','B','--point','open')
+    route('command','route','--via',sketch.read_text(encoding='utf-8').strip())
+    guided = route('simulate','--ticks','96')
+    require(direct['world']['delivered']==1 and guided['world']['state']=='Walking'
+            and guided['world']['via'], 'Route demo must show two different outcomes')
+    for branch, recording in [('A',direct), ('B',guided)]:
+        require(route('switch',branch)['hash']==recording['hash'] and route('replay')['matchesHead'],
+                'Route replay mismatch in branch '+branch)
     messages = [
         ('initialize', {'protocolVersion': '2025-11-25', 'capabilities': {},
                         'clientInfo': {'name': 'smoke', 'version': '1'}}),
@@ -122,12 +143,13 @@ def smoke(root, profile):
     compare = ' --session comparison --branch A --compare'
     for name, folder, extra in [('Compare','.',compare),('Clean','cleanup',''),('CleanCompare','cleanup',compare),
                                 ('Orbit','orbit',''),('OrbitCompare','orbit',compare),('Pose','.',' --session comparison --branch A --pose'),
+                                ('Routes','.',' --session routes --branch B --route --compare'),
                                 ('Line','line',''),('LineCompare','line',compare)]:
         (studio/(name+'.cmd')).write_text(f'@echo off\n"%~dp0forge.exe" run --project "%~dp0{folder}"{extra}\n',
                                           encoding='ascii', newline='\r\n')
     (root/'verification.json').write_text(json.dumps(dict(
         sdkOnPath=False, isolatedProfileVariables=True, networkDisabled=False, mcp=True, playerRender=[1920,1080],
-        A=a, B=b, cleanup=dict(A=exit_first,B=cafe_first),orbit=dict(A=win,B=miss),line=dict(A=park,B=market)), ensure_ascii=False, indent=2), encoding='utf-8')
+        A=a, B=b, routes=dict(A=direct,B=guided), cleanup=dict(A=exit_first,B=cafe_first),orbit=dict(A=win,B=miss),line=dict(A=park,B=market)), ensure_ascii=False, indent=2), encoding='utf-8')
 
 
 def main():
