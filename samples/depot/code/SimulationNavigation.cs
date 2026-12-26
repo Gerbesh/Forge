@@ -37,6 +37,20 @@ public sealed partial class World
             && (_progress == 0 || cell != _from + _heading);
     }
 
+    internal readonly record struct Approach(bool Free, bool Reachable, int? Steps);
+
+    // Probe the same floor as the courier, without the planner's fallback through
+    // crate 18. During a stride the next cell is already committed.
+    internal Approach ProbeApproach(int x, int z)
+    {
+        var goal = new Cell(x, z);
+        if (!IsFloor(goal) || goal == _box) return new(false, false, null);
+        var start = PlanningStart;
+        var path = _navigation.Search(new Forge.GridQuery(Width, Height, start.Index(), goal.Index(),
+            index => index != _box.Index() && IsFloor(Cell.At(index))));
+        return new(goal != _from && goal != start, path.Cells != null, path.Cells?.Length);
+    }
+
     private void Plan(bool restoring = false)
     {
         _route.Clear();

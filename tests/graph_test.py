@@ -98,6 +98,15 @@ def main():
         assert invoke('validate',project=packed)['resourceEdges']>=3
         installed=invoke('context','depot.rack',project=packed)
         assert installed['coverage']['packaged'] and not installed['coverage']['errors']
+        assert all(a['free'] and not a['reachable'] for a in installed['instance']['access'])
+        invoke('command','dispatch',project=packed)
+        blocked=invoke('simulate','--ticks',40,project=packed)
+        assert blocked['world']['state']=='Blocked'
+        assert all(not a['reachable'] for a in invoke('inspect','entity',197,project=packed)['access'])
+        invoke('command','clear',project=packed)
+        opened=invoke('inspect','entity',197,project=packed)['access']
+        assert {a['name']:a['steps'] for a in opened}=={'left':5,'right':7}
+        assert all(a['free'] and a['reachable'] for a in opened)
         assert {e['kind']:e['status'] for e in installed['resources']}=={
             'modelSource':'notPackaged','placement':'notPackaged','geometry':'located'}
 

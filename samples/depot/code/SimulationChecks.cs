@@ -27,6 +27,27 @@ public static class SimulationChecks
         Check(report.GetProperty("blockedBy").GetUInt32() == 18 && report.GetProperty("blockedSeconds").GetDouble() == 3,
             "Incorrect obstruction or waiting time.");
 
+        // A physically free approach can be on the other side of a blocked aisle.
+        foreach (var solver in new[] {"bfs","astar"})
+        {
+            var probe = World.Create(navigation: solver);
+            probe.Command("dispatch");
+            probe.Step(39);
+            Check(probe.ProbeApproach(-1,0) == new World.Approach(false,true,0), "Missed committed step.");
+            probe.Step(40);
+            byte[] unchanged = probe.Save();
+            Check(probe.ProbeApproach(3,1) == new World.Approach(true,false,null), "Crossed a closed gate.");
+            Check(probe.ProbeApproach(-3,1) == new World.Approach(true,true,3), "Lost walkable left aisle.");
+            foreach (var cell in new[] {(0,0), (4,1), (12,1)})
+                Check(probe.ProbeApproach(cell.Item1,cell.Item2) == new World.Approach(false,false,null),
+                    "Invalid interaction point was traversable.");
+            Check(probe.Save().SequenceEqual(unchanged), "Approach preview changed the simulation.");
+            probe.Command("clear");
+            Check(probe.ProbeApproach(3,1) == new World.Approach(true,true,5), "Still blocked after clearing.");
+            probe.Command("move",3,1);
+            Check(probe.ProbeApproach(3,1) == new World.Approach(false,false,null), "Crate occupies approach.");
+        }
+
         var checkpoint = initial.Save();
         var a = World.Restore(checkpoint);
         var b = World.Restore(checkpoint);

@@ -20,6 +20,9 @@ public sealed class Warehouse : IGame
         rack = data.Resource("assets/rack", StaticMesh.Load);
         if (rack.Size.X > 1 || rack.Size.Z > 1 || rack.LevelCount < 2)
             throw new InvalidDataException("Rack exceeds the grid or has no far LOD");
+        if (rack.InteractionPoints.Count == 0 || rack.InteractionPoints.Values.Any(p =>
+            p.Y != 0 || p.X != MathF.Round(p.X) || p.Z != MathF.Round(p.Z) || MathF.Abs(p.X)+MathF.Abs(p.Z) != 1))
+            throw new InvalidDataException("Rack interactions must be on adjacent floor cells");
     }
     public GameInfo Info => new(T("title","Депо 07"),7,18,2,new(new(0,.6f,0),new(8,16,24),21.1f),T("goal","Передайте посылку на выдачу 02"));
     public IReadOnlyList<ActionSpec> Actions => [
@@ -53,8 +56,9 @@ public sealed class Warehouse : IGame
             {
                 if(World.WallId(wall.X,wall.Z)!=id)continue;
                 var access=rack.InteractionPoints.Select(k=>{
-                    int x=wall.X+(int)MathF.Round(k.Value.X), z=wall.Z+(int)MathF.Round(k.Value.Z);
-                    return new {name=k.Key,x,z,free=world.CanPlace(x,z)};
+                    int x=wall.X+(int)k.Value.X, z=wall.Z+(int)k.Value.Z;
+                    var probe=world.ProbeApproach(x,z);
+                    return new {name=k.Key,x,z,probe.Free,probe.Reachable,probe.Steps};
                 });
                 return new { id,kind="rack",position=new[]{wall.X,0,wall.Z},source="code/SimulationNavigation.cs#IsRack", access,
                     model=new { rack.Source, rack.SourceSha256,rack.GeometrySha256, rack.ReviewStatus, rack.LevelCount,
