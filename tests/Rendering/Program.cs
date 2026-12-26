@@ -1,6 +1,8 @@
 using Forge;
 using System.Numerics;
 
+HudPixelTests.Check();
+if(args.Contains("--profile")) HudPixelTests.Profile();
 TimelineTests.Run();
 if(args.Contains("--timeline-only"))return;
 AdaptiveResolutionTests.Policy();
