@@ -162,6 +162,13 @@ def smoke(root, profile):
     market=board(True)
     require(park['world']['score']==26 and market['world']['score']==19,'Incorrect passenger count')
     line('switch','A')
+    trailer_dir = studio / 'trailers'
+    trailer_dir.mkdir()
+    plan = trailer_dir / 'depot.json'
+    shutil.copyfile(ROOT / 'samples/trailers/depot.json', plan)
+    cut = command('trailer', 'check', plan)
+    require(cut['frames'] == 228 and cut['fps'] == 20 and cut['shots'][3]['hash'] == a['hash']
+            and cut['shots'][-1]['hash'] == b['hash'], 'Trailer does not match the two recorded routes')
     examples = root/'Replays'
     examples.mkdir()
     for game, call, states in [('depot',command,[a,b]),('cleanup',clean,[exit_first,cafe_first]),('orbit',orbit,[win,miss]),('line',line,[park,market])]:
@@ -182,7 +189,7 @@ def smoke(root, profile):
                                           encoding='ascii', newline='\r\n')
     (root/'verification.json').write_text(json.dumps(dict(
         sdkOnPath=False, isolatedProfileVariables=True, networkDisabled=False, mcp=True, playerRender=[1920,1080],
-        A=a, B=b, routes=dict(A=direct,B=guided), cleanup=dict(A=exit_first,B=cafe_first),orbit=dict(A=win,B=miss),line=dict(A=park,B=market)), ensure_ascii=False, indent=2), encoding='utf-8')
+        A=a, B=b, trailer=cut, routes=dict(A=direct,B=guided), cleanup=dict(A=exit_first,B=cafe_first),orbit=dict(A=win,B=miss),line=dict(A=park,B=market)), ensure_ascii=False, indent=2), encoding='utf-8')
 
 
 def main():

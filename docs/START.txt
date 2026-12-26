@@ -98,7 +98,12 @@ Forge 0.4.0   /   Линия 8   +   Орбита   +   Депо 07   +   Чис
     В ней mods\rules.json выбирает физику и модуль очков Lua или WebAssembly.
     Команда forge.exe create my_line --3d --sample line создаёт «Линию 8».
     Меняйте C# в созданной копии и нажимайте F5 в её окне.
-    Экспорт видео из истории требует FFmpeg в PATH.
+    Для трейлера «Депо 07» откройте консоль в папке Studio.
+    forge.exe trailer preview trailers\depot.json --project . --session comparison
+    Получатся семь кадров. В поле folder указан путь к ним.
+    forge.exe trailer render trailers\depot.json --project . --session comparison
+    Экспорт MP4 требует FFmpeg с libx264 в PATH. Ролик без звука.
+    Для отдельных субтитров на двух языках добавьте --captions vtt.
     В Replays лежат восемь примеров повторов с журналом ввода. Проверка
     из папки Studio выполняется без изменений в текущей игре.
     forge.exe support replay ..\Replays\line-A.json --project line --session check

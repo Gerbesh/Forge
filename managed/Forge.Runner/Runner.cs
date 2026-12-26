@@ -10,7 +10,7 @@ internal static class Runner
 {
     static readonly string[] Commands = ["doctor","create","validate","design","actions","command","simulate",
         "snapshot","fork","switch","branches","replay","compare","inspect","context","support","capture",
-        "profile","benchmark","mcp","scenario","release","publish","update","telemetry"];
+        "profile","benchmark","mcp","scenario","release","publish","update","telemetry","trailer"];
 
     static int Main(string[] argv)
     {
@@ -34,6 +34,7 @@ internal static class Runner
     static object Execute(Args a)
     {
         if (a.Op=="help") return new {engine="Forge.Runner", commands=Commands, distribution=Delivery.Help, crashes=Diagnostics.CrashHelp, telemetry=TelemetryCommands.Help,
+            trailer="trailer check|preview|render PLAN [--expect DIGEST] [--captions vtt]",
             usage="scenario NAME --project PATH [--session NAME]", rendering="--shading forward|deferred --view color|normals|depth|ao|light --layers all"};
         if (!Commands.Contains(a.Op) || a.Has("live") || a.Has("ui"))
             throw new ArgumentException("Unsupported Runner command or option. Use help to list headless commands.");
@@ -48,6 +49,11 @@ internal static class Runner
             if ((a.Has("2d") && sample!="orbit") || (a.Has("3d") && sample=="orbit"))
                 throw new ArgumentException("Sample and dimension do not match");
             return Project.Scaffold(a[1],sample);
+        }
+        if (a.Op == "trailer")
+        {
+            string root = Path.GetFullPath(a.Get("project") ?? Project.Default);
+            return Trailer.Run(root, SessionRoot(root, a), a);
         }
         if (a.InspectFrame)
             return Frames.Inspect(SessionRoot(Path.GetFullPath(a.Get("project") ?? Project.Default), a), a);

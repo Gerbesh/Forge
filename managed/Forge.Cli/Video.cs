@@ -1,5 +1,4 @@
 #if !PLAYER
-using System.Diagnostics;
 using System.Drawing.Imaging;
 using System.Text.Json;
 
@@ -18,44 +17,26 @@ internal sealed partial class Player
         string dir = Path.Combine(host.State, "exports", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
         string file = Path.Combine(dir, "clip.mp4");
-        string? encoder = Environment.GetEnvironmentVariable("PATH")?.Split(Path.PathSeparator)
-            .Where(Path.IsPathFullyQualified).Select(d => Path.Combine(d, "ffmpeg.exe")).FirstOrDefault(File.Exists);
-        if (encoder == null) throw new FileNotFoundException("video needs ffmpeg.exe on PATH");
-        var psi = new ProcessStartInfo(encoder) { CreateNoWindow = true, UseShellExecute = false, RedirectStandardInput = true, RedirectStandardError = true };
-        foreach (string value in new[]{"-nostdin","-loglevel","error","-f","rawvideo","-pix_fmt","bgra","-s",$"{width}x{height}",
-            "-framerate",s.Hz.ToString(),"-i","pipe:0","-an","-c:v","libx264","-threads","4","-preset","veryfast",
-            "-crf","17","-pix_fmt","yuv420p","-movflags","+faststart",file}) psi.ArgumentList.Add(value);
         using var player = new Player(s, null, host.Project) { paused = false, angle = args.Int("angle", 0) * MathF.PI / 180, zoom = Math.Clamp(args.Int("zoom", 100), 30, 400) / 100f };
         using var bitmap = new Bitmap(width, height, PixelFormat.Format32bppArgb);
-        using var proc = Process.Start(psi)!;
-        var errors = proc.StandardError.ReadToEndAsync();
-        try
+        MovieEncoder.Encode(file, width, height, s.Hz, target =>
         {
-            using (var target = proc.StandardInput.BaseStream)
+            for (long tick = start; tick <= end; tick++)
             {
-                for (long tick = start; tick <= end; tick++)
+                player.historical = s.Read(s.Branch, tick);
+                if (args.Has("ui"))
                 {
-                    player.historical = s.Read(s.Branch, tick);
-                    if (args.Has("ui"))
-                    {
-                        player.refresh = true;
-                        using (var g = Graphics.FromImage(bitmap)) player.PaintBoard(g, width, height);
-                        Blit(bitmap, target);
-                    }
-                    else
-                    {
-                        player.view.Render(player.World, width, height, angle: player.angle, zoom: player.zoom, ids: false, depth: false);
-                        target.Write(player.view.Bgra);
-                    }
+                    player.refresh = true;
+                    using (var g = Graphics.FromImage(bitmap)) player.PaintBoard(g, width, height);
+                    Blit(bitmap, target);
+                }
+                else
+                {
+                    player.view.Render(player.World, width, height, angle: player.angle, zoom: player.zoom, ids: false, depth: false);
+                    target.Write(player.view.Bgra);
                 }
             }
-            if (!proc.WaitForExit(60000)) throw new TimeoutException("Video encoder timeout");
-            if (proc.ExitCode != 0) throw new IOException(errors.Result);
-        }
-        finally
-        {
-            if (!proc.HasExited) { proc.Kill(); proc.WaitForExit(); }
-        }
+        });
         var result = new
         {
             file,

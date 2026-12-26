@@ -34,7 +34,7 @@ internal sealed partial class View
     internal DiffusePeak[] LightMap = [];
     public int Width, Height, Triangles;
     public Matrix4x4 Matrix;
-    public unsafe void Render(IGame game, int width, int height, uint selected = 0, float angle = 0, float zoom = 1, bool ids = true, bool depth = true, float elevation = 0, bool layers = false)
+    public unsafe void Render(IGame game, int width, int height, uint selected = 0, float angle = 0, float zoom = 1, bool ids = true, bool depth = true, float elevation = 0, bool layers = false, Vector3 pan = default)
     {
         if (width is < 16 or > 4096 || height is < 16 or > 4096 || width * height > 12_000_000) throw new ArgumentOutOfRangeException(nameof(width));
         if (game.Flat && Design?.Overrides.Shading=="deferred")
@@ -49,12 +49,13 @@ internal sealed partial class View
         if (depth && Depth.Length != n) Depth = new float[n];
         Width = width; Height = height;
         var shot = game.Info.Camera;
+        var focus = shot.Focus + pan;
         var offset = Vector3.Transform(shot.Offset, Matrix4x4.CreateRotationY(angle));
         offset.Y += elevation;
         float w = shot.Span * Math.Max(1f, (float)width / height / 1.82f) / zoom;
-        Matrix = Matrix4x4.CreateLookAt(shot.Focus + offset, shot.Focus, Vector3.UnitY) * Matrix4x4.CreateOrthographic(w, w * height / width, 0.1f, 150f);
+        Matrix = Matrix4x4.CreateLookAt(focus + offset, focus, Vector3.UnitY) * Matrix4x4.CreateOrthographic(w, w * height / width, 0.1f, 150f);
         if (game.Flat)
-            Matrix = Matrix4x4.CreateLookAt(shot.Focus + new Vector3(0,0,20), shot.Focus, Vector3.UnitY)
+            Matrix = Matrix4x4.CreateLookAt(focus + new Vector3(0,0,20), focus, Vector3.UnitY)
                 * Matrix4x4.CreateOrthographic(w, w * height / width, .1f, 150f);
         var mat = Matrix;
         Lod = zoom < .82f ? 1 : 0;

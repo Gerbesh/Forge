@@ -12,6 +12,7 @@ on:
       - 'tests/Telemetry/**'
       - 'tests/telemetry_test.py'
       - 'tests/sdk_contract_test.py'
+      - 'tests/trailer_test.py'
       - 'managed/Forge.Rendering/**'
       - 'tests/Rendering/**'
       - 'managed/Forge.Cli/**'
@@ -106,6 +107,8 @@ jobs:
         run: python -B tests/crash_test.py
       - name: Replay sanitized Windows command and step failures before and after repair
         run: python -B tests/crash_replay.py
+      - name: Validate trailer cuts and preview both resolutions on software Vulkan
+        run: python -B tests/trailer_test.py ${{ runner.os == 'Linux' && '--preview' || '' }}
       - name: Check responsive layout, focus, bindings and UI rendering
         run: dotnet run --project tests/UiLayout -c Release -- ${{ runner.os == 'Linux' && '--render' || '' }}
       - name: Check UI clipping, alpha and coverage on software Vulkan

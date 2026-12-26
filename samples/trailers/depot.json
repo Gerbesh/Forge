@@ -1,0 +1,48 @@
+{
+  "schema": 1,
+  "game": "depot",
+  "fps": 20,
+  "shots": [
+    {
+      "id": "depot", "branch": "A", "from": 0, "to": 0, "frames": 40, "still": 23,
+      "start": { "angle": -8, "zoom": 98, "x": 0, "y": 0, "z": 0 },
+      "end":   { "angle": 4, "zoom": 114, "x": -0.5, "y": 0, "z": 0 },
+      "caption": { "ru": "Депо 07", "en": "Depot 07" }
+    },
+    {
+      "id": "parcel", "branch": "A", "from": 0, "to": 29, "frames": 30, "still": 8, "smooth": false,
+      "start": { "angle": 2, "zoom": 237, "x": -5.0, "y": 0.4, "z": 0 },
+      "end":   { "angle": -8, "zoom": 221, "x": -1.6, "y": 0.4, "z": 0 },
+      "caption": { "ru": "Посылка для выдачи 02", "en": "Parcel for counter 02" }
+    },
+    {
+      "id": "blocked", "branch": "A", "from": 30, "to": 39, "frames": 10, "still": 9, "smooth": false,
+      "start": { "angle": -8, "zoom": 221, "x": -1.6, "y": 0.4, "z": 0 },
+      "end":   { "angle": -12, "zoom": 236, "x": -0.5, "y": 0.25, "z": 0 },
+      "caption": { "ru": "Ящик перекрыл проход", "en": "A crate blocks the aisle" }
+    },
+    {
+      "id": "obstacle", "branch": "A", "from": 40, "to": 40, "frames": 28, "still": 21,
+      "start": { "angle": -12, "zoom": 236, "x": -0.5, "y": 0.25, "z": 0 },
+      "end":   { "angle": -32, "zoom": 275, "x": -0.5, "y": 0.25, "z": 0 },
+      "caption": { "ru": "Ящик перекрыл проход", "en": "A crate blocks the aisle" }
+    },
+    {
+      "id": "clear", "branch": "B", "from": 19, "to": 55, "frames": 37, "still": 23,
+      "start": { "angle": -31, "zoom": 158, "x": -1.8, "y": 0, "z": -1.2 },
+      "end":   { "angle": -13, "zoom": 152, "x": 0.1, "y": 0, "z": -1.2 },
+      "caption": { "ru": "Освободи путь до прихода курьера", "en": "Clear the aisle before the courier arrives" }
+    },
+    {
+      "id": "counter", "branch": "B", "from": 56, "to": 95, "frames": 40, "still": 30, "smooth": false,
+      "start": { "angle": -14, "zoom": 198, "x": 1.65, "y": 0.4, "z": 0 },
+      "end":   { "angle": -35, "zoom": 224, "x": 5.2, "y": 0.4, "z": 0 }
+    },
+    {
+      "id": "delivered", "branch": "B", "from": 96, "to": 96, "frames": 43, "still": 21,
+      "start": { "angle": -35, "zoom": 224, "x": 5.2, "y": 0.4, "z": 0 },
+      "end":   { "angle": -42, "zoom": 183, "x": 4.7, "y": 0, "z": 0 },
+      "caption": { "ru": "Доставлено за 4,8 секунды", "en": "Delivered in 4.8 seconds" }
+    }
+  ]
+}
