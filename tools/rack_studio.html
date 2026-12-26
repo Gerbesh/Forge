@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Forge · Стеллаж Depot</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0d1923;color:#f4f8fc;font:16px/1.44 'Segoe UI',sans-serif}
+main{width:min(94%,2160px);margin:0 auto;padding:3vh 0}
+header,footer,.group,nav,.line{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+h1{font-size:clamp(25px,2.2vw,40px);margin:3px 0;letter-spacing:-.03em}
+.brand{font-size:14px;color:#72e6dd;letter-spacing:.16em;font-weight:700}
+.status{background:#402f1d;color:#ffd798;padding:8px 17px;border-radius:20px}
+button,select{cursor:pointer;background:#162938;border:1px solid #375167;color:inherit;font:inherit;border-radius:8px;padding:8px 13px}
+button[aria-pressed=true]{color:#10202a;background:#79e3da;border-color:#79e3da}
+button:hover,select:hover{border-color:#9ff4f0}
+nav{justify-content:flex-start;gap:7px;margin:2vh 0}
+section{display:grid;grid-template-columns: minmax(0,1fr) clamp(315px,22%,450px);gap:20px}
+aside{background:#162938;padding:22px;border-radius:14px;display:flex;flex-direction:column;justify-content:space-between;gap:20px}
+.viewer{aspect-ratio:16/9;display:block;position:relative;overflow:hidden;border-radius:14px;background:#132533;cursor:zoom-in}
+img{display:block;width:100%;height:100%;position:absolute}
+#pin{position:absolute;width:18px;height:18px;transform:translate(-50%,-50%);border:3px solid #fff;box-shadow:0 0 0 2px #0e2230;border-radius:50%;background:#fd8e26;pointer-events:none}
+#marker{position:absolute;left:1.5%;bottom:2.5%;font-weight:600;background:#0a1c2ce8;color:#fff;padding:6px 13px;border-radius:7px}
+h2{font-size:19px;margin:0 0 10px}p{margin:9px 0 0;color:#b9cddd}
+small,.line span:first-child,footer{font-size:15px;color:#b9cddd}
+.line{padding:9px 0;border-bottom:1px solid #324757}.line strong{font-variant-numeric:tabular-nums}
+a{color:#85e8dc;text-underline-offset:4px}footer{margin-top:19px}.group{justify-content:flex-start}
+#zoom{width:100%;margin-top:14px}#lod{color:#80e7e0}
+@media(max-width:1050px){section{grid-template-columns:1fr}aside{display:grid;grid-template-columns:repeat(auto-fit,minmax(245px,1fr))}}
+</style>
+</head>
+<body><main>
+<header>
+<div><div class="brand">FORGE &nbsp; / &nbsp; DEPOT 07</div><h1>Модульный стеллаж</h1></div>
+<div class="group"><span class="status">Ожидает просмотра</span>
+<label>Кадр <select id="size"><option value="1920">1920 × 1080</option><option value="2560" selected>2560 × 1440</option></select></label></div>
+</header>
+<nav aria-label="Ракурс и свет"></nav>
+<section>
+<a class="viewer" target="_blank" title="Открыть полный кадр PNG"><img alt="Игровая сцена Depot"><span id="pin"></span><span id="marker"></span></a>
+<aside>
+<div>
+<h2>Выбор в кадре</h2>
+<div class="group"><button id="high">№146 · 3 секции</button><button id="low">№197 · 1 секция</button></div>
+<button id="zoom">Увеличить объект</button>
+<p id="location"></p>
+</div>
+<div><h2>Полная модель <span id="lod"></span></h2>
+<div class="line"><span>Треугольники / лимит</span><strong id="triangles"></strong></div>
+<div class="line"><span>Геометрия на диске</span><strong id="bytes"></strong></div>
+<div class="line"><span>Вся сцена, треуг.</span><strong id="scene"></strong></div>
+</div>
+<div><h2>Подход к №197</h2>
+<div class="line"><span>До расчистки</span><strong id="closed"></strong></div>
+<div class="line"><span>После расчистки</span><strong id="steps"></strong></div>
+<p>Кадры сняты на такте 40. После перемещения ящика курьер завершил доставку на такте 96.</p>
+</div>
+</aside>
+</section>
+<footer><span id="device"></span><div class="group"><a href="art/rack.blend">Сцена Blender</a><a href="art/rack.prop.json">Задание</a>
+<a href="package/build-proof.json">Импорт</a><a href="review.json">Протокол</a></div></footer>
+</main>
+<script>
+const data=/* SHOT_DATA */;
+const labels={day:"День",dusk:"Сумерки",night:"Ночь",far:"Издалека",near:"Вблизи",left:"Слева",back:"Сзади",right:"Справа",corner:"Под углом"};
+const el=s=>document.querySelector(s), number=n=>n.toLocaleString("ru-RU");
+let view="near",object=146,zoom=false;
+function render(){
+  const shot=data.shots.find(s=>s.file===view+"-"+el("#size").value+".png");
+  const point=shot.pixels[object],level=data.levels[shot.lod];
+  const image=el("img"),x=point.x*100/shot.width,y=point.y*100/shot.height;
+  image.src=el(".viewer").href=shot.file;
+  image.style.transformOrigin=x+"% "+y+"%";
+  image.style.transform="scale("+(zoom?3:1)+")";
+  image.style.left=(zoom?50-x:0)+"%"; image.style.top=(zoom?50-y:0)+"%";
+  el("#pin").hidden=zoom;el("#pin").style.left=x+"%";el("#pin").style.top=y+"%";
+  el("#marker").textContent=labels[view]+"  ·  №"+object+"  ·  "+shot.zoom+"%";
+  el("#zoom").textContent=zoom?"Показать весь кадр":"Увеличить объект";
+  el("#high").setAttribute("aria-pressed",object===146);
+  el("#low").setAttribute("aria-pressed",object===197);
+  document.querySelectorAll("nav button").forEach(b=>b.setAttribute("aria-pressed",b.dataset.view===view));
+  el("#location").textContent="Пиксель ("+point.x+", "+point.y+") · Видимая площадь "+number(point.count)+" пикс.";
+  el("#lod").textContent="· LOD "+shot.lod;
+  el("#triangles").textContent=number(level.triangles)+" / "+number(level.limit);
+  el("#bytes").textContent=number(level.packed_bytes)+" Б";
+  el("#scene").textContent=number(shot.triangles);
+  el("#closed").textContent=data.blocked.some(p=>p.reachable)?"Есть путь":"Нет пути";
+  el("#steps").textContent=data.opened.map(p=>p.steps).join(" и ")+" шагов";
+  el("#device").textContent=shot.device+"   ·   "+data.contract.slice(0,12);
+}
+for (const [key,label] of Object.entries(labels)){
+  const b=document.createElement("button");b.textContent=label;b.dataset.view=key;
+  b.onclick=()=>{view=key;render()};el("nav").append(b);
+}
+el("#high").onclick=()=>{object=146;render()};
+el("#low").onclick=()=>{object=197;render()};
+el("#size").onchange=render;
+el("#zoom").onclick=()=>{zoom=!zoom;render()};
+render();
+</script>
+</body></html>
