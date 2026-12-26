@@ -136,6 +136,16 @@ class Editions(unittest.TestCase):
             ed.prepare(self.source)
         self.assertFalse(ch.CHANNELS.exists())
 
+    def test_no_local_diagnostics_in_editions(self):
+        for name in ("local.DMP", "local.dmp.part", "local.crash.json", "local.crash.json.1.tmp"):
+            with self.subTest(name=name):
+                artifact = self.source/"Depot"/"ui"/name
+                artifact.write_bytes(b"synthetic test marker")
+                with self.assertRaisesRegex(ValueError, "Development"):
+                    ed.prepare(self.source)
+                artifact.unlink()
+                self.assertFalse(ch.CHANNELS.exists())
+
     def test_no_studio_rights(self):
         folder = self.source/"Depot"
         meta = ch.read(folder/"build.json")

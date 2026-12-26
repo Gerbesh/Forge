@@ -7,5 +7,9 @@ out/
 **/dist/
 *.user
 signing.pem
+*.crash.json
+*.crash.json.*.tmp
+*.dmp
+*.dmp.part
 .vs/
 **/__pycache__/

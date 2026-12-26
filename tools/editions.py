@@ -87,7 +87,9 @@ def inspect_game(folder, project):
     for name in entries:
         low = name.lower()
         require(not set(low.split("/")) & {"studio", ".forge", "templates", "code", "replays"}
-                and not low.endswith((".cmd", ".ps1", ".bat", ".pdb", ".cs", ".csproj", ".py"))
+                and not low.endswith((".cmd", ".ps1", ".bat", ".pdb", ".cs", ".csproj", ".py",
+                                      ".dmp", ".dmp.part", ".crash.json"))
+                and not (".crash.json." in low and low.endswith(".tmp"))
                 and Path(low).name not in {"forge.dll", "forge.deps.json", "forge.runtimeconfig.json"}
                 and (not low.endswith(".exe") or name in {"ForgePlayer.exe", "createdump.exe"}),
                 f"Development or unexpected executable in player: {name}")

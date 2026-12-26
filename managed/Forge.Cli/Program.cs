@@ -44,10 +44,14 @@ internal static class Program
     static int Main(string[] args)
     {
         CultureInfo.DefaultThreadCurrentCulture = CultureInfo.InvariantCulture;
+#if PLAYER
+        string phase = "startup";
+#endif
         try
         {
 #if PLAYER
             // No CLI, IPC or arbitrary project loading in the standalone executable.
+            Diagnostics.ConfigurePlayer(ref args);
             using var p=new Project(Project.Home);
             if (args is ["--check-transfer", var profileId, var sourceContract])
             {
@@ -56,21 +60,33 @@ internal static class Program
             }
             using var gate = InstalledProfile.Open(out var save);
             using var s=new Session(p.Create,p.Contract,"play",p.Hz,p.Seed,save);
-            if(args.Length==1 && args[0]=="--smoke")
+            phase = "player";
+            try
             {
-                var v=new View(){Design=p.Design};v.Render(s.Game,1920,1080);s.Advance(1);
-                return v.Triangles>0?0:1;
+                if (args is ["--smoke"] or ["--smoke", "--headless"])
+                {
+                    if (args.Length == 1)
+                    {
+                        var v = new View { Design = p.Design };
+                        v.Render(s.Game, 1920, 1080);
+                        if (v.Triangles == 0) return 1;
+                    }
+                    Diagnostics.StepPlayer(p, s);
+                    return 0;
+                }
+                ApplicationConfiguration.Initialize();
+                using var player = new Player(s, null, p);
+                Application.Run(player);
+                if (save != null) s.Save(save);
+                return 0;
             }
-            ApplicationConfiguration.Initialize();
-            using var player=new Player(s,null,p);
-            Application.Run(player);
-            if (save != null) s.Save(save);
-            return 0;
+            catch (Exception ex) { Diagnostics.CaptureFailure(ex, phase, p, s); throw; }
 #else
             Console.OutputEncoding = new UTF8Encoding(false);
             Console.InputEncoding = new UTF8Encoding(false);
             var cfg = new Args(args);
-            if (cfg.Op == "help") return Print(new { engine = "Forge", commands = Commands.Concat(Delivery.Help).Concat(["ui-check", "ui-preview [--data FILE --state ID --focus ACTION --output FILE]", "video [--ui] [--from N --to N]", "support preview | save | replay FILE [--inputs]", "support review | export --confirm DIGEST [--inputs] [--edition-step N] | verify FILE", "design", "reload --live [--undo]", "compare A B", "capture --ui [--route] [--compare]"]), options = new[] { "--project PATH", "--session NAME", "--locale ru|en", "--light day|dusk|night", "--view color|normals|depth|ao|light", "--layers all", "--bloom on|off", "--shading forward|deferred", "--navigation bfs|astar" } });
+            if (cfg.Op == "help") return Print(new { engine = "Forge", commands = Commands.Concat(Delivery.Help).Concat(Diagnostics.CrashHelp).Concat(["ui-check", "ui-preview [--data FILE --state ID --focus ACTION --output FILE]", "video [--ui] [--from N --to N]", "support preview | save | replay FILE [--inputs]", "support review | export --confirm DIGEST [--inputs] [--edition-step N] | verify FILE", "design", "reload --live [--undo]", "compare A B", "capture --ui [--route] [--compare]"]), options = new[] { "--project PATH", "--session NAME", "--locale ru|en", "--light day|dusk|night", "--view color|normals|depth|ao|light", "--layers all", "--bloom on|off", "--shading forward|deferred", "--navigation bfs|astar" } });
+            if (cfg.Op == "support" && cfg[1] == "crash") return Print(Diagnostics.CrashCommand(cfg));
             if (Delivery.Handles(cfg.Op)) return Print(Delivery.Execute(cfg));
             if (cfg.Op == "doctor") return Print(new
             {
@@ -138,7 +154,7 @@ internal static class Program
             Console.WriteLine(Wire.Text(new { ok = false, error = e.Message, type = e.GetType().Name }));
             if (Environment.GetEnvironmentVariable("FORGE_TRACE") == "1") Console.Error.WriteLine(e);
 #else
-            File.WriteAllText(Path.Combine(Path.GetTempPath(),"forge-player-error.log"),e.ToString());
+            Diagnostics.CaptureFailure(e, phase);
 #endif
             return 1;
         }

@@ -155,7 +155,7 @@ internal static partial class Delivery
                         $"Private or development path: {file.Path}");
             }
             string ext = Path.GetExtension(file.Path).ToLowerInvariant();
-            Require(ext is not (".pdb" or ".cs" or ".csproj" or ".cmd" or ".ps1" or ".bat" or ".pem" or ".key")
+            Require(!Diagnostics.IsLocalReport(file.Path) && ext is not (".pdb" or ".cs" or ".csproj" or ".cmd" or ".ps1" or ".bat" or ".pem" or ".key")
                     && (parts.Length == 1
                         ? ext == ".dll" && !file.Path.Equals("forge.dll", StringComparison.OrdinalIgnoreCase)
                           || file.Path is "ForgePlayer.exe" or "createdump.exe" or "game.toml" or "build.json"

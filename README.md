@@ -326,6 +326,7 @@ $studio = (Resolve-Path .\out\Forge-0.4.0\Studio).Path
 | [tools/delivery.md](tools/delivery.md) | Подготовка плеера, подпись, канал на статическом сайте, загрузка изменений и возврат версии |
 | [tools/stores.md](tools/stores.md) | Подготовка депо Steam и плеера itch.io, сверка адресата и пробная отправка через butler |
 | [tools/editions.md](tools/editions.md) | Состав, проверка и упаковка Demo, Full, Playtest и «Полярной смены» |
+| [tools/crashes.md](tools/crashes.md) | Запись сбоя автономного плеера по выбору игрока, локальный минидамп, просмотр и повтор проблемного действия |
 | [tools/triage.md](tools/triage.md) | Приём и воспроизведение повторяющихся обращений локально в SQLite |
 | [tools/assets.md](tools/assets.md) | Импорт статического GLB, проверка и подготовка стеллажа с двумя уровнями детализации |
 | [adapters/heal-check](adapters/heal-check/README.md) и [heal-frame](adapters/heal-frame/README.md) | Необязательные проверки на отдельной клинике |

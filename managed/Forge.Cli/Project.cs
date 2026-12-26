@@ -20,6 +20,7 @@ internal sealed class Project : IDisposable
     public string Root { get; }
     public string Id { get; }
     public string Contract { get; }
+    public string Version { get; }
     public int Hz { get; }
     public int Seed { get; }
     public Func<IGame> Create { get; }
@@ -37,7 +38,7 @@ internal sealed class Project : IDisposable
         Directory.CreateDirectory(to);
         foreach (var f in Directory.EnumerateFiles(from))
         {
-            if (include is null || include(f)) File.Copy(f, Path.Combine(to, Path.GetFileName(f)), true);
+            if (!Diagnostics.IsLocalReport(f) && (include is null || include(f))) File.Copy(f, Path.Combine(to, Path.GetFileName(f)), true);
         }
         foreach (var d in Directory.EnumerateDirectories(from))
         {
@@ -80,6 +81,7 @@ internal sealed class Project : IDisposable
         using var kernel = new Kernel();
         var config = kernel.Call(new { op = "manifest", source = text });
         Id = config.GetProperty("id").GetString()!;
+        Version = config.GetProperty("version").GetString()!;
         Hz = config.GetProperty("ticks_per_second").GetInt32();
         Seed = config.GetProperty("seed").GetInt32();
         Module = Path.Combine(Root, "Game.dll");
@@ -95,7 +97,7 @@ internal sealed class Project : IDisposable
             string d = Path.Combine(Root, area);
             if (!Directory.Exists(d)) continue;
             foreach (string f in Directory.EnumerateFiles(d, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal))
-                identity.Append(Path.GetRelativePath(Root, f)).Append(Wire.Digest(File.ReadAllBytes(f)));
+                if (!Diagnostics.IsLocalReport(f)) identity.Append(Path.GetRelativePath(Root, f)).Append(Wire.Digest(File.ReadAllBytes(f)));
         }
         Contract = Wire.Digest(Encoding.UTF8.GetBytes(identity.ToString()));
         using var moduleStream = new MemoryStream(binary, false);
@@ -188,7 +190,7 @@ internal sealed class Project : IDisposable
         string dest = Path.Combine(parent, Contract[..12] + "-" + Guid.NewGuid().ToString("N")[..6]);
         Directory.CreateDirectory(dest);
         foreach (string f in Directory.EnumerateFiles(from))
-            if (!f.EndsWith(".pdb") && !Path.GetFileName(f).StartsWith('.') && Path.GetFileName(f) is not ("Game.dll" or "game.toml" or "build.json" or "Play.cmd")) File.Copy(f, Path.Combine(dest, Path.GetFileName(f)));
+            if (!Diagnostics.IsLocalReport(f) && !f.EndsWith(".pdb") && !Path.GetFileName(f).StartsWith('.') && Path.GetFileName(f) is not ("Game.dll" or "game.toml" or "build.json" or "Play.cmd")) File.Copy(f, Path.Combine(dest, Path.GetFileName(f)));
         foreach (string d in Directory.EnumerateDirectories(from))
             if (Path.GetFileName(d) is "ru" or "en" or "runtimes") Copy(d, Path.Combine(dest, Path.GetFileName(d)));
         File.Copy(Module, Path.Combine(dest, "Game.dll"));

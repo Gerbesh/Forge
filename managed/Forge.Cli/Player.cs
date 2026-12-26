@@ -142,7 +142,11 @@ internal sealed partial class Player : Form
         {
             for (int i = 0; i < n; i++)
             {
+#if PLAYER
+                Diagnostics.StepPlayer(project, session);
+#else
                 session.Advance(1);
+#endif
                 if (!World.Active && session.Head().GetProperty("pending").GetInt32() == 0) { paused = true; host?.Save(); break; }
             }
             audio.Observe(World, session.Branch, true);
@@ -184,7 +188,17 @@ internal sealed partial class Player : Form
     void Act(Input command)
     {
         if (seek.HasValue) Fork();
-        session.Submit(command); focused = null; contact.Cancel(); selected = World.Info.Actor; paused = !World.Active;
+#if PLAYER
+        try { session.Submit(command); }
+        catch (Exception ex) when (ex is not (ArgumentException or InvalidOperationException))
+        {
+            Diagnostics.CaptureFailure(ex, "command", project, session, command);
+            throw;
+        }
+#else
+        session.Submit(command);
+#endif
+        focused = null; contact.Cancel(); selected = World.Info.Actor; paused = !World.Active;
         audio.Observe(World, session.Branch, true);
         watch.Restart(); elapsed = 0; host?.Save(); note = ""; Changed();
     }

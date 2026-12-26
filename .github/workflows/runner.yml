@@ -20,6 +20,9 @@ on:
       - 'tests/editions_test.py'
       - 'tests/delivery_test.py'
       - 'tests/store_test.py'
+      - 'tests/crash_test.py'
+      - 'tests/crash_replay.py'
+      - 'tests/cases/depot-crash-*.json'
       - 'tests/StoreTool/**'
       - 'tools/distribution_notices.py'
       - 'tools/editions.py'
@@ -85,6 +88,11 @@ jobs:
       - name: Check Steam and itch staging with offline test tools
         if: runner.os == 'Windows'
         run: python -B tests/store_test.py
+      - name: Check local Windows crash consent, minidump structure and recovery
+        if: runner.os == 'Windows'
+        run: python -B tests/crash_test.py
+      - name: Replay sanitized Windows command and step failures before and after repair
+        run: python -B tests/crash_replay.py
       - name: Check responsive layout, focus, bindings and UI rendering
         run: dotnet run --project tests/UiLayout -c Release -- ${{ runner.os == 'Linux' && '--render' || '' }}
       - name: Check UI clipping, alpha and coverage on software Vulkan

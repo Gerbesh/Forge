@@ -1,4 +1,3 @@
-#if !PLAYER
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -26,30 +25,38 @@ internal static partial class Diagnostics
         PropertyNameCaseInsensitive = false
     };
 
+    static readonly JsonSerializerOptions CrashFormat = new(Strict)
+        { RespectRequiredConstructorParameters = true, RespectNullableAnnotations = true };
+
+    static Event RecordedEvent(Session session, Input cmd, long issued, long at)
+    {
+        if (cmd.Data.HasValue)
+        {
+            if (!session.Game.Actions.Any(a => a.Id == cmd.Action && a.TakesPath))
+                throw new InvalidDataException("Custom payloads cannot be included");
+            // Export only canonical integer pairs, never arbitrary game data.
+            cmd = GridRoute.Create(cmd.Action, GridRoute.Read(cmd));
+        }
+        return new Event(issued, at, Check.Id(cmd.Action), cmd.X, cmd.Z, cmd.Data);
+    }
+
+    static Event[] Journal(Session session, int limit = int.MaxValue)
+    {
+        var log = session.Dump().GetProperty("tracks").GetProperty(session.Branch).GetProperty("log");
+        if (log.GetArrayLength() > limit) throw new InvalidDataException("Too many journal entries");
+        return log.EnumerateArray().Select(e => RecordedEvent(session,
+            e.GetProperty("input").Deserialize<Input>(Wire.Json)!,
+            e.GetProperty("issued").GetInt64(), e.GetProperty("at").GetInt64())).ToArray();
+    }
+
+#if !PLAYER
     internal static object Handle(Project project, Session session, string state, Args a)
     {
         if (a[1] == "replay") return Replay(project, a[2]);
         if (a[1] == "verify") return Verify(project,a[2]);
         if (a[1] is not ("preview" or "save" or "review" or "export"))
             throw new ArgumentException("Expected preview, save, replay, review, export or verify");
-        Event[]? inputs = null;
-        if (a.Has("inputs"))
-        {
-            inputs = session.Dump().GetProperty("tracks").GetProperty(session.Branch).GetProperty("log")
-                .EnumerateArray().Select(e =>
-                {
-                    var cmd = e.GetProperty("input").Deserialize<Input>(Wire.Json)!;
-                    if (cmd.Data.HasValue)
-                    {
-                        if (!session.Game.Actions.Any(a => a.Id == cmd.Action && a.TakesPath))
-                            throw new InvalidDataException("Custom payloads cannot be included");
-                        // Export only canonical integer pairs, never arbitrary game data.
-                        cmd = GridRoute.Create(cmd.Action, GridRoute.Read(cmd));
-                    }
-                    return new Event(e.GetProperty("issued").GetInt64(), e.GetProperty("at").GetInt64(),
-                        Check.Id(cmd.Action), cmd.X, cmd.Z, cmd.Data);
-                }).ToArray();
-        }
+        var inputs = a.Has("inputs") ? Journal(session) : null;
         var packet = new Packet(1, project.Id, project.Contract, project.Hz, project.Design.Navigation, session.Game.Tick, session.Game.Hash(), inputs);
         if (a[1] is "review" or "export") return Review(project,state,packet,a);
         if (a[1] == "preview") return new { packet, saved = false, sent = false };
@@ -87,5 +94,5 @@ internal static partial class Diagnostics
         test.Advance(packet.Tick - test.Game.Tick);
         return test.Game.Hash();
     }
-}
 #endif
+}
