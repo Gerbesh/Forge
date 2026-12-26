@@ -413,7 +413,7 @@ struct Surface {
     bloom: Option<BloomTargets>,
     gbuffer: Option<deferred::GBuffer>,
     focus: Option<(Image, BindGroup)>,
-    readback: Buffer,
+    readback: Option<Buffer>,
     pitch: u32,
     plane: u64,
 }
@@ -481,12 +481,6 @@ impl Surface {
         );
         let pitch = (w * 4).next_multiple_of(COPY_BYTES_PER_ROW_ALIGNMENT);
         let plane = u64::from(pitch) * u64::from(h);
-        let readback = buffer(
-            device,
-            "frame staging",
-            plane * 3 + (16 * PASS_COUNT) as u64,
-            BufferUsages::COPY_DST | BufferUsages::MAP_READ,
-        );
         Self {
             color,
             ids,
@@ -498,7 +492,7 @@ impl Surface {
             bloom: None,
             gbuffer: None,
             focus: None,
-            readback,
+            readback: None,
             pitch,
             plane,
         }
@@ -1141,6 +1135,20 @@ impl Gpu {
             None
         };
         let s = self.surface.as_mut().unwrap();
+        // Direct presentation never maps the world. In particular, changing
+        // resolution must not allocate three full-sized CPU staging planes.
+        if self.flags & DIRECT == 0 {
+            let planes = outputs.iter().filter(|out| !out.is_null()).count() as u64;
+            let bytes = planes * s.plane + self.timing.as_ref().map_or(0, |_| graph.query_bytes());
+            if s.readback.as_ref().is_none_or(|b| b.size() < bytes) {
+                s.readback = Some(buffer(
+                    &self.device,
+                    "frame staging",
+                    bytes,
+                    BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+                ));
+            }
+        }
         if focused {
             s.focus.get_or_insert_with(|| {
                 let image = Image::new(
@@ -1357,12 +1365,13 @@ impl Gpu {
             return Ok(NO_TIMES);
         }
         // Pack only requested planes. All maps and the timestamp read use one synchronization point.
+        let readback = s.readback.as_ref().unwrap();
         let mut used = 0;
         for (image, out) in [&s.output, &s.ids, &s.depth].iter().zip(outputs) {
             if out.is_null() {
                 continue;
             }
-            s.copy(&mut encoder, image, &s.readback, used, s.pitch);
+            s.copy(&mut encoder, image, readback, used, s.pitch);
             used += s.plane;
         }
         if let Some(c) = &capture {
@@ -1373,10 +1382,10 @@ impl Gpu {
         if let Some(t) = &self.timing {
             query_bytes = graph.query_bytes();
             encoder.resolve_query_set(&t.query, 0..graph.stages().len() as u32 * 2, &t.resolve, 0);
-            encoder.copy_buffer_to_buffer(&t.resolve, 0, &s.readback, used, query_bytes);
+            encoder.copy_buffer_to_buffer(&t.resolve, 0, readback, used, query_bytes);
         }
         let idx = self.queue.submit([encoder.finish()]);
-        let slice = s.readback.slice(0..used + query_bytes);
+        let slice = readback.slice(0..used + query_bytes);
         let pending = layers::map(slice);
         let extra = capture.as_ref().map(|c| layers::map(c.staging.slice(..)));
         let _ = self.device.poll(Maintain::WaitForSubmissionIndex(idx));
@@ -1398,7 +1407,7 @@ impl Gpu {
             NO_TIMES
         };
         drop(mapped);
-        s.readback.unmap();
+        readback.unmap();
         if let (Some(c), Some(wait)) = (capture, extra) {
             wait()?;
             let data = c.staging.slice(..).get_mapped_range();
@@ -1412,4 +1421,59 @@ impl Gpu {
         }
         Ok(result)
     }
+}
+
+#[test]
+fn direct_resize_skips_staging_and_offscreen_grows_on_demand() {
+    let mut gpu = Gpu::new("").unwrap();
+    let mut draw = |w: u32, h: u32, planes: usize| {
+        gpu.configure(if planes == 0 { DIRECT } else { 0 }, "")
+            .unwrap();
+        let mut pixels = vec![0u8; planes * (w * h * 4) as usize];
+        let mut outputs = [std::ptr::null_mut(); 5];
+        for (out, plane) in outputs
+            .iter_mut()
+            .zip(pixels.chunks_exact_mut((w * h * 4) as usize))
+        {
+            *out = plane.as_mut_ptr();
+        }
+        gpu.render(
+            w,
+            h,
+            Geometry {
+                history: None,
+                ranges: &[],
+                transforms: &[],
+                bytes: &[],
+                fixed_count: 0,
+                revision: 0,
+            },
+            Mat4::IDENTITY,
+            Lights {
+                parameters: [0.; 4],
+                lens: [0.; 5],
+                lighting: [1.; 8],
+                origin_scale: [0., 0., 0., 1.],
+                sun: Vec3::Y,
+                lamps: &[],
+            },
+            outputs,
+        )
+        .unwrap();
+        let surface = gpu.surface.as_ref().unwrap();
+        if planes > 0 {
+            assert_eq!(pixels[(w * h * 4) as usize - 1], 255);
+        }
+        surface
+            .readback
+            .as_ref()
+            .map_or(0, |b| b.size() / surface.plane)
+    };
+    assert_eq!(draw(1920, 1080, 0), 0);
+    assert_eq!(draw(2560, 1440, 0), 0);
+    assert_eq!(draw(1286, 723, 0), 0);
+    assert_eq!(draw(1286, 723, 1), 1);
+    assert_eq!(draw(1286, 723, 3), 3);
+    assert_eq!(draw(1286, 723, 1), 3);
+    assert_eq!(draw(1920, 1080, 0), 0);
 }
