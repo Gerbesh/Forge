@@ -56,8 +56,82 @@ struct Mode {
     history: BindGroup,
 }
 
+// A prepared device can own the immutable shader variants without creating
+// a velocity texture, pose buffers or a fictitious first frame.
+#[derive(Default)]
+pub(super) struct Programs {
+    shader: Option<ShaderModule>,
+    inspect: Option<RenderPipeline>,
+    modes: [Option<RenderPipeline>; 4],
+}
+
+impl Programs {
+    pub fn mask(&self) -> u32 {
+        self.modes
+            .iter()
+            .enumerate()
+            .fold(0, |mask, (i, p)| mask | (u32::from(p.is_some()) << i))
+    }
+    pub fn ensure(&mut self, device: &Device, index: usize) -> Result<(), String> {
+        if self.modes[index].is_some() {
+            return Ok(());
+        }
+        device.push_error_scope(ErrorFilter::Validation);
+        if self.shader.is_none() {
+            let shader = device.create_shader_module(ShaderModuleDescriptor {
+                label: Some("Motion vectors"),
+                source: ShaderSource::Wgsl(Cow::Borrowed(concat!(
+                    include_str!("scene.wgsl"),
+                    "\n",
+                    include_str!("motion.wgsl")
+                ))),
+            });
+            let inspect = pipeline(
+                device,
+                &device.create_shader_module(include_wgsl!("motion_view.wgsl")),
+                "vertex",
+                Some("display"),
+                &[OUTPUT],
+                None,
+            );
+
+            if let Some(error) = pollster::block_on(device.pop_error_scope()) {
+                return Err(error.to_string());
+            }
+            self.shader = Some(shader);
+            self.inspect = Some(inspect);
+            device.push_error_scope(ErrorFilter::Validation);
+        }
+        let deferred = index & 2 != 0;
+        let reversed = index & 1 != 0;
+        let (fs, normal) = if deferred {
+            ("material_motion", TextureFormat::Rg16Float)
+        } else {
+            ("shade_motion", NORMAL)
+        };
+        let compare = if reversed {
+            CompareFunction::Greater
+        } else {
+            CompareFunction::Less
+        };
+        let pipeline = pipeline(
+            device,
+            self.shader.as_ref().unwrap(),
+            "moving_vertex",
+            Some(fs),
+            &[COLOR, ID, normal, TextureFormat::Rgba16Float],
+            Some(compare),
+        );
+
+        if let Some(error) = pollster::block_on(device.pop_error_scope()) {
+            return Err(error.to_string());
+        }
+        self.modes[index] = Some(pipeline);
+        Ok(())
+    }
+}
+
 pub(super) struct Motion {
-    shader: ShaderModule,
     modes: [Option<Mode>; 4],
     params: Buffer,
     models: Buffer,
@@ -89,26 +163,10 @@ impl Motion {
         let view = bind(d, inspect, &[BindingResource::TextureView(&image.view)]);
         (image, view)
     }
-    fn new(device: &Device, w: u32, h: u32) -> Self {
-        let shader = device.create_shader_module(ShaderModuleDescriptor {
-            label: Some("Motion vectors"),
-            source: ShaderSource::Wgsl(Cow::Borrowed(concat!(
-                include_str!("scene.wgsl"),
-                "\n",
-                include_str!("motion.wgsl")
-            ))),
-        });
-        let inspect = pipeline(
-            device,
-            &device.create_shader_module(include_wgsl!("motion_view.wgsl")),
-            "vertex",
-            Some("display"),
-            &[OUTPUT],
-            None,
-        );
+    fn new(device: &Device, w: u32, h: u32, programs: &Programs) -> Self {
+        let inspect = programs.inspect.as_ref().unwrap().clone();
         let (image, view) = Self::target(device, w, h, &inspect);
         Self {
-            shader,
             modes: Default::default(),
             params: buffer(
                 device,
@@ -136,26 +194,8 @@ impl Motion {
         )
     }
 
-    fn mode(&self, gpu: &Gpu, deferred: bool, reversed: bool) -> Mode {
+    fn mode(&self, gpu: &Gpu, deferred: bool, pipeline: RenderPipeline) -> Mode {
         let d = &gpu.device;
-        let (fs, normal) = if deferred {
-            ("material_motion", TextureFormat::Rg16Float)
-        } else {
-            ("shade_motion", NORMAL)
-        };
-        let compare = if reversed {
-            CompareFunction::Greater
-        } else {
-            CompareFunction::Less
-        };
-        let pipeline = pipeline(
-            d,
-            &self.shader,
-            "moving_vertex",
-            Some(fs),
-            &[COLOR, ID, normal, TextureFormat::Rgba16Float],
-            Some(compare),
-        );
         let sources = [
             gpu.uniform.as_entire_binding(),
             gpu.transforms.as_entire_binding(),
@@ -198,17 +238,12 @@ impl Gpu {
         let [width, height] = size;
         let index = 2 * usize::from(deferred) + usize::from(reversed);
         let d = &self.device;
-        let compile = self
-            .motion
-            .as_ref()
-            .is_none_or(|m| m.modes[index].is_none());
-        if compile {
-            d.push_error_scope(ErrorFilter::Validation);
-        }
+        self.motion_programs.ensure(d, index)?;
+        let programs = &self.motion_programs;
         let mut m = self
             .motion
             .take()
-            .unwrap_or_else(|| Motion::new(d, width, height));
+            .unwrap_or_else(|| Motion::new(d, width, height, programs));
         if (m.image.texture.width(), m.image.texture.height()) != (width, height) {
             (m.image, m.view) = Motion::target(d, width, height, &m.inspect);
         }
@@ -226,11 +261,12 @@ impl Gpu {
                 }
             }
         }
-        if compile {
-            m.modes[index] = Some(m.mode(self, deferred, reversed));
-            if let Some(error) = pollster::block_on(d.pop_error_scope()) {
-                return Err(error.to_string());
-            }
+        if m.modes[index].is_none() {
+            m.modes[index] = Some(m.mode(
+                self,
+                deferred,
+                programs.modes[index].as_ref().unwrap().clone(),
+            ));
         }
         let mut params = [0f32; 24];
         params[..16].copy_from_slice(&h.frame.clip);

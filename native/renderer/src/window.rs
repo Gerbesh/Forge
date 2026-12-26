@@ -51,10 +51,41 @@ pub(super) struct Programs {
     over: RenderPipeline,
 }
 
+// Shaders survive viewport and atlas changes. The per-view visibility and
+// history targets below still reset when the viewport changes or TAA stops.
+#[derive(Default)]
+pub(super) struct Scalers {
+    temporal: Option<temporal::Programs>,
+    spatial: Option<RenderPipeline>,
+}
+impl Scalers {
+    pub fn mask(&self) -> u32 {
+        (u32::from(self.temporal.is_some()) * super::TEMPORAL)
+            | (u32::from(self.spatial.is_some()) * super::SPATIAL)
+    }
+    pub fn temporal(&mut self, d: &Device) -> Result<&temporal::Programs, String> {
+        if self.temporal.is_none() {
+            self.temporal = Some(temporal::Programs::compile(d)?);
+        }
+        Ok(self.temporal.as_ref().unwrap())
+    }
+    pub fn spatial(&mut self, d: &Device) -> Result<&RenderPipeline, String> {
+        if self.spatial.is_none() {
+            d.push_error_scope(ErrorFilter::Validation);
+            let shader = d.create_shader_module(include_wgsl!("upscale.wgsl"));
+            let pipe = pipeline(d, &shader, "vertex", Some("upscale"), &[BGRA], None);
+            if let Some(error) = pollster::block_on(d.pop_error_scope()) {
+                return Err(error.to_string());
+            }
+            self.spatial = Some(pipe);
+        }
+        Ok(self.spatial.as_ref().unwrap())
+    }
+}
+
 pub(super) struct Screen {
     effect: Option<Effect>,
     world: RenderPipeline,
-    upscale: Option<RenderPipeline>,
     temporal: Option<temporal::Reconstruction>,
     displacement: Buffer,
     offset: [f32; 2],
@@ -290,7 +321,6 @@ impl Screen {
         Self {
             effect: None,
             world: programs.world.clone(),
-            upscale: None,
             temporal: None,
             displacement: buffer(
                 device,
@@ -543,7 +573,13 @@ impl Gpu {
         let resolved = if let Some(t) = temporal {
             let vectors = &self.motion.as_ref().ok_or("Missing motion vectors")?.image;
             if screen.temporal.is_none() {
-                screen.temporal = Some(temporal::Reconstruction::new(&self.device, src, dst)?);
+                let programs = self.scalers.temporal(&self.device)?;
+                screen.temporal = Some(temporal::Reconstruction::new(
+                    &self.device,
+                    src,
+                    dst,
+                    programs,
+                ));
             }
             let history = screen.temporal.as_mut().unwrap();
             // No world graph was submitted on a retained frame. Reusing the
@@ -646,19 +682,7 @@ impl Gpu {
         } else if full_size {
             &screen.world
         } else {
-            screen.upscale.get_or_insert_with(|| {
-                let module = self
-                    .device
-                    .create_shader_module(include_wgsl!("upscale.wgsl"));
-                pipeline(
-                    &self.device,
-                    &module,
-                    "vertex",
-                    Some("upscale"),
-                    &[BGRA],
-                    None,
-                )
-            })
+            self.scalers.spatial(&self.device)?
         };
         let inputs = [
             BindingResource::TextureView(external.unwrap_or(colour)),

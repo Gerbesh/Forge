@@ -7,8 +7,40 @@ use std::cell::{Cell, RefCell};
 use std::ffi::{CString, c_char};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 static GPU: Mutex<Option<gpu::Gpu>> = Mutex::new(None);
+// Only the cold initializer publishes a phase, under the GPU lock. The
+// loading screen can sample this independently while the driver compiles.
+static PREPARATION: AtomicU32 = AtomicU32::new(0);
+
+#[repr(u32)]
+enum Phase {
+    Idle,
+    Device,
+    World,
+    Grade,
+    Compositor,
+    Motion,
+    Temporal,
+    Spatial,
+    Deferred,
+}
+impl Phase {
+    fn publish(self) {
+        PREPARATION.store(self as u32, Ordering::Relaxed);
+    }
+}
+struct ColdStart;
+impl Drop for ColdStart {
+    fn drop(&mut self) {
+        Phase::Idle.publish();
+    }
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn forge_renderer_preparation_stage() -> u32 {
+    PREPARATION.load(Ordering::Relaxed)
+}
 thread_local! {
     static ERROR:RefCell<CString>=RefCell::new(CString::default());
     static INFO:RefCell<CString>=RefCell::new(CString::new("Not initialized").unwrap());
@@ -71,9 +103,34 @@ pub unsafe extern "C" fn forge_renderer_prepare(
     pixel_len: u32,
     created: *mut u32,
 ) -> i32 {
+    unsafe { forge_renderer_prepare_pipelines(grade, grade_len, pixel, pixel_len, 0, created) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn forge_renderer_cached_pipelines() -> u32 {
+    GPU.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map_or(0, gpu::Gpu::cached_pipelines)
+}
+
+/// # Safety
+/// Same buffer and lifetime rules as forge_renderer_prepare.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn forge_renderer_prepare_pipelines(
+    grade: *const u8,
+    grade_len: u32,
+    pixel: *const u8,
+    pixel_len: u32,
+    mask: u32,
+    created: *mut u32,
+) -> i32 {
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
         let installed = unsafe { created.as_mut() }.ok_or("Missing preparation result")?;
         *installed = 0;
+        if mask & !gpu::OPTIONAL != 0 {
+            return Err("Unknown preparation pipeline mask".into());
+        }
         let body = |ptr: *const u8, len: u32, max: u32| {
             if len == 0 {
                 return Ok("");
@@ -90,9 +147,11 @@ pub unsafe extern "C" fn forge_renderer_prepare(
         if slot.is_some() {
             return Ok(());
         }
-        let mut gpu = gpu::Gpu::new()?;
-        gpu.configure(0, grade)?;
+        let _cold = ColdStart;
+        let mut gpu = gpu::Gpu::new(grade)?;
+        Phase::Compositor.publish();
         gpu.prepare_compositor(pixel)?;
+        gpu.warm_pipelines(mask)?;
         INFO.set(message(&gpu.info));
         *slot = Some(gpu);
         *installed = 1;
@@ -894,7 +953,8 @@ pub unsafe extern "C" fn forge_render_motion(
         };
         let mut gpu = GPU.lock().unwrap_or_else(|e| e.into_inner());
         if gpu.is_none() {
-            *gpu = Some(gpu::Gpu::new()?);
+            let _cold = ColdStart;
+            *gpu = Some(gpu::Gpu::new(grade)?);
         }
         let gpu = gpu.as_mut().unwrap();
         gpu.configure(flags, grade)?;

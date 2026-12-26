@@ -3,6 +3,21 @@ using System.Runtime.InteropServices;
 using System.Text;
 namespace Forge;
 
+public enum PreparationStage : uint
+{
+    Idle, Device, World, Grade, Compositor, Motion, Temporal, Spatial, Deferred
+}
+
+/// <summary>Device-lifetime shader variants. Choose motion by shading and
+/// depth direction. Deferred motion also uses the Deferred lighting pass.</summary>
+[Flags]
+public enum WarmupPipelines : uint
+{
+    None=0, ForwardMotion=1, ForwardMotionReversed=2,
+    DeferredMotion=4, DeferredMotionReversed=8,
+    Temporal=16, Spatial=32, Deferred=64
+}
+
 /// <summary>Centre, full width and height in clip space. Z is the depth mask
 /// in grade_alpha units. Centre.W selects the application's pixel function.</summary>
 [StructLayout(LayoutKind.Sequential)]
@@ -57,19 +72,39 @@ public sealed partial class FrameRenderer
 
     [DllImport("forge_renderer")] static extern unsafe int forge_renderer_prepare(
         byte* grade,int gradeLength,byte* pixel,int pixelLength,out uint created);
+    [DllImport("forge_renderer")] static extern unsafe int forge_renderer_prepare_pipelines(
+        byte* grade,int gradeLength,byte* pixel,int pixelLength,WarmupPipelines pipelines,out uint created);
+    [DllImport("forge_renderer")] static extern WarmupPipelines forge_renderer_cached_pipelines();
+    [DllImport("forge_renderer")] static extern PreparationStage forge_renderer_preparation_stage();
+
+    /// <summary>Nonblocking diagnostic for loading screens. A sample can miss
+    /// short phases. Wait for the worker itself to learn success or failure.</summary>
+    public static PreparationStage Preparation => forge_renderer_preparation_stage();
+
+    /// <summary>Optional pipelines already prepared or compiled on demand.
+    /// Takes the renderer lock. Never read from inside a native effect.</summary>
+    public static WarmupPipelines CachedPipelines => forge_renderer_cached_pipelines();
 
     /// <summary>Initialize the shared GPU, world grade and window pipelines
     /// without submitting a frame. Returns false if already initialized.
     /// May run on a startup worker. The first draw waits for any ongoing
     /// preparation. Join that worker before Shutdown.</summary>
-    public static unsafe bool Prepare(string grade="",string pixelShader="")
+    public static bool Prepare(string grade="",string pixelShader="") =>
+        Prepare(WarmupPipelines.None,grade,pixelShader);
+
+    /// <summary>Also compile selected optional passes without allocating
+    /// history images. The first initializer owns the set. Later calls return
+    /// false and leave the live renderer and its pending frame alone.</summary>
+    public static unsafe bool Prepare(WarmupPipelines pipelines,string grade="",string pixelShader="")
     {
         if(Encoding.UTF8.GetByteCount(grade)>16384) throw new ArgumentOutOfRangeException(nameof(grade));
         if(Encoding.UTF8.GetByteCount(pixelShader)>32768) throw new ArgumentOutOfRangeException(nameof(pixelShader));
         byte[] colour=Encoding.UTF8.GetBytes(grade),pixel=Encoding.UTF8.GetBytes(pixelShader);
         fixed(byte* c=colour,p=pixel)
         {
-            CheckWindow(forge_renderer_prepare(c,colour.Length,p,pixel.Length,out uint created));
+            CheckWindow(pipelines==WarmupPipelines.None
+                ? forge_renderer_prepare(c,colour.Length,p,pixel.Length,out uint created)
+                : forge_renderer_prepare_pipelines(c,colour.Length,p,pixel.Length,pipelines,out created));
             return created!=0;
         }
     }

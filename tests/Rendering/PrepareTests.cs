@@ -8,6 +8,27 @@ internal static class PrepareTests
 
     public static void Check()
     {
+        static void Expect(WarmupPipelines expected)
+        {
+            if(FrameRenderer.Preparation!=PreparationStage.Idle)
+                throw new Exception("Stale preparation phase after device initialization");
+            var actual=FrameRenderer.CachedPipelines;
+            if(actual!=expected)throw new Exception($"Cached pipelines {actual}, expected {expected}");
+        }
+        Expect(WarmupPipelines.None);
+        try
+        {
+            FrameRenderer.Prepare((WarmupPipelines)128);
+            throw new Exception("Unknown warmup bit accepted");
+        }
+        catch(InvalidOperationException failure) when(failure.Message.Contains("mask")) { }
+        try
+        {
+            FrameRenderer.Prepare(WarmupPipelines.Temporal,grade:"return broken_grade;");
+            throw new Exception("Broken grade installed");
+        }
+        catch(InvalidOperationException failure) when(failure.Message.Contains("broken_grade")) { }
+        Expect(WarmupPipelines.None);
         try
         {
             FrameRenderer.Prepare(grade:new string('A',16385));
@@ -21,10 +42,15 @@ internal static class PrepareTests
         }
         catch(InvalidOperationException failure) when(failure.Message.Contains("missing_name")) { }
 
-        var first=Task.Run(()=>FrameRenderer.Prepare(Grade,Pixel));
-        var second=Task.Run(()=>FrameRenderer.Prepare(Grade,Pixel));
-        Task.WaitAll(first,second);
+        const WarmupPipelines selected=WarmupPipelines.ForwardMotion|WarmupPipelines.ForwardMotionReversed|
+            WarmupPipelines.Temporal|WarmupPipelines.Spatial;
+        var first=Task.Run(()=>FrameRenderer.Prepare(selected,Grade,Pixel));
+        var second=Task.Run(()=>FrameRenderer.Prepare(selected,Grade,Pixel));
+        while(!Task.WaitAll([first,second],5))
+            if(!Enum.IsDefined(FrameRenderer.Preparation))
+                throw new Exception("Unknown preparation phase");
         if(first.Result==second.Result)throw new Exception("Concurrent startup installed the wrong number of devices");
+        Expect(selected);
 
         var r=new FrameRenderer{Grade=Grade};
         var camera=Matrix4x4.CreateOrthographic(16,9,.5f,25);
@@ -35,6 +61,7 @@ internal static class PrepareTests
             // Neither another application's settings nor a second start
             // request may invalidate a frame already submitted by the owner.
             if(FrameRenderer.Prepare("return vec3f(0.);"))throw new Exception("Replaced a live renderer");
+            if(FrameRenderer.Prepare(WarmupPipelines.Deferred))throw new Exception("Prepared over an active frame");
             r.Present(0,quads:[quad],pixelShader:Pixel);
             var expected=new byte[w*h*4];
             r.Capture(expected);
@@ -52,7 +79,32 @@ internal static class PrepareTests
             var now=new byte[expected.Length];
             r.Capture(now);
             if(!expected.AsSpan().SequenceEqual(now))throw new Exception("Failed reload destroyed prepared state");
+            foreach(bool taa in new[]{true,false,true})
+            {
+                r.TemporalReconstruction=r.DebugTemporal=taa;
+                r.Submit(w*67/100,h*67/100,camera);
+                r.PresentScaled(w,h,0,pixelShader:Pixel);
+                r.Capture(now);
+                if(taa && (now[i]!=0 || now[i+1]!=0 || now[i+2]!=255))
+                    throw new Exception("Warmup or a previous view leaked temporal history");
+                Expect(selected);
+            }
+            r.TemporalReconstruction=r.DebugTemporal=false;
         }
+        FrameRenderer.Shutdown();
+        Expect(WarmupPipelines.None);
+        const WarmupPipelines deferred=WarmupPipelines.DeferredMotion|WarmupPipelines.DeferredMotionReversed|
+            WarmupPipelines.Deferred;
+        if(!FrameRenderer.Prepare(deferred))throw new Exception("Cold deferred preparation failed");
+        Expect(deferred);
+        var lazy=new FrameRenderer{TemporalReconstruction=true,DeferredLighting=true};
+        lazy.Submit(1920,1080,camera);
+        lazy.Present(0);
+        Expect(deferred|WarmupPipelines.Temporal);
+        lazy.TemporalReconstruction=false;
+        lazy.Submit(1920,1080,camera);
+        lazy.PresentScaled(2560,1440,0);
+        Expect(deferred|WarmupPipelines.Temporal|WarmupPipelines.Spatial);
         Console.WriteLine("Cold initialization, retry, concurrent preparation, resize and reload passed");
     }
 }

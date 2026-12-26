@@ -21,6 +21,31 @@ typedef struct ForgeVertex {
 int32_t forge_renderer_prepare(const uint8_t *grade, uint32_t grade_len,
         const uint8_t *pixel, uint32_t pixel_len, uint32_t *created);
 
+/* Optional device-lifetime pipelines, independent of resolution.
+   Choose one motion variant per shading and depth convention used.
+   Temporal requires motion at draw time. Deferred motion also needs the
+   ordinary deferred lighting pass. Unselected passes compile on first use. */
+#define FORGE_WARM_FORWARD_MOTION          1u
+#define FORGE_WARM_FORWARD_MOTION_REVERSED 2u
+#define FORGE_WARM_DEFERRED_MOTION         4u
+#define FORGE_WARM_DEFERRED_MOTION_REVERSED 8u
+#define FORGE_WARM_TEMPORAL               16u
+#define FORGE_WARM_SPATIAL                32u
+#define FORGE_WARM_DEFERRED               64u
+int32_t forge_renderer_prepare_pipelines(const uint8_t *grade, uint32_t grade_len,
+        const uint8_t *pixel, uint32_t pixel_len, uint32_t mask, uint32_t *created);
+/* Includes pipelines compiled on first use. Blocks under the renderer lock.
+   Do not call from a native pass. Returns zero after shutdown. */
+uint32_t forge_renderer_cached_pipelines(void);
+/* Nonblocking sample of cold initialization, including the first lazy draw.
+   Phases may repeat or be missed. This is diagnostic, not a readiness signal. */
+enum ForgePreparationStage {
+    FORGE_PREPARE_IDLE, FORGE_PREPARE_DEVICE, FORGE_PREPARE_WORLD,
+    FORGE_PREPARE_GRADE, FORGE_PREPARE_COMPOSITOR, FORGE_PREPARE_MOTION,
+    FORGE_PREPARE_TEMPORAL, FORGE_PREPARE_SPATIAL, FORGE_PREPARE_DEFERRED
+};
+uint32_t forge_renderer_preparation_stage(void);
+
 /* Returns zero on success. The caller owns all buffers. Vertices are an
    unindexed triangle list. view_projection is a column-major matrix acting
    on column vectors (equivalent to raw System.Numerics row-vector layout).

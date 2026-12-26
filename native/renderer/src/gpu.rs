@@ -13,6 +13,11 @@ mod retained;
 #[path = "window.rs"]
 mod window;
 pub const DIRECT: u32 = 1 << 12;
+const TEMPORAL: u32 = 16;
+const SPATIAL: u32 = 32;
+const DEFERRED: u32 = 64;
+pub const OPTIONAL: u32 = 15 | TEMPORAL | SPATIAL | DEFERRED;
+use crate::Phase;
 use crate::graph::{FrameGraph, NO_TIMES, PASS_COUNT, Profile, Stage};
 use glam::{Mat4, Vec3};
 use std::sync::mpsc;
@@ -257,6 +262,52 @@ fn composites(device: &Device, shader: &ShaderModule) -> [RenderPipeline; 2] {
         .map(|entry| pipeline(device, shader, "vertex", Some(entry), &[OUTPUT], None))
 }
 
+fn compile_grade(device: &Device, grade: &str) -> Result<[RenderPipeline; 2], String> {
+    // Only a function body may be inserted. Permit conditional blocks,
+    // retaining the enclosing function scope. The WGSL compiler checks types.
+    let mut depth = 0i32;
+    for line in grade.lines() {
+        let source = line.split("//").next().unwrap_or_default();
+        if source.contains('@') || source.contains("/*") {
+            return Err("grade.wgsl expects a function body with line comments only".into());
+        }
+        for c in source.chars() {
+            if c == '{' {
+                depth += 1;
+            }
+            if c == '}' {
+                depth -= 1;
+            }
+            if depth < 0 {
+                return Err("grade.wgsl cannot close the enclosing function".into());
+            }
+        }
+    }
+    if depth != 0 {
+        return Err("grade.wgsl has unmatched braces".into());
+    }
+    let template = include_str!("composite.wgsl");
+    let code = if grade.is_empty() {
+        template.to_owned()
+    } else {
+        template.replace("return rgb; // FORGE_GRADE", grade)
+    };
+    device.push_error_scope(ErrorFilter::Validation);
+    let shader = device.create_shader_module(ShaderModuleDescriptor {
+        label: Some("shaders/grade.wgsl"),
+        source: ShaderSource::Wgsl(code.into()),
+    });
+    if let Some(e) = pollster::block_on(device.pop_error_scope()) {
+        return Err(format!("grade.wgsl: {e}"));
+    }
+    device.push_error_scope(ErrorFilter::Validation);
+    let next = composites(device, &shader);
+    if let Some(e) = pollster::block_on(device.pop_error_scope()) {
+        return Err(format!("grade.wgsl: {e}"));
+    }
+    Ok(next)
+}
+
 struct BloomTargets {
     groups: [BindGroup; 3],
     composite: BindGroup,
@@ -448,6 +499,8 @@ pub struct Gpu {
     #[cfg(any(windows, target_os = "linux"))]
     native: Option<window::NativePass>,
     motion: Option<motion::Motion>,
+    motion_programs: motion::Programs,
+    scalers: window::Scalers,
     motion_token: u64,
     retained: retained::RetainedWorld,
     preview: Option<preview::Preview>,
@@ -487,7 +540,36 @@ pub struct Gpu {
 }
 
 impl Gpu {
-    pub fn new() -> Result<Self, String> {
+    pub fn warm_pipelines(&mut self, mask: u32) -> Result<(), String> {
+        for i in 0..4 {
+            if mask & (1 << i) != 0 {
+                Phase::Motion.publish();
+                self.motion_programs.ensure(&self.device, i)?;
+            }
+        }
+        if mask & TEMPORAL != 0 {
+            Phase::Temporal.publish();
+            self.scalers.temporal(&self.device)?;
+        }
+        if mask & SPATIAL != 0 {
+            Phase::Spatial.publish();
+            self.scalers.spatial(&self.device)?;
+        }
+        if mask & DEFERRED != 0 && self.deferred.is_none() {
+            Phase::Deferred.publish();
+            self.deferred = Some(deferred::Pipelines::new(self)?);
+        }
+        Ok(())
+    }
+
+    pub fn cached_pipelines(&self) -> u32 {
+        self.motion_programs.mask()
+            | self.scalers.mask()
+            | (u32::from(self.deferred.is_some()) * DEFERRED)
+    }
+
+    pub fn new(grade: &str) -> Result<Self, String> {
+        Phase::Device.publish();
         let instance = Instance::new(
             &InstanceDescriptor {
                 backends: Backends::VULKAN | Backends::DX12 | Backends::METAL,
@@ -514,6 +596,7 @@ impl Gpu {
         .map_err(|e| e.to_string())?;
         let ad = adapter.get_info();
         let info = format!("{} / {:?} / wgpu 24", ad.name, ad.backend);
+        Phase::World.publish();
         device.push_error_scope(ErrorFilter::Validation);
         let timing = features
             .contains(Features::TIMESTAMP_QUERY)
@@ -566,7 +649,6 @@ impl Gpu {
             &[COLOR, ID, NORMAL],
             Some(CompareFunction::Less),
         );
-        let post = device.create_shader_module(include_wgsl!("composite.wgsl"));
         let shadow = pipeline(
             &device,
             &shader,
@@ -585,7 +667,6 @@ impl Gpu {
                 Some(compare),
             )
         });
-        let composite = composites(&device, &post);
         let lens = device.create_shader_module(include_wgsl!("focus.wgsl"));
         let focus = pipeline(&device, &lens, "vertex", Some("focus"), &[OUTPUT], None);
         let blur = device.create_shader_module(include_wgsl!("bloom.wgsl"));
@@ -602,6 +683,10 @@ impl Gpu {
         if let Some(e) = pollster::block_on(device.pop_error_scope()) {
             return Err(e.to_string());
         }
+        // Compile the actual grade once, including on the first direct draw.
+        Phase::Grade.publish();
+        let composite = compile_grade(&device, grade)?;
+        Phase::World.publish();
         let transforms = buffer(
             &device,
             "transform palette",
@@ -652,6 +737,8 @@ impl Gpu {
             #[cfg(any(windows, target_os = "linux"))]
             native: None,
             motion: None,
+            motion_programs: Default::default(),
+            scalers: Default::default(),
             motion_token: 0,
             screen: None,
             programs: None,
@@ -680,7 +767,7 @@ impl Gpu {
             layers: None,
             flat,
             flags: 0,
-            grade: String::new(),
+            grade: grade.to_owned(),
             composite,
             focus,
             bloom,
@@ -744,49 +831,7 @@ impl Gpu {
     pub fn configure(&mut self, flags: u32, grade: &str) -> Result<(), String> {
         if self.grade != grade {
             self.retained.invalidate();
-            // Only a function body may be inserted. Permit conditional blocks,
-            // retaining the enclosing function scope. The WGSL compiler checks types.
-            let mut depth = 0i32;
-            for line in grade.lines() {
-                let source = line.split("//").next().unwrap_or_default();
-                if source.contains('@') || source.contains("/*") {
-                    return Err("grade.wgsl expects a function body with line comments only".into());
-                }
-                for c in source.chars() {
-                    if c == '{' {
-                        depth += 1;
-                    }
-                    if c == '}' {
-                        depth -= 1;
-                    }
-                    if depth < 0 {
-                        return Err("grade.wgsl cannot close the enclosing function".into());
-                    }
-                }
-            }
-            if depth != 0 {
-                return Err("grade.wgsl has unmatched braces".into());
-            }
-            let template = include_str!("composite.wgsl");
-            let code = if grade.is_empty() {
-                template.to_owned()
-            } else {
-                template.replace("return rgb; // FORGE_GRADE", grade)
-            };
-            self.device.push_error_scope(ErrorFilter::Validation);
-            let shader = self.device.create_shader_module(ShaderModuleDescriptor {
-                label: Some("shaders/grade.wgsl"),
-                source: ShaderSource::Wgsl(code.into()),
-            });
-            if let Some(e) = pollster::block_on(self.device.pop_error_scope()) {
-                return Err(format!("grade.wgsl: {e}"));
-            }
-            self.device.push_error_scope(ErrorFilter::Validation);
-            let next = composites(&self.device, &shader);
-            if let Some(e) = pollster::block_on(self.device.pop_error_scope()) {
-                return Err(format!("grade.wgsl: {e}"));
-            }
-            self.composite = next;
+            self.composite = compile_grade(&self.device, grade)?;
             self.surface = None;
             self.small_surface = None;
             self.grade = grade.to_string();

@@ -53,9 +53,14 @@ impl Visibility {
     }
 }
 
-pub(super) struct Reconstruction {
+#[derive(Clone)]
+pub(in crate::gpu) struct Programs {
     pipe: RenderPipeline,
     debug: RenderPipeline,
+}
+
+pub(super) struct Reconstruction {
+    programs: Programs,
     params: Buffer,
     visibility: Visibility,
     history: [Image; 2],
@@ -63,8 +68,8 @@ pub(super) struct Reconstruction {
     token: u64,
 }
 
-impl Reconstruction {
-    pub fn new(device: &Device, src: (u32, u32), dst: (u32, u32)) -> Result<Self, String> {
+impl Programs {
+    pub fn compile(device: &Device) -> Result<Self, String> {
         device.push_error_scope(ErrorFilter::Validation);
         let module = device.create_shader_module(include_wgsl!("temporal.wgsl"));
         let pipe = pipeline(
@@ -79,9 +84,14 @@ impl Reconstruction {
         if let Some(error) = pollster::block_on(device.pop_error_scope()) {
             return Err(error.to_string());
         }
-        Ok(Self {
-            pipe,
-            debug,
+        Ok(Self { pipe, debug })
+    }
+}
+
+impl Reconstruction {
+    pub fn new(device: &Device, src: (u32, u32), dst: (u32, u32), programs: &Programs) -> Self {
+        Self {
+            programs: programs.clone(),
             offset: [0.; 2],
             token: 0,
             params: buffer(
@@ -101,7 +111,7 @@ impl Reconstruction {
                     TextureUsages::TEXTURE_BINDING,
                 )
             }),
-        })
+        }
     }
 
     pub fn can_reuse(&self, frame: &Frame, src: (u32, u32)) -> bool {
@@ -112,7 +122,10 @@ impl Reconstruction {
     }
 
     pub fn retained(&self, frame: &Frame) -> (&Image, Option<&RenderPipeline>) {
-        (&self.history[0], (frame.debug == 1).then_some(&self.debug))
+        (
+            &self.history[0],
+            (frame.debug == 1).then_some(&self.programs.debug),
+        )
     }
 
     pub fn resolve(&mut self, inputs: Inputs<'_>) -> (&Image, Option<&RenderPipeline>) {
@@ -146,7 +159,7 @@ impl Reconstruction {
         queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&params));
         let group = bind(
             device,
-            &self.pipe,
+            &self.programs.pipe,
             &[
                 BindingResource::TextureView(colour),
                 BindingResource::Sampler(&surface.filter),
@@ -166,7 +179,7 @@ impl Reconstruction {
                 timestamp_writes: start,
                 occlusion_query_set: None,
             });
-            pass.set_pipeline(&self.pipe);
+            pass.set_pipeline(&self.programs.pipe);
             pass.set_bind_group(0, &group, &[]);
             pass.draw(0..3, 0..1);
         }
@@ -180,7 +193,7 @@ impl Reconstruction {
                 now.texture.size(),
             );
         }
-        (output, (frame.debug == 1).then_some(&self.debug))
+        (output, (frame.debug == 1).then_some(&self.programs.debug))
     }
 
     // Never expose a failed presentation as the previous frame.
