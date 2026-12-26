@@ -12,6 +12,10 @@ public sealed class SkinPose
     readonly Matrix4x4?[] targets;
     readonly Vertex[] vertices;
     bool dirty;
+    // The renderer and inspector can both visit one simulation sample many times.
+    // Keep only the last placement in the actor's existing scratch buffer.
+    (string? Name, float Time, bool Loop)? sample;
+    (uint Id, BoneFrame Placement)? drawn;
 
     internal SkinPose(SkinnedMesh mesh)
     {
@@ -43,8 +47,11 @@ public sealed class SkinPose
 
     public void Sample(string? name, float seconds, bool loop = false)
     {
+        if (sample == (name, seconds, loop)) return;
+        sample = null;
         Read(locals, name, seconds, loop);
         Array.Clear(targets);
+        sample = (name, seconds, loop);
         dirty = true;
     }
 
@@ -54,6 +61,8 @@ public sealed class SkinPose
         if (!(weight >= 0 && weight <= 1)) throw new ArgumentOutOfRangeException(nameof(weight));
         Read(other, to, secondTime, loop);
         Sample(from, firstTime, loop);
+        sample = null;
+        dirty = true;
         for (int i = 0; i < locals.Length; ++i)
         {
             if (mesh.Rig[i].Fixed != null) continue;
@@ -71,12 +80,14 @@ public sealed class SkinPose
         Check(float.IsFinite(frame.GetDeterminant()) && MathF.Abs(frame.GetDeterminant()) > 1e-10f &&
             frame.M14 == 0 && frame.M24 == 0 && frame.M34 == 0 && frame.M44 == 1, "Invalid bone target");
         targets[mesh.Bones[joint].Node] = frame;
+        sample = null;
         dirty = true;
     }
 
     void Resolve()
     {
         if (!dirty) return;
+        drawn = null;
         for (int i = 0; i < locals.Length; ++i)
         {
             ref readonly var node = ref mesh.Rig[i];
@@ -128,12 +139,16 @@ public sealed class SkinPose
     public void AppendTo(List<Vertex> output, uint id, BoneFrame placement)
     {
         Resolve();
-        for (int i = 0; i < vertices.Length; ++i)
+        if (drawn != (id, placement))
         {
-            ref readonly var p = ref mesh.Points[i];
-            var m = Weighted(in p);
-            vertices[i] = new(placement.Point(Vector3.Transform(p.P, m)),
-                Vector3.Transform(Normal(p.N, in m), placement.Rotation), p.Color, id);
+            for (int i = 0; i < vertices.Length; ++i)
+            {
+                ref readonly var p = ref mesh.Points[i];
+                var m = Weighted(in p);
+                vertices[i] = new(placement.Point(Vector3.Transform(p.P, m)),
+                    Vector3.Transform(Normal(p.N, in m), placement.Rotation), p.Color, id);
+            }
+            drawn = (id, placement);
         }
         output.EnsureCapacity(checked(output.Count + mesh.Indices.Length));
         foreach (int i in mesh.Indices) output.Add(vertices[i]);

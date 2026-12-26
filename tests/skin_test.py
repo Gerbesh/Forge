@@ -1,6 +1,7 @@
 """Check the real GLB -> pack -> SDK path with independently known positions."""
 import math
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import sys
@@ -87,7 +88,15 @@ class SkinTests(unittest.TestCase):
             packed = manifest.read_bytes()
             skin.pack(root, 'models/arm.glb')
             self.assertEqual(packed, manifest.read_bytes())
-            subprocess.run(['dotnet', 'run', '--project', ROOT/'tests/Skin', '-c', 'Release', '--', root], check=True)
+            corrupt = root/'bad'
+            for subdir in ('models', 'assets'):
+                shutil.copytree(root/subdir,corrupt/subdir)
+            binary = corrupt/'assets/arm/geometry.bin'
+            data = bytearray(binary.read_bytes())
+            data[-1] ^= 1
+            binary.write_bytes(data)
+            subprocess.run(['dotnet', 'run', '--project', ROOT/'tests/Skin', '-c', 'Release',
+                            '--', root, corrupt], check=True)
 
 
 if __name__ == '__main__':

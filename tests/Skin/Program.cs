@@ -2,7 +2,7 @@ using Forge;
 using System.Numerics;
 
 const string file = "assets/arm/manifest.json";
-string model = Path.Combine(args[0], "assets/arm");
+string corrupt = Path.Combine(args[1], "assets/arm");
 
 static void Require(bool ok, string detail)
 {
@@ -61,6 +61,35 @@ Near(actor.Position(1), new(7,0,0));
 actor.Sample("bend", -1);
 Near(actor.Position(1), new(2,0,0));
 
+Vertex Corner(uint id = 7, float x = 0)
+{
+    output.Clear();
+    actor.AppendTo(output, id, new(new(x,0,0), Quaternion.Identity));
+    return output[1];
+}
+
+actor.Sample("bend",0);
+var first = Corner();
+actor.Sample("bend",0);
+Require(first == Corner(), "unstable repeated draw");
+Require(Corner(13).Id == 13, "stale picking id");
+Near(Corner(13,5).Position,new(7,0,0));
+actor.Target(root, Matrix4x4.CreateTranslation(5,0,0));
+Near(Corner(13,5).Position,new(12,0,0));
+actor.Sample("bend",0);
+Near(Corner(13,5).Position,new(7,0,0));
+actor.Blend("bend",0,"bend",2,.5f);
+Near(Corner(13,5).Position,new(6+q,1.5f+q,0));
+actor.Sample("bend",0);
+Near(Corner(13,5).Position,new(7,0,0));
+actor.Sample("bend",2);
+Near(Corner().Position,new(1,4,0));
+actor.Sample("bend",2,true);
+Require(first == Corner(), "loop flag ignored");
+actor.Reset();
+actor.Reset();
+Require(first == Corner(), "reset did not restore rest pose");
+
 for (int pass = 0; pass < 2; ++pass)
 {
     long before = GC.GetAllocatedBytesForCurrentThread();
@@ -73,13 +102,9 @@ for (int pass = 0; pass < 2; ++pass)
     long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
     if (pass > 0) Require(bytes == 0, $"allocated {bytes} bytes in steady state");
 }
-string geometry = Path.Combine(model,"geometry.bin");
-var payload = File.ReadAllBytes(geometry);
-payload[^1] ^= 1;
-File.WriteAllBytes(geometry,payload);
-try { SkinnedMesh.Load(model); throw new Exception("accepted tampered geometry"); }
+try { SkinnedMesh.Load(corrupt); throw new Exception("accepted tampered geometry"); }
 catch (InvalidDataException) {}
-var invalid = new ResourceGraph(args[0]);
+var invalid = new ResourceGraph(args[1]);
 invalid.Scan([file]);
 Require(invalid.Errors.Count > 0, "bad skin did not invalidate graph");
 Console.WriteLine("skin: playback, rewind, contacts, normals, isolation, allocations and integrity OK");
