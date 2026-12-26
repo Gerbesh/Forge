@@ -18,7 +18,7 @@ import distribution_notices as dn
 import sample_sources
 
 
-def verify(archive, work):
+def verify(archive, work, stores=False, butler=None):
     assert archive.parent == ROOT / "out" and archive.name.startswith("Forge-") and archive.suffix == ".zip"
     with archive.open("rb") as f:
         digest = hashlib.file_digest(f, "sha256").hexdigest()
@@ -47,6 +47,23 @@ def verify(archive, work):
         project = kit / "Studio" if name == "Depot" else kit / "Studio" / game
         dn.verify_package(player, "ForgePlayer.exe")
         ready = run(host, "release", "prepare", "--channel", "beta", "--package", player, cwd=project)
+        staged = {}
+        if stores:
+            from store_test import destinations, verify_files
+            destinations(project, game)
+            original = inventory(player)
+            for store in ("steam", "itch"):
+                opts = ("--store", store, "--channel", "beta")
+                data = run(host, "release", "prepare", *opts, "--package", player, cwd=project)
+                assert data["digest"] != ready["digest"]
+                assert run(host, "release", "verify", *opts, "--expect", data["digest"], cwd=project) == data
+                verify_files(data, original)
+                staged[store] = data["files"]
+                if butler and store == "itch":
+                    preview = run(host, "publish", *opts, "--expect", data["digest"], "--mode", "preview",
+                                  "--tool", butler, cwd=project)
+                    assert preview["receipt"] == {"mode": "preview", "validated": True, "dryRun": True, "buildId": 0}
+                    staged["dryRun"] = True
         live = run(host, "publish", "--channel", "beta", cwd=project, signing=keys["privateKeyFile"])
         assert ready["digest"] == live["digest"] and live["game"] == game and not live["uploaded"]
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Feed, directory=live["site"]))
@@ -71,6 +88,8 @@ def verify(archive, work):
         smoke(status["exe"], work / f"profile-{game}")
         results[game] = {"files": status["files"], "bytes": installed["downloadedBytes"],
                          "resources": counts[name], "smoke": True}
+        if staged:
+            results[game]["stores"] = staged
     return {"archive": archive.name, "sha256": digest, "sdk": False, "games": results}
 
 
@@ -79,6 +98,9 @@ if __name__ == "__main__":
         raise RuntimeError("Run on Windows without -O")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path, help="Trusted local output of tools/bundle.py")
+    parser.add_argument("--stores", action="store_true", help="Stage and verify both store formats offline")
+    parser.add_argument("--butler", type=Path, help="Also validate and dry-run using a trusted local butler executable")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(dir=ROOT / ".work", prefix="Обновление ") as tmp:
-        print(json.dumps(verify(args.archive.resolve(), Path(tmp))))
+        print(json.dumps(verify(args.archive.resolve(), Path(tmp), args.stores or args.butler is not None,
+                                args.butler.resolve(strict=True) if args.butler else None)))
