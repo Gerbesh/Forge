@@ -13,26 +13,30 @@ internal static class Play
         Console.OutputEncoding = new UTF8Encoding(false);
         try
         {
-            var args = new Args(["play", ..argv]);
-            args.Expect(1, "locale", "width", "height");
-            WindowPlayer.Validate(args);
+            bool prepare = argv is ["--prepare-save"];
+            var args = prepare ? new Args("play") : new Args(["play", ..argv]);
+            if (args.Has("import-save")) args.Expect(1, "import-save");
+            else
+            {
+                args.Expect(1, "locale", "width", "height");
+                WindowPlayer.Validate(args);
+            }
             using var project = new Project(Project.Home, Preferences.From(args));
             using var build = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(Project.Home, "build.json")));
             var info = build.RootElement;
             if (info.GetProperty("contract").GetString() != project.Contract ||
                 info.GetProperty("project").GetString() != project.Id || info.GetProperty("development").GetBoolean())
                 throw new InvalidDataException("Game files do not match this build.");
-            string data = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData,
-                Environment.SpecialFolderOption.Create);
-            if (!Path.IsPathFullyQualified(data)) throw new IOException("Missing local profile directory");
-            string state = Path.Combine(data, "Forge", "games", Check.Id(project.Id), project.Contract);
-            Directory.CreateDirectory(state);
-            using var writer = new FileStream(Path.Combine(state, "writer.lock"), FileMode.OpenOrCreate,
-                FileAccess.ReadWrite, FileShare.None);
-            string file = Path.Combine(state, "session.json");
+            using var profile = new GameProfile(project.Id, project.Contract);
+            if (prepare || args.Has("import-save"))
+            {
+                Console.WriteLine(Wire.Text(prepare ? profile.Prepare(project) : profile.Import(project, args.Get("import-save")!)));
+                return 0;
+            }
+            string file = profile.Recording;
             using var session = new Session(project.Create, project.Contract, "main", project.Hz, project.Seed, file);
             project.Design.Validate(session.Game);
-            Console.WriteLine(Wire.Text(WindowPlayer.Run(project, session, new Host(project, session, state, file), args)));
+            Console.WriteLine(Wire.Text(WindowPlayer.Run(project, session, new Host(project, session, profile.DirectoryPath, file), args)));
             return 0;
         }
         catch (Exception e)

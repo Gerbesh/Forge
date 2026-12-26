@@ -57,6 +57,58 @@ def verify(game, project):
     return build["contract"]
 
 
+def upgrade(root, game, state, size, env, cmd, project, expected):
+    import fcntl
+
+    before = state.read_bytes()
+    source = state.parent.name
+    manifest = root/"game.toml"
+    content = manifest.read_text("utf-8")
+    assert 'version = "0.4.0"' in content
+    manifest.write_text(content.replace('version = "0.4.0"', 'version = "0.4.1"'), encoding="utf-8")
+    updated = Path(call("build", "linux", "--release", "--project", root)["exe"]).parent
+    destination = verify(updated, project)
+    assert source != destination
+    target = state.parent.parent/destination/state.name
+
+    def transfer(*args, fail=False):
+        result = subprocess.run(args, cwd=state.parent, env={**os.environ, **env}, timeout=30, capture_output=True)
+        if fail:
+            assert result.returncode == 1 and not json.loads(result.stderr)["ok"], result.stderr
+        else:
+            assert result.returncode == 0, (args, result.stderr)
+            return json.loads(result.stdout)
+
+    prepare = [game/"ForgePlay", "--prepare-save"]
+    accept = [updated/"ForgePlay", "--import-save", source]
+    proof = transfer(*prepare)
+    assert proof["prepared"] and proof["hash"] == expected
+    # The source and destination must both be closed. Reject links and never
+    # replace a pre-existing game, including a dangling session symlink.
+    with (state.parent/"writer.lock").open("rb") as gate:
+        fcntl.flock(gate, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        transfer(*accept, fail=True)
+    assert not target.exists()
+    target.symlink_to(target.parent/"missing")
+    transfer(*accept, fail=True)
+    assert target.is_symlink()
+    target.unlink()
+    with (target.parent/"writer.lock").open("rb") as gate:
+        fcntl.flock(gate, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        transfer(*accept, fail=True)
+    result = transfer(*accept)
+    assert result["imported"] and result["proof"] == proof["proof"] and result["hash"] == expected
+    transfer(*accept, fail=True)
+    assert json.loads(target.read_bytes()) == dict(json.loads(before), contract=destination)
+    for app in (updated/"ForgePlay", game/"ForgePlay"):
+        with linux([app, *cmd[1:]], size, env) as (_, title, finish):
+            wait(lambda: f' {proof["tick"]}   /  Forge' in title())
+            resumed = finish()
+            assert resumed["commands"] == 0 and resumed["hash"] == expected
+    assert state.read_bytes() == before and not list(target.parent.glob("*.stage"))
+    print(project, "upgrade and rollback", source, destination, result["proof"], flush=True)
+
+
 def exercise(work, output, project, size):
     width, height = size.split("x")
     os.environ["FORGE_QA_RESOLUTION"] = size
@@ -112,6 +164,7 @@ def exercise(work, output, project, size):
             save = json.loads(state.read_bytes())
             assert save['world'] == expected and save['contract'] == contract
         assert verify(game, project) == contract
+        upgrade(root, game, state, size, env, cmd, project, expected)
     finally:
         for path in dirs:
             path.chmod(0o755)

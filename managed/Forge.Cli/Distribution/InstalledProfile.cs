@@ -69,21 +69,7 @@ internal static class InstalledProfile
         string file = SessionFile(installed.Root, id);
         if (!File.Exists(file)) throw new InvalidDataException("No transfer recording");
         using var session = new Session(project.Create, sourceContract, "play", project.Hz, project.Seed, file);
-        var branches = new List<object>();
-        foreach (var branch in session.List().EnumerateArray())
-        {
-            string key = branch.GetProperty("branch").GetString()!;
-            var head = session.Read(key);
-            if (session.Read(key, cold: true).Hash() != head.Hash()) throw new InvalidDataException("Cold replay diverged");
-            var points = branch.GetProperty("points").EnumerateArray().Select(p =>
-            {
-                string name = p.GetProperty("name").GetString()!;
-                return new { name, hash = session.Read(key, point: name).Hash() };
-            }).ToArray();
-            branches.Add(new { key, head.Tick, hash = head.Hash(), points });
-        }
-        var proof = new { session.Branch, session.Rejection, branches,
-                          log = Wire.Digest(JsonSerializer.SerializeToUtf8Bytes(session.Dump(), Wire.Json)) };
+        var proof = ReplayProof.Create(session);
         if (!old)
         {
             string migrated = Path.Combine(folder, "migrated.json");

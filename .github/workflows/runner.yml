@@ -21,6 +21,7 @@ on:
       - 'managed/Forge.Play/**'
       - 'tools/linux_player.py'
       - 'tests/linux_publish_test.py'
+      - 'tests/play_transfer_test.py'
       - 'samples/**'
       - 'tools/build.py'
       - 'tools/local_reports.py'
@@ -84,6 +85,8 @@ jobs:
           mkdir -m 700 "$RUNNER_TEMP/xdg"
       - name: Build native libraries and portable C# host
         run: python -B tools/build_runner.py ${{ runner.os == 'Linux' && '--player' || '' }}
+      - name: Check save transfer, queued orders and divergence in an inactive branch
+        run: python -B tests/play_transfer_test.py
       - name: Drive 3D and 2D game windows, check framebuffer, save, reopen and replay
         if: runner.os == 'Linux'
         run: python -B tests/window_player_test.py --frames out/linux-frames
@@ -95,7 +98,7 @@ jobs:
           path: out/linux-frames/*.png
           if-no-files-found: warn
           retention-days: 14
-      - name: Play extracted Linux packages without SDK in a read-only install and reopen saves
+      - name: Play extracted Linux packages without SDK, transfer saves and reopen both versions
         if: runner.os == 'Linux'
         run: python -B tests/linux_publish_test.py --output out/linux-kit
       - name: Preserve tested Linux sample games

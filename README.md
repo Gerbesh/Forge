@@ -31,7 +31,7 @@ dotnet out/runner/Forge.Runner.dll replay --project my_depot --session first
 
 Для игры в окне на Linux и Windows используйте [режим play и зависимости SDL2](managed/Forge.Runner/README.md#игра-в-окне). Например, запустите `dotnet out/runner/Forge.Runner.dll play --project my_depot --session evening` и отправьте курьера клавишей D.
 
-На Linux x64 команда [build linux --release](managed/Forge.Runner/README.md#отдельная-игра-для-linux-x64) упаковывает игру вместе со средой .NET. Для неё предварительно соберите Runner с `--player`.
+На Linux x64 команда [build linux --release](managed/Forge.Runner/README.md#отдельная-игра-для-linux-x64) упаковывает игру вместе со средой .NET. Для неё предварительно соберите Runner с `--player`. [Перенос сохранения между версиями](managed/Forge.Runner/README.md#перенос-партии-между-выпусками-linux) сверяет все ветки и снимки в обоих плеерах.
 
 Сценарий оставит в истории 120 шагов и одну доставку. Повтор вернёт `matchesHead: true`. Для нового прогона задайте другое имя сессии. [Проверку сервера](managed/Forge.Server/README.md) можно провести без графики. Heal it для сборки и запуска не требуется.
 
