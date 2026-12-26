@@ -55,7 +55,7 @@ public sealed class StaticMesh
         return value;
     }
 
-    static Vector3 Color(JsonElement material)
+    internal static Vector3 Color(JsonElement material)
     {
         static float Srgb(float c) => c <= .0031308f ? c * 12.92f : 1.055f * MathF.Pow(c, 1f/2.4f) - .055f;
         var factor = material.GetProperty("base_color");

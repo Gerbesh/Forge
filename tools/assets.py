@@ -12,7 +12,7 @@ import tempfile
 
 VERSION = 2
 FORMATS = {5121: "B", 5123: "H", 5125: "I", 5126: "f"}
-SHAPES = {"SCALAR": 1, "VEC2": 2, "VEC3": 3}
+SHAPES = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}
 IDENTITY = (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)
 
 
@@ -228,7 +228,7 @@ class Model:
         stride = stride or fmt.size
         check(stride >= fmt.size and start+(count-1)*stride+fmt.size <= len(blob),
               f"{label} accessor outside bufferView")
-        normalise = label == "TEXCOORD_0" and typ != 5126
+        normalise = label in ("TEXCOORD_0", "WEIGHTS_0") and typ != 5126
         check(accessor.get("normalized", False) is normalise, f"invalid {label} normalization")
         for i in range(count):
             row = fmt.unpack_from(blob, start+i*stride)
@@ -513,6 +513,13 @@ def pack(project, source):
                     review_status="pending", validation=report["status"], bounds=report["bounds"],
                     materials=report["materials"], triangles=report["triangles"], lods=streams,
                     geometry_sha256=hashlib.sha256(combined).hexdigest())
+    directory = publish_package(project, source, manifest, combined)
+    return dict(status="ok", package=directory.relative_to(project).as_posix(),
+                geometry_sha256=manifest["geometry_sha256"], source_sha256=manifest["source_sha256"],
+                triangles=[stream["triangles"] for stream in streams], review_status="pending")
+
+
+def publish_package(project, source, manifest, combined):
     directory = project / "assets" / Path(source).stem
     check(directory.resolve().is_relative_to(project), "output outside project")
     directory.mkdir(parents=True, exist_ok=True)
@@ -520,19 +527,18 @@ def pack(project, source):
         check(not (directory/name).is_symlink(), "output file is a symlink")
     publish(directory/"geometry.bin", combined)
     publish(directory/"manifest.json", canonical(manifest))
-    return dict(status="ok", package=directory.relative_to(project).as_posix(),
-                geometry_sha256=manifest["geometry_sha256"], source_sha256=manifest["source_sha256"],
-                triangles=[stream["triangles"] for stream in streams], review_status="pending")
+    return directory
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(compiler=None, description=__doc__):
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--project", type=Path, required=True)
     parser.add_argument("--source", type=Path, required=True)
-    parser.add_argument("--pack", action="store_true", help="build assets/<stem> for Forge.SDK")
+    if compiler is None:
+        parser.add_argument("--pack", action="store_true", help="build assets/<stem> for Forge.SDK")
     args = parser.parse_args()
     try:
-        report = (pack if args.pack else validate)(args.project, args.source)
+        report = (compiler or (pack if args.pack else validate))(args.project, args.source)
     except Unsupported as exc:
         report = {"status": "unsupported", "error": str(exc)}
     except (ValueError, KeyError, TypeError, AttributeError, IndexError, OSError,
