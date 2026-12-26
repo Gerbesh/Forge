@@ -24,6 +24,7 @@ public sealed partial class FrameRenderer
         public byte* Hud;
     }
     [DllImport("forge_renderer")] static extern unsafe int forge_renderer_present(WindowFrame* frame);
+    [DllImport("forge_renderer")] static extern unsafe int forge_renderer_present_hud(WindowFrame* frame,ulong revision);
     [DllImport("forge_renderer")] static extern unsafe int forge_renderer_present_filtered(WindowFrame* frame,
         byte* filter,int length,byte* foreground,Vector4* parameters);
     string filterSource="";
@@ -54,7 +55,8 @@ public sealed partial class FrameRenderer
     public unsafe void Present(nint handle, bool sync=false, ReadOnlySpan<byte> hud=default,
         ReadOnlySpan<OverlayQuad> quads=default, string pixelShader="",
         ReadOnlySpan<byte> atlas=default, int atlasWidth=0,int atlasHeight=0,ulong atlasRevision=0,
-        string filterShader="",ReadOnlySpan<byte> foreground=default,ReadOnlySpan<Vector4> parameters=default)
+        string filterShader="",ReadOnlySpan<byte> foreground=default,ReadOnlySpan<Vector4> parameters=default,
+        ulong hudRevision=0)
     {
         if (!onGpu) throw new InvalidOperationException("Submit a world frame first");
         if (!hud.IsEmpty && hud.Length!=Width*Height*4) throw new ArgumentException("Expected a complete overlay",nameof(hud));
@@ -83,7 +85,7 @@ public sealed partial class FrameRenderer
                 Quads=sprites,Count=quads.Length,Shader=code,ShaderLength=pixelBytes.Length,
                 Atlas=texels,AtlasWidth=atlasWidth,AtlasHeight=atlasHeight,AtlasRevision=atlasRevision,Hud=overlay };
             CheckWindow(filtered ? forge_renderer_present_filtered(&frame,filter,filterBytes.Length,front,args)
-                : forge_renderer_present(&frame));
+                : hudRevision!=0 ? forge_renderer_present_hud(&frame,hudRevision) : forge_renderer_present(&frame));
         }
     }
 

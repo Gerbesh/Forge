@@ -17,7 +17,7 @@ pub(in crate::gpu) fn make_pipeline(device: &Device) -> RenderPipeline {
         "vertex",
         Some("preview"),
         &[TextureFormat::Rgba8Unorm],
-        false,
+        None,
     )
 }
 

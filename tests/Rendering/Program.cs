@@ -91,8 +91,15 @@ try
         renderer.SetRenderSpace(center,.8f);
         renderer.Draw(w,h,camera,actor);
         if(Math.Abs(renderer.Pixels[pixel+2]-closeLight)>2)throw new Exception("Light falloff changed with render scale");
+        renderer.LightSourceRadius=1;
+        renderer.Draw(w,h,camera,actor);
+        if(renderer.Pixels[pixel+2]+5>=closeLight)throw new Exception("Emitter did not soften near field");
         renderer.Lights=[new(point+Vector3.UnitY*2,6,Vector3.UnitX,.5f)];
         renderer.Draw(w,h,camera,actor);
+        var farLight=renderer.Pixels[pixel+2];
+        renderer.LightSourceRadius=0;
+        renderer.Draw(w,h,camera,actor);
+        if(renderer.Pixels[pixel+2]!=farLight)throw new Exception("Emitter changed distant lighting");
         if(renderer.Pixels[pixel+2]+10>=closeLight)throw new Exception("Inverse square falloff too weak");
         renderer.InverseSquareLights=false;
         renderer.SetRenderSpace(center,.4f);
@@ -229,6 +236,15 @@ try
         renderer.Capture(captured);
         if(captured[1]!=0 || captured[mid]!=255 || captured[^2]!=255 || captured[mid+2]!=0)
             throw new Exception("Stale HUD pixels after sparse updates");
+        foreach (ulong revision in new ulong[]{7,7,8})
+        {
+            if(revision==8)hud[mid]=0;
+            renderer.Submit(w,h,camera);
+            renderer.Present(0,hud:hud,hudRevision:revision);
+            renderer.Capture(captured);
+            if(captured[mid]!=(revision==7?255:0) || captured[^2]!=255)
+                throw new Exception("Stale retained HUD");
+        }
         renderer.Submit(w,h,camera);
         var foreground=new byte[hud.Length];
         foreground[2]=foreground[3]=255;
@@ -264,6 +280,28 @@ try
         }
         renderer.GradeParameters=default;
         renderer.Grade="";
+        // Five millimetres of separation at 150 units with a 5 cm near clip.
+        // A forward float depth buffer cannot reliably resolve both layers.
+        var layers=new FrameRenderer { ReversedZ=true, Grade="""
+            let q=vec2i(uv*vec2f(textureDimensions(object_ids)));
+            return select(vec3f(0.), vec3f(0.,1.,0.), textureLoad(object_ids,q,0).x==0x10000005u && scene.disk.z==1.);
+            """ };
+        var upper=ground.Select(v=>v with { Position=v.Position+Vector3.UnitY*.005f, Id=0x10000005 }).ToArray();
+        const float nearClip=.05f, farClip=480;
+        var reverse=Matrix4x4.CreatePerspectiveFieldOfView(.8f,(float)w/h,nearClip,farClip);
+        reverse.M33=nearClip/(farClip-nearClip);
+        reverse.M43=farClip*reverse.M33;
+        foreach(float distance in new[]{70f,150f})
+        foreach(bool topFirst in new[]{true,false})
+        {
+            layers.SetScene(topFirst ? [..upper,..ground] : [..ground,..upper],center,.4f);
+            var eye=center+new Vector3(0,.8f,.6f)*distance;
+            layers.Draw(w,h,Matrix4x4.CreateLookAt(eye,center,Vector3.UnitY)*reverse);
+            if(layers.IdAt(w/2,h/2)!=0x10000005 || layers.Pixels[mid+1]!=255 ||
+                layers.Depth[mid/4] is <=0 or >=1 || layers.SurfaceAt(w/2,h/2) is not Vector3 layer ||
+                Math.Abs(layer.Y-.005f)>.0005f || layers.GroundAt(w/2,h/2) is not Vector3 plane ||
+                Vector3.Distance(plane,center)>.002f)throw new Exception("Reverse depth order, picking or grade mask failed");
+        }
         FrameRenderer.DetachWindow();
         Console.WriteLine($"{w}x{h} projection, picking, direct composition and resize passed on {FrameRenderer.Device}");
     }

@@ -65,6 +65,12 @@ public sealed partial class FrameRenderer
     public bool UseShadowFlags { get; set; }
     /// <summary>Use softened inverse-square attenuation in original world units.</summary>
     public bool InverseSquareLights { get; set; }
+    /// <summary>Effective emitter radius in world units, quantized to 1/64.
+    /// Only affects near-field inverse-square attenuation. Zero disables it.</summary>
+    public float LightSourceRadius { get; set; }
+    /// <summary>Use a reverse-Z view projection (near = 1, far = 0).
+    /// Returned depth is in that same space. The default is forward Z.</summary>
+    public bool ReversedZ { get; set; }
     public const uint ShadowOnly = 0x80000000u;
     public const uint NoShadow = 0x40000000u;
     public const uint ObjectMask = 0x3fffffffu;
@@ -269,6 +275,9 @@ public sealed partial class FrameRenderer
         var transforms = Transforms.Span;
         if (transforms.Length>MaxTransforms) throw new ArgumentOutOfRangeException(nameof(Transforms));
         var points = Lights;
+        if (!(LightSourceRadius >= 0 && LightSourceRadius <= 255f/64))
+            throw new ArgumentOutOfRangeException(nameof(LightSourceRadius));
+        uint radius = (uint)MathF.Round(LightSourceRadius*64);
         if (points.Length > MaxLights) throw new ArgumentOutOfRangeException(nameof(Lights));
         readable = false;
         if (!direct && bgra.Length != n * 4) bgra = new byte[n * 4];
@@ -281,8 +290,8 @@ public sealed partial class FrameRenderer
         fixed (RigidTransform* transform=transforms)
             if (forge_render_ranges((uint)width, (uint)height, v, (uint)count, (float*)&vp, direct ? null : px,
                     picking ? map : null, picking ? z : null, light,
-                    (InverseSquareLights ? 8192u : 0u) | (direct ? 4096u : 0u) | (Bloom ? 512u : 0u) |
-                    (UseShadowFlags ? 1024u : 0u) | ((uint)GradeMode << 16), grade,
+                    (ReversedZ ? 16384u : 0u) | (InverseSquareLights ? 8192u : 0u) | (direct ? 4096u : 0u) | (Bloom ? 512u : 0u) |
+                    (UseShadowFlags ? 1024u : 0u) | ((uint)GradeMode << 16) | (radius << 24), grade,
                     (uint)gradeBytes.Length, (float*)&normalization, (float*)&sun, lamps, (uint)points.Length,
                     (uint)staticCount, revision, &parameters, texWidth, texHeight, rgba, textureRevision,
                     transform, (uint)transforms.Length, &lens,runs,(uint)ranges.Count) != 0)

@@ -131,10 +131,10 @@ impl Image {
             ops: clear_ops(clear),
         })
     }
-    fn depth(&self) -> RenderPassDepthStencilAttachment<'_> {
+    fn depth(&self, clear: f32) -> RenderPassDepthStencilAttachment<'_> {
         RenderPassDepthStencilAttachment {
             view: &self.view,
-            depth_ops: Some(clear_ops(1.0)),
+            depth_ops: Some(clear_ops(clear)),
             stencil_ops: None,
         }
     }
@@ -187,7 +187,7 @@ fn pipeline(
     vs: &str,
     fs: Option<&str>,
     formats: &[TextureFormat],
-    use_depth: bool,
+    compare: Option<CompareFunction>,
 ) -> RenderPipeline {
     let layout = [VertexBufferLayout {
         array_stride: std::mem::size_of::<crate::Vertex>() as u64,
@@ -205,7 +205,7 @@ fn pipeline(
             module: shader,
             entry_point: Some(vs),
             compilation_options: Default::default(),
-            buffers: if use_depth { &layout } else { &[] },
+            buffers: if compare.is_some() { &layout } else { &[] },
         },
         fragment: fs.map(|entry| FragmentState {
             module: shader,
@@ -214,10 +214,10 @@ fn pipeline(
             targets: &targets,
         }),
         primitive: PrimitiveState::default(),
-        depth_stencil: use_depth.then_some(DepthStencilState {
+        depth_stencil: compare.map(|depth_compare| DepthStencilState {
             format: DEPTH,
             depth_write_enabled: true,
-            depth_compare: CompareFunction::Less,
+            depth_compare,
             stencil: Default::default(),
             bias: if fs.is_none() {
                 DepthBiasState {
@@ -237,7 +237,7 @@ fn pipeline(
 
 fn composites(device: &Device, shader: &ShaderModule) -> [RenderPipeline; 2] {
     ["resolve", "resolve_bloom"]
-        .map(|entry| pipeline(device, shader, "vertex", Some(entry), &[OUTPUT], false))
+        .map(|entry| pipeline(device, shader, "vertex", Some(entry), &[OUTPUT], None))
 }
 
 struct BloomTargets {
@@ -286,6 +286,7 @@ impl BloomTargets {
                 BindingResource::Sampler(&surface.filter),
                 BindingResource::TextureView(&gpu.lookup.view),
                 BindingResource::Sampler(&gpu.repeat),
+                BindingResource::TextureView(&surface.ids.view),
                 BindingResource::TextureView(&a.view),
             ],
         );
@@ -322,7 +323,14 @@ impl Surface {
             COLOR,
             TextureUsages::TEXTURE_BINDING,
         );
-        let ids = Image::new(device, "object IDs", w, h, ID, TextureUsages::COPY_SRC);
+        let ids = Image::new(
+            device,
+            "object IDs",
+            w,
+            h,
+            ID,
+            TextureUsages::COPY_SRC | TextureUsages::TEXTURE_BINDING,
+        );
         let normals = Image::new(
             device,
             "normals",
@@ -363,6 +371,7 @@ impl Surface {
                 BindingResource::Sampler(&filter),
                 BindingResource::TextureView(&gpu.lookup.view),
                 BindingResource::Sampler(&gpu.repeat),
+                BindingResource::TextureView(&ids.view),
             ],
         );
         let pitch = (w * 4).next_multiple_of(COPY_BYTES_PER_ROW_ALIGNMENT);
@@ -428,7 +437,7 @@ pub struct Gpu {
     lookup_key: Option<u64>,
     shadow_map: Image,
     shadow: Pass,
-    scene: Pass,
+    scene: [Pass; 2],
     flat: Pass,
     flags: u32,
     grade: String,
@@ -519,21 +528,30 @@ impl Gpu {
             "vertex",
             Some("paint"),
             &[COLOR, ID, NORMAL],
-            true,
+            Some(CompareFunction::Less),
         );
         let post = device.create_shader_module(include_wgsl!("composite.wgsl"));
-        let shadow = pipeline(&device, &shader, "shadow", None, &[], true);
-        let scene = pipeline(
+        let shadow = pipeline(
             &device,
             &shader,
-            "vertex",
-            Some("shade"),
-            &[COLOR, ID, NORMAL],
-            true,
+            "shadow",
+            None,
+            &[],
+            Some(CompareFunction::Less),
         );
+        let scene = [CompareFunction::Less, CompareFunction::Greater].map(|compare| {
+            pipeline(
+                &device,
+                &shader,
+                "vertex",
+                Some("shade"),
+                &[COLOR, ID, NORMAL],
+                Some(compare),
+            )
+        });
         let composite = composites(&device, &post);
         let lens = device.create_shader_module(include_wgsl!("focus.wgsl"));
-        let focus = pipeline(&device, &lens, "vertex", Some("focus"), &[OUTPUT], false);
+        let focus = pipeline(&device, &lens, "vertex", Some("focus"), &[OUTPUT], None);
         let blur = device.create_shader_module(include_wgsl!("bloom.wgsl"));
         let bloom = ["extract", "horizontal", "vertical"].map(|entry| {
             device.create_compute_pipeline(&ComputePipelineDescriptor {
@@ -566,7 +584,7 @@ impl Gpu {
             group: bind(&device, &flat, &[uniform.as_entire_binding()]),
             pipeline: flat,
         };
-        let scene = Pass {
+        let scene = scene.map(|scene| Pass {
             group: bind(
                 &device,
                 &scene,
@@ -578,7 +596,7 @@ impl Gpu {
                 ],
             ),
             pipeline: scene,
-        };
+        });
         let lookup = Image::new(
             &device,
             "grade texture",
@@ -774,7 +792,9 @@ impl Gpu {
         }
         let count = (triangles.len() / std::mem::size_of::<crate::Vertex>()) as u32;
         let inv = vp.inverse();
-        let eye = (inv.project_point3(Vec3::ZERO) - inv.project_point3(Vec3::Z * 0.5)).normalize();
+        let reversed = self.flags & crate::graph::REVERSED_Z != 0;
+        let near = if reversed { Vec3::Z } else { Vec3::ZERO };
+        let eye = (inv.project_point3(near) - inv.project_point3(Vec3::Z * 0.5)).normalize();
         if !eye.is_finite() || !inv.is_finite() {
             return Err("Invalid camera matrix".into());
         }
@@ -798,6 +818,9 @@ impl Gpu {
         data[56..64].copy_from_slice(&lighting);
         data[64..68].copy_from_slice(&origin_scale);
         data[OPTIONS] = f32::from_bits(self.flags & crate::graph::SHADOW_FLAGS);
+        data[OPTIONS + 14] = if reversed { 1. } else { 0. };
+        let radius = ((self.flags & crate::graph::LIGHT_RADIUS) >> 24) as f32 / 64.;
+        data[OPTIONS + 15] = radius * radius;
         data[OPTIONS + 1] = f32::from_bits((self.flags & crate::graph::GRADE_MODE) >> 16);
         data[OPTIONS + 2] = f32::from_bits(u32::from(self.lookup_key.is_some()));
         data[OPTIONS + 3] = f32::from_bits((transforms.len() / 80) as u32);
@@ -955,7 +978,7 @@ impl Gpu {
                     let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                         label: Some("Directional shadow"),
                         color_attachments: &[],
-                        depth_stencil_attachment: Some(self.shadow_map.depth()),
+                        depth_stencil_attachment: Some(self.shadow_map.depth(1.)),
                         timestamp_writes: self.timestamp(index),
                         occlusion_query_set: None,
                     });
@@ -989,11 +1012,19 @@ impl Gpu {
                             s.ids.attachment(Color::TRANSPARENT),
                             s.normals.attachment(Color::TRANSPARENT),
                         ],
-                        depth_stencil_attachment: Some(s.depth.depth()),
+                        depth_stencil_attachment: Some(s.depth.depth(if reversed {
+                            0.
+                        } else {
+                            1.
+                        })),
                         timestamp_writes: self.timestamp(index),
                         occlusion_query_set: None,
                     });
-                    let geometry = if graph.flat { &self.flat } else { &self.scene };
+                    let geometry = if graph.flat {
+                        &self.flat
+                    } else {
+                        &self.scene[reversed as usize]
+                    };
                     pass.set_pipeline(&geometry.pipeline);
                     pass.set_bind_group(0, &geometry.group, &[]);
                     if fixed_count > 0 {

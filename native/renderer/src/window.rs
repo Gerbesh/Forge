@@ -28,6 +28,7 @@ pub(super) struct Screen {
     view: TextureView,
     hud_image: Image,
     hud_bytes: Vec<u8>,
+    hud_revision: u64,
     atlas: Image,
     last_atlas: u64,
     quads: Buffer,
@@ -194,14 +195,7 @@ impl Screen {
             return Err(err.to_string());
         }
         device.push_error_scope(ErrorFilter::Validation);
-        let world = pipeline(
-            device,
-            &module,
-            "vertex",
-            Some("background"),
-            &[BGRA],
-            false,
-        );
+        let world = pipeline(device, &module, "vertex", Some("background"), &[BGRA], None);
         let decals = layer(device, &module, true);
         let over = layer(device, &module, false);
         if let Some(err) = pollster::block_on(device.pop_error_scope()) {
@@ -257,6 +251,7 @@ impl Screen {
             hud,
             hud_image,
             hud_bytes: Vec::new(),
+            hud_revision: 0,
             view,
             atlas,
             last_atlas: 0,
@@ -364,7 +359,12 @@ impl Screen {
 }
 
 impl Gpu {
-    unsafe fn present(&mut self, f: &Frame, filter: Option<Filter<'_>>) -> Result<(), String> {
+    unsafe fn present(
+        &mut self,
+        f: &Frame,
+        filter: Option<Filter<'_>>,
+        hud_revision: u64,
+    ) -> Result<(), String> {
         let s = self.surface.as_ref().ok_or("Missing frame")?;
         if !self.submitted
             || (s.output.texture.width(), s.output.texture.height()) != (f.width, f.height)
@@ -417,10 +417,11 @@ impl Gpu {
             f.handle as usize,
             f.sync != 0,
         )?;
-        if !f.hud.is_null() {
+        if !f.hud.is_null() && (hud_revision == 0 || screen.hud_revision != hud_revision) {
             screen.update_hud(&self.queue, unsafe {
                 std::slice::from_raw_parts(f.hud, (f.width * f.height * 4) as usize)
             });
+            screen.hud_revision = hud_revision;
         }
         if f.atlas_width > 0 && (f.atlas_revision == 0 || screen.last_atlas != f.atlas_revision) {
             upload(&self.queue, &screen.atlas, unsafe {
@@ -623,7 +624,26 @@ pub(super) fn call(f: impl FnOnce(&mut Gpu) -> Result<(), String>) -> i32 {
 /// alive until forge_renderer_detach or shutdown, as described in forge_renderer.h.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn forge_renderer_present(frame: *const Frame) -> i32 {
-    call(|gpu| unsafe { gpu.present(frame.as_ref().ok_or("Missing presentation inputs")?, None) })
+    call(|gpu| unsafe {
+        gpu.present(
+            frame.as_ref().ok_or("Missing presentation inputs")?,
+            None,
+            0,
+        )
+    })
+}
+/// # Safety
+/// Same contract as present. A nonzero revision identifies immutable HUD
+/// bytes across all hosts of this device until replaced by a different key.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn forge_renderer_present_hud(frame: *const Frame, revision: u64) -> i32 {
+    call(|gpu| unsafe {
+        gpu.present(
+            frame.as_ref().ok_or("Missing presentation inputs")?,
+            None,
+            revision,
+        )
+    })
 }
 /// # Safety
 /// Same contract as present. Supply code_len readable UTF-8 bytes, 16 floats
@@ -662,6 +682,7 @@ pub unsafe extern "C" fn forge_renderer_present_filtered(
                 front,
                 params,
             }),
+            0,
         )
     })
 }

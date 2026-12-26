@@ -10,6 +10,8 @@ struct Scene {
     lamps: array<vec4f, 256>,
     options: vec4u,
     grade_parameters: vec4f,
+    lens: vec4f,
+    disk: vec4f,
 };
 @group(0) @binding(0) var<uniform> scene: Scene;
 @group(0) @binding(1) var color: texture_2d<f32>;
@@ -18,7 +20,8 @@ struct Scene {
 @group(0) @binding(4) var smooth_sampler: sampler;
 @group(0) @binding(5) var lookup: texture_2d<f32>;
 @group(0) @binding(6) var wrap_filter: sampler;
-@group(0) @binding(7) var glow: texture_2d<f32>;
+@group(0) @binding(7) var object_ids: texture_2d<u32>;
+@group(0) @binding(8) var glow: texture_2d<f32>;
 
 @vertex fn vertex(@builtin(vertex_index) ix: u32) -> @builtin(position) vec4f {
     return vec4f(vec2f(f32(ix & 2u), f32((ix << 1u) & 2u)) * 2. - 1., 0., 1.);
@@ -80,7 +83,7 @@ fn grade(rgb: vec3f, uv: vec2f, grade_texture: texture_2d<f32>, grade_sampler: s
     return rgb; // FORGE_GRADE
 }
 @fragment fn resolve(@builtin(position) p: vec4f) -> @location(0) vec4f {
-    let dims = vec2f(textureDimensions(color));
+    let dims = vec2f(textureDimensions(object_ids));
     let uv = p.xy / dims;
     let q = vec2i(p.xy);
     let normal = textureLoad(normals,q,0);
@@ -90,7 +93,7 @@ fn grade(rgb: vec3f, uv: vec2f, grade_texture: texture_2d<f32>, grade_sampler: s
     if (mode == 1u) { return vec4f(normal.xyz, 1.); }
     if (mode == 2u) {
         let d = textureLoad(depths, q, 0);
-        let v = clamp(1. - d * 3.4, 0., 1.);
+        let v = clamp(1. - select(d,1.-d,scene.disk.z>0.) * 3.4, 0., 1.);
         return vec4f(vec3f(v), 1.);
     }
     if (mode == 3u) { return vec4f(vec3f(occlusion), 1.); }
@@ -102,7 +105,7 @@ fn grade(rgb: vec3f, uv: vec2f, grade_texture: texture_2d<f32>, grade_sampler: s
 // Separate entry point keeps the ordinary and diagnostic pipelines free of
 // bloom reads. Blend into available channel headroom before the game's grade.
 @fragment fn resolve_bloom(@builtin(position) p: vec4f) -> @location(0) vec4f {
-    let dims = vec2f(textureDimensions(color));
+    let dims = vec2f(textureDimensions(object_ids));
     let uv = p.xy / dims;
     let q = vec2i(p.xy);
     let occlusion = contact(uv,q,dims,textureLoad(normals,q,0));

@@ -147,7 +147,12 @@ struct Targets {
                     // range window reaches zero with a continuous first derivative.
                     let edge_light = 1. - (d2/r2)*(d2/r2);
                     let scale2 = scene.origin_scale.w * scene.origin_scale.w;
-                    weight = edge_light * edge_light * scale2 / max(1.e-16, d2 + .09 * scale2);
+                    // A finite emitter removes the bright singularity near walls.
+                    // Match both value and slope of the old falloff past sqrt(2)*radius.
+                    let source2 = scene.lens[1].w * scale2;
+                    let t = max(0., 1. - .5*d2 / max(1.e-16, source2));
+                    let distance2 = d2 + .09 * scale2 + source2 * t * t;
+                    weight = edge_light * edge_light * scale2 / max(1.e-16, distance2);
                 }
                 diffuse += radiance.rgb * (cosine * radiance.w * weight);
             }

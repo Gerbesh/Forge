@@ -37,7 +37,11 @@ int32_t forge_render_lit(uint32_t width, uint32_t height,
    0x80000000 hides a caster from color, depth and picking. 0x40000000
    omits it from the shadow map. All three vertices must agree. Picking
    returns the low 30 bits in this mode, the complete ID otherwise.
+   Bit 14: 3D reverse Z. Pass a camera matrix mapping near to 1 and far to 0.
+   The returned depth uses the same convention. Shadow depth is unaffected.
    Bits 16..23: per-frame mode available in grade as scene.options.y (u32).
+   Bits 24..31: near-field softening radius for inverse-square lights in
+   1/64 world units. Zero retains the original attenuation curve.
    grade is an optional UTF-8 WGSL function body, up to 16384 bytes. */
 int32_t forge_render_frame(uint32_t width, uint32_t height,
                          const ForgeVertex *vertices, uint32_t vertex_count,
@@ -156,6 +160,8 @@ typedef struct {
    window owned by the caller until detach. Optional UTF-8 WGSL function body,
    tightly packed straight RGBA8 atlas and full-size premultiplied BGRA8 HUD. */
 int32_t forge_renderer_present(const ForgeWindowFrame *frame);
+/* Same as present. A unique nonzero revision skips comparisons for an unchanged HUD. */
+int32_t forge_renderer_present_hud(const ForgeWindowFrame *frame, uint64_t revision);
 /* Filter the composed scene and HUD before blending the foreground.
    The UTF-8 WGSL function body receives four vec4f parameters.
    Foreground is another full-sized, premultiplied BGRA8 plane. */

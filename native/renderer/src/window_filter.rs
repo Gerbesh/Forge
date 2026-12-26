@@ -28,7 +28,7 @@ impl Effect {
             return Err(err.to_string());
         }
         device.push_error_scope(ErrorFilter::Validation);
-        let pipeline = pipeline(device, &module, "vertex", Some("resolve"), &[BGRA], false);
+        let pipeline = pipeline(device, &module, "vertex", Some("resolve"), &[BGRA], None);
         if let Some(err) = pollster::block_on(device.pop_error_scope()) {
             return Err(err.to_string());
         }
