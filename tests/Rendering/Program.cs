@@ -1,6 +1,22 @@
 using Forge;
 using System.Numerics;
 
+var moduleIndex=Array.IndexOf(args,"--dx12-module");
+string module=moduleIndex<0 ? null : args[moduleIndex+1];
+if(args.Contains("--native-only"))
+{
+    try
+    {
+        var boot=new FrameRenderer();
+        boot.Submit(1920,1080,Matrix4x4.Identity);
+        boot.Present(0);
+        Dx12Tests.Check(1920,1080,module);
+        Dx12Tests.Check(2560,1440,module);
+    }
+    finally { FrameRenderer.Shutdown(); }
+    return;
+}
+
 Vector3 center = new(144, 0, -72);
 Vertex V(float x, float y, float z, uint id) =>
     new(center + new Vector3(x,y,z), Vector3.UnitY, new(.7f,.4f,.3f), id);
@@ -446,6 +462,7 @@ try
         MotionTests.Check(w,h);
         Console.WriteLine($"{w}x{h} camera, skinned, streamed and invalid motion passed");
         TemporalTests.Check(w,h);
+        Dx12Tests.Check(w,h,module);
         Console.WriteLine($"{w}x{h} temporal visibility and presentation passed");
         if(args.Contains("--profile")) DeferredTests.Profile(w,h);
         Console.WriteLine($"{w}x{h} projection, picking, direct composition and resize passed on {FrameRenderer.Device}");

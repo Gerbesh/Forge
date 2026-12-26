@@ -8,6 +8,8 @@ on:
       - 'global.json'
       - 'native/**'
       - 'managed/Forge.SDK/**'
+      - 'managed/Forge.Rendering/**'
+      - 'tests/Rendering/**'
       - 'managed/Forge.Cli/**'
       - 'managed/Forge.Runner/**'
       - 'samples/**'
@@ -52,6 +54,13 @@ jobs:
           mkdir -m 700 "$RUNNER_TEMP/xdg"
       - name: Build native libraries and portable C# host
         run: python -B tools/build_runner.py
+      - name: Check renderer binding and fallback on software Vulkan
+        if: runner.os == 'Linux'
+        run: dotnet run --project tests/Rendering -c Release -- --native-only
+      - name: Build the external HLSL sample and check pixels on WARP
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./samples/dx12-sharpen/Build.ps1 -Test
       - name: Validate projects, five scenarios, branches, MCP and Linux frames
         run: python -B tests/runner_test.py --report out/runner-check.json ${{ runner.os == 'Linux' && '--render' || '' }}
       - name: Replay the synthetic Windows upgrade and locate a dropped command

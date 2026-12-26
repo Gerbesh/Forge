@@ -5,7 +5,7 @@ use super::*;
 #[repr(C)]
 pub struct Frame {
     current: u64,
-    previous: u64,
+    pub previous: u64,
     pub offset: [f32; 2],
     debug: u32,
 }
@@ -111,14 +111,11 @@ impl Reconstruction {
             && self.visibility.size == src
     }
 
-    pub fn retained(&self, frame: &Frame) -> (&TextureView, Option<&RenderPipeline>) {
-        (
-            &self.history[0].view,
-            (frame.debug == 1).then_some(&self.debug),
-        )
+    pub fn retained(&self, frame: &Frame) -> (&Image, Option<&RenderPipeline>) {
+        (&self.history[0], (frame.debug == 1).then_some(&self.debug))
     }
 
-    pub fn resolve(&mut self, inputs: Inputs<'_>) -> (&TextureView, Option<&RenderPipeline>) {
+    pub fn resolve(&mut self, inputs: Inputs<'_>) -> (&Image, Option<&RenderPipeline>) {
         let Inputs {
             device,
             queue,
@@ -183,7 +180,7 @@ impl Reconstruction {
                 now.texture.size(),
             );
         }
-        (&output.view, (frame.debug == 1).then_some(&self.debug))
+        (output, (frame.debug == 1).then_some(&self.debug))
     }
 
     // Never expose a failed presentation as the previous frame.

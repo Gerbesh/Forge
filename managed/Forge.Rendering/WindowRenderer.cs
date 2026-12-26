@@ -117,7 +117,14 @@ public sealed partial class FrameRenderer
                 Atlas=texels,AtlasWidth=atlasWidth,AtlasHeight=atlasHeight,AtlasRevision=atlasRevision,Hud=overlay };
             var sample=submittedTemporal;
             sample.Debug=DebugTemporal?1u:0u;
-            CheckWindow(sample.Current!=0
+            var native=new NativePass { Size=(uint)sizeof(NativePass),Version=1,
+                Record=Dx12Effect.Record,Context=Dx12Effect.Context };
+            LastDx12Status=Dx12Status.Disabled;
+            CheckWindow(native.Record!=0
+                ? forge_renderer_present_dx12(&frame,Width,Height,filtered?0:hudRevision,
+                    filtered?filter:null,filtered?filterBytes.Length:0,filtered?front:null,filtered?args:null,
+                    sample.Current!=0?&sample:null,&native)
+                : sample.Current!=0
                 ? forge_renderer_present_temporal(&frame,Width,Height,filtered?0:hudRevision,
                     filtered?filter:null,filtered?filterBytes.Length:0,filtered?front:null,filtered?args:null,&sample)
                 : outputWidth!=Width || outputHeight!=Height
@@ -125,6 +132,7 @@ public sealed partial class FrameRenderer
                     filtered?filter:null,filtered?filterBytes.Length:0,filtered?front:null,filtered?args:null)
                 : filtered ? forge_renderer_present_filtered(&frame,filter,filterBytes.Length,front,args)
                 : hudRevision!=0 ? forge_renderer_present_hud(&frame,hudRevision) : forge_renderer_present(&frame));
+            LastDx12Status=native.Status;
             PresentedWidth=outputWidth;
             PresentedHeight=outputHeight;
         }

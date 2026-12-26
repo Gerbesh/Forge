@@ -240,6 +240,7 @@ $studio = (Resolve-Path .\out\Forge-0.4.0\Studio).Path
 | [managed/Forge.SDK](managed/Forge.SDK) | Контракт C#, сессия, проверка версии, сохранение, восстановление и повтор |
 | [samples/depot/code](samples/depot/code) | Мир на C#, решения курьера, маршрут, счётчик, диагностика, геометрия и анимация |
 | [native/renderer](native/renderer) | Собственный рендерер поверх wgpu 24.0.5. Граф проходов теней, сцены, свечения и композиции, буферы ID и глубины |
+| [samples/dx12-sharpen](samples/dx12-sharpen/README.md) | Внешний модуль Direct3D 12 на C++ и HLSL. Масштабирует и повышает резкость 3D до наложения интерфейса |
 | [managed/Forge.Rendering](managed/Forge.Rendering/README.md) | Отрисовка из C#, кеш геометрии, палитра матриц, выбор объектов и обработка цвета в WGSL |
 | [managed/Forge.Runner](managed/Forge.Runner/README.md) | Консольный запуск на трёх ОС, сценарии, MCP и рендер без окна |
 | [managed/Forge.Cli](managed/Forge.Cli) | CLI, MCP, кадры, граф, WinForms, инспектор, профилирование и упаковка |

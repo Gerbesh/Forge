@@ -1,4 +1,9 @@
 use super::*;
+#[cfg(windows)]
+#[path = "dx12.rs"]
+mod dx12;
+#[cfg(windows)]
+pub(crate) use dx12::NativePass;
 #[path = "temporal.rs"]
 mod temporal;
 #[path = "window_filter.rs"]
@@ -11,6 +16,15 @@ struct Filter<'a> {
 }
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+
+#[repr(C)]
+pub struct NativeEffect {
+    size: u32,
+    version: u32,
+    record: Option<unsafe extern "C" fn(*mut c_void, *const c_void) -> i32>,
+    context: *mut c_void,
+    status: u32,
+}
 
 const BGRA: TextureFormat = TextureFormat::Bgra8Unorm;
 const MAX_QUADS: usize = 65536;
@@ -381,6 +395,7 @@ impl Gpu {
         hud_revision: u64,
         source_size: Option<(u32, u32)>,
         temporal: Option<&temporal::Frame>,
+        native: Option<&mut NativeEffect>,
     ) -> Result<(), String> {
         let s = self.surface.as_ref().ok_or("Missing frame")?;
         let src = (s.output.texture.width(), s.output.texture.height());
@@ -523,9 +538,71 @@ impl Gpu {
             screen.temporal = None;
             None
         };
+        let colour = resolved.map_or(&screen.view, |r| &r.0.view);
+        #[cfg(not(windows))]
+        let external: Option<&TextureView> = {
+            if let Some(effect) = native {
+                effect.status = 1;
+            }
+            None
+        };
+        #[cfg(windows)]
+        let external = if let Some(effect) = native {
+            if matches!(resolved, Some((_, Some(_)))) {
+                effect.status = 0;
+                None
+            } else if self.dx12.is_none() && self.adapter.get_info().backend != Backend::Dx12 {
+                effect.status = 1;
+                None
+            } else {
+                if self.dx12.is_none() {
+                    self.dx12 = Some(NativePass::new(&self.device)?);
+                }
+                let pass = self.dx12.as_mut().unwrap();
+                if pass.available() {
+                    // A non-retained TAA pass may already have consumed the
+                    // first timestamp. Do not send an empty query descriptor.
+                    let start = writes.as_mut().and_then(|w| {
+                        let index = w.beginning_of_pass_write_index.take()?;
+                        Some(RenderPassTimestampWrites {
+                            query_set: w.query_set,
+                            beginning_of_pass_write_index: Some(index),
+                            end_of_pass_write_index: None,
+                        })
+                    });
+                    pass.run(
+                        dx12::Inputs {
+                            device: &self.device,
+                            queue: &self.queue,
+                            encoder: &mut encoder,
+                            colour: resolved.map_or(&s.output.texture, |r| &r.0.texture),
+                            view: colour,
+                            depth: &s.depth,
+                            motion: self
+                                .motion
+                                .as_ref()
+                                .filter(|_| self.motion_token != 0)
+                                .map(|m| &m.image),
+                            dst,
+                            reversed: self.flags & crate::graph::REVERSED_Z != 0,
+                            temporal,
+                            token: self.motion_token,
+                            start,
+                        },
+                        effect,
+                    )?
+                } else {
+                    effect.status = 2;
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let full_size = src == dst || resolved.is_some() || external.is_some();
         let world_pipe = if let Some((_, Some(debug))) = resolved {
             debug
-        } else if src == dst || resolved.is_some() {
+        } else if full_size {
             &screen.world
         } else {
             screen.upscale.get_or_insert_with(|| {
@@ -543,17 +620,13 @@ impl Gpu {
             })
         };
         let inputs = [
-            BindingResource::TextureView(resolved.map_or(&screen.view, |r| r.0)),
+            BindingResource::TextureView(external.unwrap_or(colour)),
             BindingResource::Sampler(&s.filter),
         ];
         let world = bind(
             &self.device,
             world_pipe,
-            &inputs[..if src == dst || resolved.is_some() {
-                1
-            } else {
-                2
-            }],
+            &inputs[..if full_size { 1 } else { 2 }],
         );
         let sprites = bind(
             &self.device,
@@ -755,6 +828,7 @@ pub unsafe extern "C" fn forge_renderer_present(frame: *const Frame) -> i32 {
             0,
             None,
             None,
+            None,
         )
     })
 }
@@ -768,6 +842,7 @@ pub unsafe extern "C" fn forge_renderer_present_hud(frame: *const Frame, revisio
             frame.as_ref().ok_or("Missing presentation inputs")?,
             None,
             revision,
+            None,
             None,
             None,
         )
@@ -837,12 +912,52 @@ pub unsafe extern "C" fn forge_renderer_present_temporal(
     params: *const f32,
     temporal: *const temporal::Frame,
 ) -> i32 {
+    unsafe {
+        forge_renderer_present_dx12(
+            frame,
+            source_width,
+            source_height,
+            revision,
+            code,
+            code_len,
+            front,
+            params,
+            temporal,
+            std::ptr::null_mut(),
+        )
+    }
+}
+
+/// # Safety
+/// Same as present_temporal. effect must be null or a valid, writable v1
+/// descriptor. The trusted callback must obey forge_renderer.h.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn forge_renderer_present_dx12(
+    frame: *const Frame,
+    source_width: u32,
+    source_height: u32,
+    revision: u64,
+    code: *const u8,
+    code_len: u32,
+    front: *const u8,
+    params: *const f32,
+    temporal: *const temporal::Frame,
+    effect: *mut NativeEffect,
+) -> i32 {
     call(|gpu| unsafe {
+        let native = effect.as_mut();
+        if let Some(e) = native.as_deref()
+            && (e.size as usize != size_of::<NativeEffect>()
+                || e.version != 1
+                || e.record.is_none())
+        {
+            return Err("Invalid DX12 effect descriptor".into());
+        }
         let f = frame.as_ref().ok_or("Missing frame")?;
         let temporal = temporal.as_ref();
         let source_size = Some((source_width, source_height));
         if code_len == 0 && code.is_null() && front.is_null() && params.is_null() {
-            return gpu.present(f, None, revision, source_size, temporal);
+            return gpu.present(f, None, revision, source_size, temporal, native);
         }
         if code_len == 0
             || code_len > 32768
@@ -871,8 +986,24 @@ pub unsafe extern "C" fn forge_renderer_present_temporal(
             revision,
             source_size,
             temporal,
+            native,
         )
     })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn forge_renderer_drain_dx12() -> i32 {
+    #[cfg(windows)]
+    {
+        let mut gpu = crate::GPU.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pass) = gpu.as_mut().and_then(|g| g.dx12.as_mut())
+            && let Err(e) = pass.drain()
+        {
+            crate::ERROR.set(crate::message(&e));
+            return 1;
+        }
+    }
+    0
 }
 /// # Safety
 /// bgra must be writable for width * height * 4 bytes.

@@ -237,6 +237,46 @@ int32_t forge_renderer_present_temporal(const ForgeWindowFrame *frame,
         uint32_t world_width, uint32_t world_height, uint64_t hud_revision,
         const uint8_t *code, uint32_t length, const uint8_t *foreground, const float params[16],
         const ForgeTemporal *temporal);
+/* Trusted Direct3D 12 world pass, ABI v1. The callback runs synchronously
+   under the render lock. No re-entry, exceptions, retaining frame pointers,
+   closing the command list or submitting work. Record a complete output
+   and return 1, or return 0 to discard the list and use Forge's image.
+   The four slots can each own descriptors/uploads. Slot reuse is fenced.
+   Keep callback-owned GPU resources alive until that slot is reused or
+   forge_renderer_drain_dx12 succeeds. Drain before unloading the module. */
+#define FORGE_DX12_SLOTS 4
+#define FORGE_DX12_TEMPORAL 1u
+#define FORGE_DX12_REVERSED 2u
+typedef struct {
+    uint32_t size, version, slot, flags;
+    void *device, *commands; /* ID3D12Device, ID3D12GraphicsCommandList (DIRECT) */
+    /* ID3D12Resource, read-only PIXEL_SHADER_RESOURCE | NON_PIXEL_SHADER_RESOURCE.
+       colour = B8G8R8A8_UNORM display values before overlays, after optional
+       TAA. depth = R32_FLOAT, motion = R16G16B16A16_FLOAT or NULL. */
+    void *colour, *depth, *motion;
+    /* R8G8B8A8_UNORM with UAV support. Enter and leave in RENDER_TARGET. */
+    void *output;
+    uint32_t width, height; /* colour extent */
+    uint32_t output_width, output_height, scene_width, scene_height;
+    float offset[2]; /* depth and motion use scene pixels, jitter right/down */
+    uint64_t current, previous; /* motion token or 0, prior TAA token or 0 */
+} ForgeDx12Frame;
+typedef int32_t (*ForgeDx12Record)(void *context, const ForgeDx12Frame *frame);
+enum ForgeDx12Status {
+    FORGE_DX12_DISABLED, FORGE_DX12_UNSUPPORTED, FORGE_DX12_BUSY,
+    FORGE_DX12_DECLINED, FORGE_DX12_APPLIED
+};
+typedef struct {
+    uint32_t size, version; /* sizeof(ForgeDx12Effect), 1 */
+    ForgeDx12Record record;
+    void *context;
+    uint32_t status; /* output ForgeDx12Status */
+} ForgeDx12Effect;
+int32_t forge_renderer_present_dx12(const ForgeWindowFrame *frame,
+        uint32_t world_width, uint32_t world_height, uint64_t hud_revision,
+        const uint8_t *code, uint32_t length, const uint8_t *foreground, const float params[16],
+        const ForgeTemporal *temporal, ForgeDx12Effect *effect);
+int32_t forge_renderer_drain_dx12(void);
 int32_t forge_renderer_capture(uint8_t *bgra, uint32_t width, uint32_t height);
 void forge_renderer_detach(void);
 /* One outstanding RGBA8 preview per device. A newer request supersedes it.
