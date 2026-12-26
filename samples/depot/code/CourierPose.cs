@@ -12,6 +12,13 @@ internal readonly record struct CourierPose(
     public const float GloveRadius = .079f, Floor = .001f, AnkleHeight = .129f;
     public static readonly Vector3 ParcelSize = new(.45f, .31f, .324f);
 
+    internal static float Phase(World world)
+    {
+        float travel = world.CourierX * MathF.Round(MathF.Sin(world.Facing))
+                     + world.CourierZ * MathF.Round(MathF.Cos(world.Facing));
+        return travel - MathF.Floor(travel);
+    }
+
     public static CourierPose Sample(World world, CourierMotion? settings = null)
     {
         var gait = settings ?? CourierStyle.Default.Motion;
@@ -25,9 +32,7 @@ internal readonly record struct CourierPose(
         var actor = new BoneFrame(new(world.CourierX, 0, world.CourierZ), Quaternion.CreateFromAxisAngle(Vector3.UnitY, yaw));
         // One gait cycle per cell. Using distance rather than absolute time preserves
         // phase when dispatching, pausing, moving a crate or restoring mid-stride.
-        float travel = world.CourierX * MathF.Round(MathF.Sin(world.Facing))
-                     + world.CourierZ * MathF.Round(MathF.Cos(world.Facing));
-        float phase = travel - MathF.Floor(travel);
+        float phase = Phase(world);
         float step = world.Moving ? MathF.Sin(MathF.Tau * phase) : 0;
         float bounce = world.Moving ? gait.Bounce * (1 - step * step) : 0;
         float turn = world.Moving ? -gait.HeadSway * step : world.State == "Blocked" ? -gait.BlockedTurn : 0;

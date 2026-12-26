@@ -46,6 +46,8 @@ public sealed class Warehouse : IGame
         {
             var actor=JsonSerializer.SerializeToNode(world.Inspect(id),Wire.Json)!.AsObject();
             actor["pose"]=JsonSerializer.SerializeToNode(CourierPose.Sample(world,style.Motion).Describe(Tick),Wire.Json);
+            if(style.Skin is { } skin)
+                actor["skin"]=JsonSerializer.SerializeToNode(skin.Describe(world),Wire.Json);
             return actor;
         }
         if(PickCell(id) is Cell c) return new {id,kind="floor",position=new[]{c.X,0,c.Z},free=world.CanPlace(c.X,c.Z)};

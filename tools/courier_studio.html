@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Forge · Курьер 07</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0a161e;color:#edf6f6;font:15px/1.45 system-ui,sans-serif}
+main{width:min(95vw,1510px);margin:0 auto 32px}
+header,.row,nav{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{margin:18px 0}
+strong{font-size:13px;font-weight:800;letter-spacing:.13em;color:#66e8d5}
+h1{font-size:24px;letter-spacing:-.03em;margin:0 auto 0 6px}
+button,a{font:inherit;border:0;border-radius:6px;color:inherit;background:#203440;cursor:pointer;padding:8px 13px;text-decoration:none}
+button:hover,a:hover{background:#345260}
+button[aria-pressed=true]{color:#10262d;background:#64e4cf;font-weight:600}
+:focus-visible{outline:3px solid #ffc558}
+nav{gap:6px;margin-bottom:12px}
+#scene{display:block;width:100%;height:auto;max-height:70vh;object-fit:contain;background:#101e27}
+#open{display:block;padding:0;cursor:zoom-in}
+.row{margin-top:14px;color:#b1c8d1;font-variant-numeric:tabular-nums}
+#caption{font-size:19px;color:white;font-weight:600;margin-right:auto}
+#metrics{border-top:1px solid #2e4552;padding-top:14px}
+#metrics span{margin-right:auto}
+#metrics a{font-size:14px}
+kbd{font:inherit;color:#ffce6b}
+#joints{width:100%;margin-top:16px;display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:5px}
+#joints div{background:#142732;padding:9px 14px;border-radius:4px}
+#joints small{display:block;color:#a6c2ce;font:13px/1.8 monospace}
+summary{cursor:pointer;margin-top:16px;color:#b8d2dc}
+</style>
+<main>
+<header><strong>FORGE / DEPOT</strong><h1>Курьер №7</h1>
+<button id="hd">1920 × 1080</button><button id="qhd">2560 × 1440</button></header>
+<nav aria-label="Сценарии"></nav>
+<a id="open" target="_blank" rel="noopener" title="Открыть в полном разрешении"><img id="scene" width="1920" height="1080" alt=""></a>
+<div class="row"><span id="caption"></span><span id="frame"></span><kbd>← →</kbd> сменить кадр</div>
+<div class="row" id="metrics"><span id="rig"></span><span id="error"></span>
+<a href="courier.blend">Сцена Blender</a><a href="report.json">Отчёт JSON</a></div>
+<details><summary>Координаты суставов в модели · X, Y, Z в метрах</summary><div id="joints"></div></details>
+</main>
+<script>
+const report=/* REPORT */;
+const captions={pickup:"Получение",blocked:"Преграда",stride:"Шаг",back:"Вид сзади",pose:"Скелет",handoff:"Передача",return:"Возвращение"};
+const list=Object.keys(captions), byId=id=>document.getElementById(id);
+let index=2, width=2560;
+const tabs=list.map((name,i)=>{
+  const button=document.createElement("button");
+  button.textContent=captions[name];
+  button.onclick=()=>show(i);
+  document.querySelector("nav").append(button);
+  return button;
+});
+function show(i){
+  index=(i+list.length)%list.length;
+  const shot=report.shots.find(s=>s.name===list[index]&&s.width===width);
+  const title=captions[shot.name];
+  tabs.forEach((b,k)=>b.setAttribute("aria-pressed",k===index));
+  byId("hd").setAttribute("aria-pressed",width===1920);
+  byId("qhd").setAttribute("aria-pressed",width===2560);
+  byId("scene").src=byId("open").href=shot.file;
+  byId("scene").alt=byId("caption").textContent=title;
+  byId("frame").textContent="Такт "+shot.tick+"  /  Кадр Blender "+(shot.skin.frame+1)+"  /  "+shot.pixels.toLocaleString("ru")+" видимых пикселей";
+  byId("joints").replaceChildren();
+  for(const [name,transform] of Object.entries(shot.skin.modelSpaceJoints)){
+    const row=document.createElement("div"), position=document.createElement("small");
+    row.textContent=name;
+    position.textContent=transform.slice(-3).map(n=>n.toFixed(4)).join("  ");
+    row.append(position);
+    byId("joints").append(row);
+  }
+}
+byId("rig").textContent=report.package.bones+" костей · "+report.mixed+" вершин с несколькими весами · "+report.package.triangles+" треугольников";
+byId("error").textContent="Макс. отклонение от Blender "+(report.comparison.worstMetres*1000).toLocaleString("ru",{maximumSignificantDigits:3})+" мм";
+byId("hd").onclick=()=>{width=1920;show(index)};
+byId("qhd").onclick=()=>{width=2560;show(index)};
+document.addEventListener("keydown",event=>{
+  if(event.key==="ArrowLeft")show(index-1);
+  if(event.key==="ArrowRight")show(index+1);
+});
+show(index);
+</script>
+</html>

@@ -6,9 +6,9 @@ namespace Depot;
 internal sealed record CourierMotion(int Schema, float Bounce, float FootLift, float ArmSwing, float HeadSway, float BlockedTurn);
 internal sealed record CourierPaint(int Jacket, int Trim, int Pants, int Sole, int Skin, int Hair, int Glove);
 
-internal sealed record CourierStyle(CourierPaint Paint, CourierMotion Motion)
+internal sealed record CourierStyle(CourierPaint Paint, CourierMotion Motion, CourierSkin? Skin = null)
 {
-    sealed record Look(int Schema, ResourceReference Material, ResourceReference Animation);
+    sealed record Look(int Schema, ResourceReference Material, ResourceReference Animation, ResourceReference? Skin = null);
     sealed record Palette(int Schema, string Jacket, string Trim, string Pants, string Sole, string Skin, string Hair, string Glove);
 
     // Keep headless worlds and the standalone Scene.Build API usable without a project.
@@ -46,6 +46,7 @@ internal sealed record CourierStyle(CourierPaint Paint, CourierMotion Motion)
         Range("armSwing", m.ArmSwing, .1f, .22f);
         Range("headSway", m.HeadSway, 0, .12f);
         Range("blockedTurn", m.BlockedTurn, 0, .55f);
-        return new(paint, m);
+        var skin = look.Skin is null ? null : new CourierSkin(data, look.Skin);
+        return new(paint, m, skin);
     }
 }

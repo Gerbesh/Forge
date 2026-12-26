@@ -22,13 +22,13 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def blender(executable, command, destination, scene=None):
+def blender(executable, command, destination, scene=None, *, worker=WORKER):
     binary = executable or os.environ.get('FORGE_BLENDER') or shutil.which('blender')
     check(binary, 'Set FORGE_BLENDER or provide --blender pointing to the Blender executable')
     args = [str(binary), '--background', '--factory-startup', '--disable-autoexec', '-noaudio', '-t', '2']
     if scene:
         args.append(str(scene))
-    args.extend(['--python-exit-code', '1', '--python', str(WORKER), '--', command, str(destination)])
+    args.extend(['--python-exit-code', '1', '--python', str(worker), '--', command, str(destination)])
     process = subprocess.run(args, cwd=destination.parent, stdin=subprocess.DEVNULL, capture_output=True,
                              timeout=180, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     check(process.returncode == 0 and destination.is_file(), 'Blender failed: ' +

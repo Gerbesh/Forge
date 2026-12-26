@@ -93,8 +93,24 @@ public static partial class Scene
 
     static void Courier(Mesh m,World w,CourierStyle style)
     {
-        var (jacket,trim,pants,sole,skin,hair,glove)=style.Paint;
         var pose=CourierPose.Sample(w,style.Motion);
+        if(style.Skin is { } model)
+        {
+            model.Draw(m,w,pose);
+            if(pose.Holding)
+            {
+                m.At(7,pose.Root.Position.X,pose.Root.Position.Z,pose.Yaw);
+                Parcel(m,pose.ParcelBottom.Y,pose.ParcelBottom.Z);
+            }
+            return;
+        }
+        Body(m,style.Paint,pose);
+    }
+
+    // The Blender authoring tool uses the same geometry and collects the joint ranges at rest.
+    static void Body(Mesh m,CourierPaint paint,CourierPose pose,List<(string Joint,int Start)>? groups=null)
+    {
+        var (jacket,trim,pants,sole,skin,hair,glove)=paint;
         float hip=pose.Pelvis.Position.Y;
         m.At(7,pose.Root.Position.X,pose.Root.Position.Z,pose.Yaw);
         for(int side=-1;side<=1;side+=2)
@@ -102,15 +118,21 @@ public static partial class Scene
             var limb=side<0?pose.Left:pose.Right;
             var leg=limb.Leg;
             var foot=limb.Sole;
+            groups?.Add((side<0?"Thigh.L":"Thigh.R",m.Points.Count));
             m.Rod(leg.Root,leg.Joint,.104f,pants,9,.095f);
+            groups?.Add((side<0?"Shin.L":"Shin.R",m.Points.Count));
             m.Rod(leg.Joint,leg.Tip,.094f,pants,9,.081f);
+            groups?.Add((side<0?"Knee.L":"Knee.R",m.Points.Count));
             m.Box(leg.Joint.X,leg.Joint.Y,leg.Joint.Z+.061f,.147f,.129f,.105f,Steel,.031f);
+            groups?.Add((side<0?"Boot.L":"Boot.R",m.Points.Count));
             m.Box(foot.X,foot.Y+.049f,foot.Z+.033f,.205f,.098f,.324f,sole,.026f);
             m.Box(foot.X,foot.Y+.12f,foot.Z+.033f,.196f,.132f,.299f,0x995032,.046f);
             m.Box(foot.X,foot.Y+.146f,foot.Z+.089f,.164f,.064f,.092f,Brass,.019f);
         }
 
+        groups?.Add(("Hips",m.Points.Count));
         m.Box(0,hip,.002f,.438f,.191f,.303f,pants,.061f);
+        groups?.Add(("Chest",m.Points.Count));
         m.Box(0,pose.Chest.Position.Y,0,.493f,.438f,.338f,jacket,.075f);
         m.Box(0,hip+.082f,-.01f,.472f,.076f,.356f,glove,.026f);
         m.Box(0,hip+.154f,0,.498f,.066f,.349f,Gold,.022f);
@@ -126,16 +148,21 @@ public static partial class Scene
         {
             var arm=(s<0?pose.Left:pose.Right).Arm;
             var hand=arm.Tip;
+            groups?.Add((s<0?"Arm.L":"Arm.R",m.Points.Count));
             m.Rod(arm.Root,arm.Joint,.114f,jacket,10,.09f);
+            groups?.Add((s<0?"Shoulder.L":"Shoulder.R",m.Points.Count));
             m.Oval(s*.24f,hip+.35f,arm.Root.Z,.097f,.104f,.105f,jacket,8,5);
+            groups?.Add((s<0?"Sleeve.L":"Sleeve.R",m.Points.Count));
             m.Rod(arm.Joint,hand,.086f,trim,10,.073f);
             m.Oval(arm.Joint.X,arm.Joint.Y,arm.Joint.Z,.089f,.089f,.089f,trim,8,5);
             // Cardinal vertices on the glove meet the flat sides of the actual carton.
+            groups?.Add((s<0?"Hand.L":"Hand.R",m.Points.Count));
             m.Oval(hand.X,hand.Y,hand.Z,CourierPose.GloveRadius,.085f,.097f,glove,12,6);
             m.Oval(hand.X,hand.Y+.054f,hand.Z+.012f,.056f,.047f,.052f,Gold,8,4);
         }
 
         // Oversized helmet, visor and earmuffs keep the courier legible at warehouse scale.
+        groups?.Add(("Head",m.Points.Count));
         float head=pose.Head.Position.Y;
         m.At(7,pose.Root.Position.X,pose.Root.Position.Z,pose.Yaw+pose.HeadTurn);
         m.Rod(new(0,hip+.375f,0),new(0,hip+.65f,0),.142f,hair);
