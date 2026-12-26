@@ -9,7 +9,7 @@ namespace Forge;
 internal static class Runner
 {
     static readonly string[] Commands = ["doctor","create","validate","design","actions","command","simulate",
-        "snapshot","fork","switch","branches","replay","compare","inspect","context","support","capture",
+        "snapshot","fork","switch","branches","replay","compare","inspect","context","support","capture","reconstruct",
         "profile","benchmark","mcp","scenario","release","publish","update","telemetry","trailer","play","build"];
 
     static int Main(string[] argv)
@@ -33,7 +33,7 @@ internal static class Runner
 
     static object Execute(Args a)
     {
-        if (a.Op=="help") return new {engine="Forge.Runner", commands=Commands, distribution=Delivery.Help, crashes=Diagnostics.CrashHelp, telemetry=TelemetryCommands.Help,
+        if (a.Op=="help") return new {engine="Forge.Runner", commands=Commands, reconstruct=Reconstruct.Usage, distribution=Delivery.Help, crashes=Diagnostics.CrashHelp, telemetry=TelemetryCommands.Help,
             build="build linux --release --project PATH (Linux x64 with local ForgePlay)",
             play="play --project PATH [--session NAME] [--branch NAME] [--width 1920 --height 1080] [--locale ru|en] [--sound on|off] [--slow-frames N] (SDL2 + SDL2_ttf)",
             trailer="trailer check|preview|render PLAN [--expect DIGEST] [--captions vtt] [--sound effects|off]",
@@ -70,6 +70,7 @@ internal static class Runner
         }
         if (a.Op=="play") WindowPlayer.Validate(a);
         using var project = Open(a);
+        if (a.Op=="reconstruct") return WithSession(project,a,(s,_)=>Reconstruct.Run(a,s.Game,project.Design));
         if (a.Op=="play") return WithSession(project,a,(s,host)=>WindowPlayer.Run(project,s,host,a));
         if (a.Op=="support" && a[1]=="verify") return Diagnostics.Verify(project,a[2]);
         if (a.Op=="support" && a[1]=="batch") return Diagnostics.Batch(project,Console.OpenStandardInput());

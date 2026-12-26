@@ -131,6 +131,59 @@ renderer.View = FrameView.Color;
 
 Доступны 100, 85, 77 и 67 процентов по каждой оси. Для снижения нужны четыре превышения бюджета из пяти при заметной стоимости масштабируемой части сцены. Для повышения нужны три окна замеров с запасом на следующий размер. При отсутствии замеров новый вид остаётся на 100%.
 
+## Выбор сглаживания и реконструкции
+
+`ReconstructionController` закрепляется за одним `FrameRenderer`. Включайте модуль после подготовки устройства. Настройки хранят метод и качество. Путь к доверенной библиотеке передаёт хост. При отсутствии поддержки движок использует полноразмерный TAA и сообщает причину.
+
+```csharp
+FrameRenderer.Prepare(WarmupPipelines.ForwardMotion | WarmupPipelines.Temporal);
+using var control = new ReconstructionController(renderer);
+var settings = new ReconstructionSettings(ReconstructionMethod.Fsr, ReconstructionPreset.Quality);
+if (!control.Select(settings, width, height, modulePath))
+    Console.WriteLine(control.Reason);
+while (running)
+{
+    control.SetFrame(FsrCamera.Perspective(near, far, fovRadians), deltaMs);
+    renderer.Submit(control.RenderWidth, control.RenderHeight, camera);
+    renderer.PresentScaled(width, height, window, hud: hud);
+    var result = control.LastFrame;
+}
+```
+
+| Метод | Пресеты | Параметры |
+|---|---|---|
+| Off, Taa | Native | Встроенные режимы |
+| Dlss | Native (DLAA), Quality, Balanced, Performance, UltraPerformance | Абсолютный путь и постоянный GUID игры в `projectId` |
+| Xess | Native, UltraQualityPlus, UltraQuality, Quality, Balanced, Performance, UltraPerformance | Абсолютный путь |
+| Fsr | Native, Quality, Balanced, Performance, UltraPerformance | Абсолютный путь, параметры камеры и время в `SetFrame` |
+
+При смене качества, разрешения, метода или направления глубины повторите `Select` между кадрами. Смена модуля освобождает его GPU-ресурсы и может потребовать ожидания. Повторный выбор того же режима сохраняет историю. Ошибки аргументов оставляют текущий режим активным.
+
+* `Requested` хранит выбор игры. `ModulePresent` сообщает о наличии указанного файла на диске. Для встроенных методов значение равно `null`.
+* `Active` отражает результат инициализации. `Reason` объясняет отказ. Для AMD в `ProviderVersion` записана версия выбранного алгоритма.
+* `LastFrame` заполняется после успешного `PresentScaled`. Поле `Actual` показывает фактический метод на этом кадре. Поле `Status` показывает результат внешнего прохода. При `Busy` или `Declined` встроенный метод обрабатывает текущий кадр, сессия сохраняется. `Disabled` ожидаем для встроенного метода.
+
+Освободите контроллер до `FrameRenderer.Shutdown()`. Для своего управления ресурсами используйте отдельные сессии из следующего раздела.
+
+### Проверка проекта из терминала
+
+Команда `reconstruct` в Forge CLI и Runner рендерит текущую 3D-сцену с камерой проекта без окна и интерфейса. Симуляция остаётся на текущем такте. Для воспроизводимости конвейер получает интервал 1/60 секунды. По умолчанию команда накапливает один цикл выборок и ещё восемь кадров. Для проверки одиночного кадра задайте `--frames 1`. При сохранении укажите новый PNG в существующей папке.
+
+```powershell
+$env:WGPU_BACKEND = 'dx12'
+./forge.cmd reconstruct --project samples/line --method taa --output taa.png
+./forge.cmd reconstruct --project samples/line --method fsr --module .work/fsr/ForgeFsr.dll --preset quality --output fsr.png
+./forge.cmd reconstruct --project samples/line --method dlaa --module .work/dlss/ForgeDlss.dll --app-id $env:GAME_GUID --width 2560 --height 1440 --output dlaa.png
+```
+
+Для `--method dlss`, `xess` и `fsr` по умолчанию включён `quality`. В JSON смотрите `enabled`, `actual`, `fallbackFrames` и массив `frames`. Отказ с переходом на TAA завершает команду успешно и отражается в отчёте. При загрузке DLL используйте только доверенные файлы. Пути к модулям принимает прямая команда терминала. В каталог MCP она не входит.
+
+Проверку переключения всех трёх модулей на одном устройстве можно выполнить из корня репозитория после сборки в стандартные каталоги. Для неё требуется совместимая RTX и установленный `WGPU_BACKEND=dx12`.
+
+```powershell
+dotnet run --project tests/Dlss -c Release -- .work .work/switch-test 1080 --switch
+```
+
 ## Замена встроенного TAA
 
 Для Windows x64 и Direct3D 12 доступен [модуль NVIDIA DLSS и DLAA](../../native/dlss/README.md). `DlssSession.TryEnable` проверяет поддержку и запрашивает у NGX размер сцены. Для переключения качества или изменения выходного разрешения используйте `TryConfigure`. Встроенный TAA доступен без SDK NVIDIA.

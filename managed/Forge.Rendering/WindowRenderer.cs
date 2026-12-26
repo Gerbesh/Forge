@@ -214,12 +214,18 @@ public sealed partial class FrameRenderer
                     filtered?filter:null,filtered?filterBytes.Length:0,filtered?front:null,filtered?args:null)
                 : filtered ? forge_renderer_present_filtered(&frame,filter,filterBytes.Length,front,args)
                 : hudRevision!=0 ? forge_renderer_present_hud(&frame,hudRevision) : forge_renderer_present(&frame));
+            PresentationNumber++;
+            PresentedTemporal=sample.Current!=0;
             LastNativeStatus=(NativePassStatus)native.Status;
             if(!vk)LastDx12Status=native.Status;
             PresentedWidth=outputWidth;
             PresentedHeight=outputHeight;
         }
     }
+
+    internal ReconstructionController? ReconstructionOwner { get; set; }
+    internal ulong PresentationNumber { get; private set; }
+    internal bool PresentedTemporal { get; private set; }
 
     /// <summary>Explicitly synchronize and download the most recently composed display frame.</summary>
     public unsafe void Capture(Span<byte> bgraPixels)

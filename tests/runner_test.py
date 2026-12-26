@@ -186,7 +186,21 @@ def exercise(root,render):
     assert '--layers' in call('capture','--layers','bad',*dest,ok=False)['error']
     assert '3D' in call('capture','--layers','all','--project','orbit',ok=False)['error']
     assert 'color' in call('capture','--layers','all','--view','normals',*dest,ok=False)['error']
+    assert '3D' in call('reconstruct','--method','taa','--project','orbit',ok=False)['error']
+    assert 'DLAA' in call('reconstruct','--method','dlaa','--preset','quality',*dest,ok=False)['error']
+    assert 'forge_reconstruct' not in names
     if render:
+        # A stock installation has no vendor SDK. Keep the requested method
+        # distinct from the algorithm that produced each captured frame.
+        probe=root/'no module.png'
+        opts=['reconstruct','--method','fsr','--frames',3,'--output',probe,*dest]
+        result=call(*opts)
+        assert not result['enabled'] and result['modulePresent'] is False
+        assert result['requested']=='fsr' and result['reason'] and result['fallbackFrames']==3
+        assert result['frames']==[{'actual':'Taa','pass':'Disabled'}]*3
+        assert (result['sourceWidth'],result['sourceHeight'])==(1920,1080)
+        check_png(probe,1920,1080)
+        assert 'PNG' in call(*opts,ok=False)['error']
         diagnostic,normal=[item['structuredContent'] for item in frames]
         assert diagnostic['design']['shading']=='deferred' and diagnostic['design']['view']=='light'
         assert not diagnostic['design']['bloom'] and normal['design']['bloom']
