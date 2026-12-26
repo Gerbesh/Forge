@@ -10,6 +10,51 @@ static class RayTests
         return [At(-1,-1), At(-1,1), At(1,1), At(1,1), At(1,-1), At(-1,-1)];
     }
 
+    static void CheckPointLights(int w, int h, Vector3 center, Vertex[] floor, Vertex[] high)
+    {
+        var r=new FrameRenderer { SunDirection=new(1,1,0), UseShadowFlags=true, CaptureLayers=true,
+            DirectionalShadows=false, RayPointShadows=true };
+        var camera=Matrix4x4.CreateLookAt(center+Vector3.UnitY*12,center,-Vector3.UnitZ) *
+            Matrix4x4.CreateOrthographic(10,5.625f,.1f,60);
+        // Red lamp over the probe. Green lamp offset so its segment bypasses the blocker.
+        r.Lights=[new(center+new Vector3(0,2,0),10,Vector3.UnitX,2),
+                  new(center+new Vector3(3,2,0),10,Vector3.UnitY,2)];
+        r.Lighting[3]=0;
+        r.Lighting[4]=r.Lighting[5]=r.Lighting[6]=0;
+        r.SetScene([..floor,..high],center,.65f);
+        int probe=h/2*w+w/2;
+        Vector3 Sample(float height, uint flags=FrameRenderer.ShadowOnly)
+        {
+            var blocker=Quad(center+Vector3.UnitY*height,1,flags|71);
+            r.Draw(w,h,camera,blocker);
+            if(r.Ids[probe]!=5 || FrameRenderer.ActiveRayPointShadows!=r.RayPointShadows ||
+               FrameRenderer.ActiveRayShadows!=r.RayShadows)
+                throw new Exception("Local ray state or picking mismatch");
+            return r.LightMap[probe].Diffuse;
+        }
+        var lit=Sample(3);
+        var blocked=Sample(1);
+        if(lit.X<1 || lit.Y<.5f || blocked.X>.001f || Math.Abs(lit.Y-blocked.Y)>.001f)
+            throw new Exception($"Local visibility failed, behind lamp {lit}, between lamp and surface {blocked}");
+        var omitted=Sample(1,FrameRenderer.ShadowOnly|FrameRenderer.NoShadow);
+        if(Vector3.Distance(omitted,lit)>.001f) throw new Exception("NoShadow occluded a point light");
+        r.DirectionalShadows=true;
+        r.Lighting[3]=1;
+        foreach(var mode in Enum.GetValues<RayShadowMode>())
+        {
+            r.RayShadows=mode;
+            Sample(1);
+            if(r.Normals[h/2*w+w*7/10].SunVisibility is not <.05f ||
+                (FrameRenderer.GpuMilliseconds>=0 &&
+                    (FrameRenderer.PassMilliseconds(RenderPass.Shadow)>=0)!=(mode==RayShadowMode.Off)))
+                throw new Exception($"Directional and point shadow passes conflict in {mode}");
+        }
+        r.Lights=[];
+        r.Draw(w,h,camera);
+        if(FrameRenderer.ActiveRayPointShadows || FrameRenderer.ActiveRayShadows!=RayShadowMode.Soft)
+            throw new Exception("Removed lamps left a stale trace request");
+    }
+
     public static void Check(int w, int h, bool require, bool profile)
     {
         FrameRenderer.Prepare(WarmupPipelines.RayShadows);
@@ -46,6 +91,10 @@ static class RayTests
         {
             Require(!require && FrameRenderer.ActiveRayShadows==RayShadowMode.Off &&
                 reference.AsSpan().SequenceEqual(r.Pixels),"Missing ray support or wrong raster fallback");
+            r.RayPointShadows=true;
+            r.Lights=[new(center+Vector3.UnitY*2,5,Vector3.One,1)];
+            Draw();
+            Require(!FrameRenderer.ActiveRayPointShadows,"Unexpected point rays on fallback");
             return;
         }
         Require(FrameRenderer.ActiveRayShadows==RayShadowMode.Hard &&
@@ -86,6 +135,7 @@ static class RayTests
         r.DirectionalShadows=false;
         Draw();
         Require(FrameRenderer.ActiveRayShadows==RayShadowMode.Off && Visibility(0)>.99f,"Disabled sun shadows");
+        CheckPointLights(w,h,center,floor,high);
         if(!profile) return;
         r.DirectionalShadows=true;
         r.CaptureLayers=false;

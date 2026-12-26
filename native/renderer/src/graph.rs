@@ -14,7 +14,7 @@ pub const REVERSED_Z: u32 = 1 << 14;
 pub const DEFERRED: u32 = 1 << 15;
 pub const GRADE_MODE: u32 = 0xff << 16;
 pub const LIGHT_RADIUS: u32 = 0xff << 24;
-pub const FOCUS: u32 = 1 << 11;
+pub const RAY_POINTS: u32 = 1 << 11;
 pub const PASS_COUNT: usize = 11;
 pub type Profile = [f64; PASS_COUNT + 1];
 pub const NO_TIMES: Profile = [-1.; PASS_COUNT + 1];
@@ -51,10 +51,10 @@ pub struct FrameGraph {
 impl FrameGraph {
     #[cfg(test)]
     fn compile(flags: u32) -> Self {
-        Self::with_particles(flags, false)
+        Self::with_effects(flags, false, false)
     }
 
-    pub fn with_particles(flags: u32, requested: bool) -> Self {
+    pub fn with_effects(flags: u32, requested: bool, focused: bool) -> Self {
         let mut graph = Self {
             order: [Composite; PASS_COUNT],
             len: 0,
@@ -65,7 +65,7 @@ impl FrameGraph {
             bloom: flags & BLOOM != 0 && flags & VIEW == 0,
             deferred: flags & (DEFERRED | FLAT) == DEFERRED,
         };
-        graph.visit(if flags & (VIEW | FOCUS) == FOCUS {
+        graph.visit(if focused && flags & VIEW == 0 {
             Focus
         } else {
             Composite
@@ -164,13 +164,13 @@ mod tests {
             &[Shadow, Geometry, Composite]
         );
         assert_eq!(
-            FrameGraph::compile(FOCUS | BLOOM).stages(),
+            FrameGraph::with_effects(BLOOM, false, true).stages(),
             &[
                 Shadow, Geometry, Extract, Horizontal, Vertical, Composite, Focus
             ]
         );
         assert_eq!(
-            FrameGraph::compile(FOCUS | 1).stages(),
+            FrameGraph::with_effects(1, false, true).stages(),
             &[Shadow, Geometry, Composite]
         );
         let pairs = [0u64, 1, 10, 12, 20, 23, 30, 34, 40, 45];
@@ -182,7 +182,7 @@ mod tests {
 
     #[test]
     fn cull_precedes_both_consumers_and_preserves_timer_ids() {
-        let graph = FrameGraph::compile(GPU_CULLING | DEFERRED | BLOOM | FOCUS);
+        let graph = FrameGraph::with_effects(GPU_CULLING | DEFERRED | BLOOM, false, true);
         assert_eq!(
             graph.stages(),
             &[
@@ -204,7 +204,7 @@ mod tests {
 
     #[test]
     fn particles_load_opaque_light_and_feed_bloom_only_in_3d_color() {
-        let graph = FrameGraph::with_particles(GPU_CULLING | DEFERRED | BLOOM | FOCUS, true);
+        let graph = FrameGraph::with_effects(GPU_CULLING | DEFERRED | BLOOM, true, true);
         assert_eq!(
             graph.stages(),
             &[
@@ -222,14 +222,14 @@ mod tests {
             ]
         );
         assert_eq!(graph.query_bytes(), 176);
-        let forward = FrameGraph::with_particles(0, true);
+        let forward = FrameGraph::with_effects(0, true, false);
         assert_eq!(
             forward.stages(),
             &[Shadow, Geometry, ParticleUpdate, ParticleDraw, Composite]
         );
         for flags in [FLAT, 1, 2, 3, 4] {
             assert_eq!(
-                FrameGraph::with_particles(flags, true).stages(),
+                FrameGraph::with_effects(flags, true, false).stages(),
                 FrameGraph::compile(flags).stages()
             );
         }
@@ -239,9 +239,10 @@ mod tests {
     fn disabling_directional_shadows_keeps_camera_culling_and_effects() {
         for mode in [0, DEFERRED] {
             for cull in [0, GPU_CULLING] {
-                let flags = mode | cull | BLOOM | FOCUS;
-                let lit = FrameGraph::with_particles(flags, true);
-                let unshadowed = FrameGraph::with_particles(flags | NO_DIRECTIONAL_SHADOWS, true);
+                let flags = mode | cull | BLOOM;
+                let lit = FrameGraph::with_effects(flags, true, true);
+                let unshadowed =
+                    FrameGraph::with_effects(flags | NO_DIRECTIONAL_SHADOWS, true, true);
                 let expected: Vec<_> = lit
                     .stages()
                     .iter()
@@ -255,7 +256,7 @@ mod tests {
 
     #[test]
     fn deferred_lighting_precedes_effects_and_has_its_own_timer() {
-        let all = FrameGraph::compile(DEFERRED | BLOOM | FOCUS | REVERSED_Z);
+        let all = FrameGraph::with_effects(DEFERRED | BLOOM | REVERSED_Z, false, true);
         assert_eq!(
             all.stages(),
             &[
@@ -263,7 +264,7 @@ mod tests {
             ]
         );
         assert_eq!(all.query_bytes(), 128);
-        let diagnostic = FrameGraph::compile(DEFERRED | BLOOM | FOCUS | 4);
+        let diagnostic = FrameGraph::with_effects(DEFERRED | BLOOM | 4, false, true);
         assert_eq!(
             diagnostic.stages(),
             &[Shadow, Geometry, Lighting, Composite]

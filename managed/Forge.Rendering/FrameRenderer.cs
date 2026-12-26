@@ -56,6 +56,8 @@ public sealed partial class FrameRenderer
     public static bool SupportsRayShadows => (forge_renderer_ray_status() & 1) != 0;
     /// <summary>Effective mode on the shared device after a successful draw, including fallback.</summary>
     public static RayShadowMode ActiveRayShadows => (RayShadowMode)(forge_renderer_ray_status() & 24);
+    /// <summary>True when the shared renderer traced local lights on the last draw.</summary>
+    public static bool ActiveRayPointShadows => (forge_renderer_ray_status() & 2048) != 0;
 
     [DllImport("forge_renderer")] static extern IntPtr forge_renderer_info();
     [DllImport("forge_renderer")] static extern IntPtr forge_renderer_error();
@@ -119,6 +121,9 @@ public sealed partial class FrameRenderer
     /// <summary>Request hard (one ray) or soft (four rays) sun shadows. Active tracing implies
     /// deferred lighting. Unsupported devices retain raster shadows.</summary>
     public RayShadowMode RayShadows { get; set; }
+    /// <summary>One visibility ray per contributing point light on supported devices.
+    /// Independent of the sun. Disabled by default.</summary>
+    public bool RayPointShadows { get; set; }
     /// <summary>Render directional shadows. Disable per frame for a fill light
     /// without changing cached vertex IDs or exposing shadow-only geometry.</summary>
     public bool DirectionalShadows { get; set; } = true;
@@ -427,7 +432,7 @@ public sealed partial class FrameRenderer
             if (forge_render_particles((uint)width, (uint)height, v, (uint)count, (float*)&vp, direct ? null : px,
                     picking ? map : null, picking ? z : null, light,
                     (uint)View | (uint)RayShadows | (DirectionalShadows ? 0u : 32u) | (GpuCulling ? 64u : 0u) | (!SpatialSmoothing || direct && temporal ? 128u : 0u) |
-                    (DeferredLighting ? 32768u : 0u) | (ReversedZ ? 16384u : 0u) |
+                    (RayPointShadows ? 2048u : 0u) | (DeferredLighting ? 32768u : 0u) | (ReversedZ ? 16384u : 0u) |
                     (InverseSquareLights ? 8192u : 0u) | (direct ? 4096u : 0u) | (Bloom ? 512u : 0u) |
                     (UseShadowFlags ? 1024u : 0u) | ((uint)GradeMode << 16) | (radius << 24), grade,
                     (uint)gradeBytes.Length, (float*)&normalization, (float*)&sun, lamps, (uint)points.Length,

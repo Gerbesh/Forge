@@ -17,16 +17,17 @@ if (args is ["--reflex-check",var reflexPath,var samplePath,var height])
     return;
 }
 
+bool night = args.Contains("--night");
 bool pairs = args.Contains("--ray-pairs");
 bool rays = pairs || args.Contains("--rays");
-args = args.Where(a=>a!="--rays" && a!="--ray-pairs").ToArray();
+args = args.Where(a=>a!="--rays" && a!="--ray-pairs" && a!="--night").ToArray();
 bool intel = args.Contains("--xess");
 bool amd = args.Contains("--fsr");
 if (intel && amd) throw new ArgumentException("Choose one module");
 bool visual = args.Contains("--visual");
 args = args.Where(a=>a!="--xess" && a!="--fsr" && a!="--visual").ToArray();
 if (args.Length is not (3 or 4) || !int.TryParse(args[2], out var h) || h is not (1080 or 1440))
-    throw new ArgumentException("Expected module path, fresh output directory, 1080 or 1440, optional mode, --pressure, --switch, --lifecycle or --interpolation (FSR only), optional --xess or --fsr, --rays, --ray-pairs and --visual");
+    throw new ArgumentException("Expected module path, fresh output directory, 1080 or 1440, optional mode, --pressure, --switch, --lifecycle or --interpolation (FSR only), optional --xess or --fsr, --rays, --ray-pairs, --night and --visual");
 if(pairs && (visual || args.Length!=4 || args[3].StartsWith("--")))
     throw new ArgumentException("--ray-pairs requires one reconstruction mode, without --visual");
 var module = Path.GetFullPath(args[0]);
@@ -40,7 +41,28 @@ const string root = "samples/line";
 game.Configure(new GameContent(root, "", "en",
     JsonSerializer.Deserialize<Dictionary<string,string>>(File.ReadAllText(root + "/localization/en.json"))!));
 var geometry = game.BuildFrame(71, 0, 27);
-var r = new FrameRenderer { RayShadows=rays ? RayShadowMode.Soft : RayShadowMode.Off };
+var r = new FrameRenderer();
+void ShadowMode(bool enabled)
+{
+    r.RayShadows=enabled && !night ? RayShadowMode.Soft : RayShadowMode.Off;
+    r.RayPointShadows=enabled && night;
+}
+ShadowMode(rays);
+if(night)
+{
+    // Same geometry as the daylight run. Warm lights at the two station signs,
+    // a cool key over the tracks and a pair of luminaires by the upper arcade.
+    r.DeferredLighting=true;
+    r.Bloom=true;
+    new float[] { .45f,.61f,1,.34f, .29f,.42f,.74f,1 }.CopyTo(r.Lighting,0);
+    r.Lights=[
+        new(new(-7.26f,3.8f,-2.16f),6,new(1,.58f,.24f),1.9f),
+        new(new( 7.26f,3.8f,-2.16f),6,new(1,.58f,.24f),1.9f),
+        new(new(-1,5,3),8,new(.38f,.71f,1),1.4f),
+        new(new(-4,4.7f,-4.75f),6,new(1,.57f,.26f),1.7f),
+        new(new( 4,4.7f,-4.75f),6,new(1,.57f,.26f),1.7f)
+    ];
+}
 r.SetScene(geometry.Buffer.AsSpan(0,geometry.Count), new(0,1.3f,0), .3f);
 var hud = new byte[4*w*h];
 var pixels = new byte[hud.Length];
@@ -133,7 +155,7 @@ try
     session.Dispose();
     Require(!r.TemporalReconstruction && r.Dx12Effect.Record==0, "Effect leaked after shutdown");
     File.WriteAllText(Path.Combine(output,"report.json"),
-        JsonSerializer.Serialize(new { device=FrameRenderer.Device, provider, w,h, rays, reports }, new JsonSerializerOptions{WriteIndented=true}));
+        JsonSerializer.Serialize(new { device=FrameRenderer.Device, provider, w,h, rays, night, reports }, new JsonSerializerOptions{WriteIndented=true}));
 }
 finally { session?.Dispose(); FrameRenderer.Shutdown(); }
 
@@ -294,7 +316,8 @@ void Run(string? mode, bool reversed=false)
             if (visual) Thread.Sleep(35);
             PrepareFrame(w,h);
             r.Submit(sw,sh,Camera(angle));
-            if(rays) Require(FrameRenderer.ActiveRayShadows==r.RayShadows,"Unexpected shadow mode");
+            if(rays) Require(FrameRenderer.ActiveRayShadows==r.RayShadows &&
+                FrameRenderer.ActiveRayPointShadows==r.RayPointShadows,"Unexpected shadow mode");
             bool timed = !capture && r.TryRequestTiming(91);
             r.PresentScaled(w,h,0,hud:hud,hudRevision:1);
             Require(r.LastDx12Status == (session == null ? Dx12Status.Disabled : Dx12Status.Applied),
@@ -361,7 +384,7 @@ void Run(string? mode, bool reversed=false)
         {
             foreach(bool enable in new[]{ false,true, true,false, false,true })
             {
-                r.RayShadows=enable ? RayShadowMode.Soft : RayShadowMode.Off;
+                ShadowMode(enable);
                 r.ResetMotionHistory();
                 int startIndex=gpu.Count;
                 for(int i=0;i<warmup+count;i++)
@@ -372,7 +395,7 @@ void Run(string? mode, bool reversed=false)
                 screen.RemoveRange(startIndex,count);
                 double ms=samples.Order().ElementAt(count/2);
                 runs.Add(new { rays=enable, medianGpuMs=ms, gpuMs=samples });
-                Console.WriteLine($"{name} {r.RayShadows} {count} frames, median GPU {ms:F3} ms");
+                Console.WriteLine($"{name} rays={enable} {count} frames, median GPU {ms:F3} ms");
             }
         }
         var report = new { name,sw,sh,phases, startupMs, staticChange, runs, evaluations=session?.Statistics.Evaluations,

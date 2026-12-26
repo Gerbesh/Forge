@@ -96,7 +96,8 @@ int32_t forge_render_lit(uint32_t width, uint32_t height,
 #define FORGE_NO_DIRECTIONAL_SHADOWS (1u << 5)
 #define FORGE_RAY_HARD (1u << 3)
 #define FORGE_RAY_SOFT (1u << 4)
-/* Prepared device status. Bit 0 means inline ray support. Bits 3 and 4
+#define FORGE_RAY_POINTS (1u << 11)
+/* Prepared device status. Bit 0 means inline ray support. Bits 3, 4 and 11
    reflect the active mode on the shared renderer after a successful draw. */
 uint32_t forge_renderer_ray_status(void);
 /* Bits 0-2: 0 color, 1 normals, 2 depth, 3 AO, 4 lighting.
@@ -114,6 +115,8 @@ uint32_t forge_renderer_ray_status(void);
    0x80000000 hides a caster from color, depth and picking. 0x40000000
    omits it from the shadow map. All three vertices must agree. Picking
    returns the low 30 bits in this mode, the complete ID otherwise.
+   Bit 11: trace finite segments to contributing point lights. Independent
+   of directional shadows. 3D only. Ignored on unsupported devices.
    Bit 14: 3D reverse Z. Pass a camera matrix mapping near to 1 and far to 0.
    The returned depth uses the same convention. Shadow depth is unaffected.
    Bit 15: deferred 3D lighting. Invalid with the flat XY pass.

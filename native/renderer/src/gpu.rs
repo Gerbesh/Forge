@@ -1018,7 +1018,8 @@ impl Gpu {
             self.flags
                 & (crate::graph::SHADOW_FLAGS
                     | crate::graph::NO_DIRECTIONAL_SHADOWS
-                    | crate::graph::RAYS),
+                    | crate::graph::RAYS
+                    | crate::graph::RAY_POINTS),
         );
         data[OPTIONS + 14] = if reversed { 1. } else { 0. };
         let radius = ((self.flags & crate::graph::LIGHT_RADIUS) >> 24) as f32 / 64.;
@@ -1141,23 +1142,28 @@ impl Gpu {
             }
         }
         let cull = self.prepare_culling(prefix, revision, ranges)?;
-        let mut flags = self.flags | if focused { crate::graph::FOCUS } else { 0 };
+        let mut flags = self.flags;
         if !cull {
             flags &= !crate::graph::GPU_CULLING;
         }
-        let trace = self.prepare_rays(ray::Input {
-            fixed: prefix,
-            ranges,
-            revision,
-            streamed: triangles,
-            transforms,
-        })?;
+        let trace = self.prepare_rays(
+            !lamps.is_empty(),
+            ray::Input {
+                fixed: prefix,
+                ranges,
+                revision,
+                streamed: triangles,
+                transforms,
+            },
+        )?;
         if trace {
-            // Trace during deferred lighting. Only the graph skips the raster
-            // shadow pass; scene.options still describes the requested light.
-            flags |= crate::graph::DEFERRED | crate::graph::NO_DIRECTIONAL_SHADOWS;
+            flags |= crate::graph::DEFERRED;
+            // Keep the sun's raster pass when only local lights use ray queries.
+            if self.active_rays & crate::graph::RAYS != 0 {
+                flags |= crate::graph::NO_DIRECTIONAL_SHADOWS;
+            }
         }
-        let graph = FrameGraph::with_particles(flags, !emitters.is_empty());
+        let graph = FrameGraph::with_effects(flags, !emitters.is_empty(), focused);
         if graph.particles {
             if self.particles.is_none() {
                 self.particles = Some(particles::System::new(&self.device)?);

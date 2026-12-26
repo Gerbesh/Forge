@@ -467,7 +467,9 @@ fn bloom_grade_reloads_and_rejects_bad_flags_and_invalid_edits() {
     let before = capture(1920, 1080, flag, bright, code);
     assert_eq!(&before.pixels[..4], &[20, 37, 49, 255]);
     for (flags, body) in [
-        (2048, code),
+        (graph::RAY_HARD | graph::RAY_SOFT, code),
+        (graph::FLAT | graph::RAY_HARD, code),
+        (graph::FLAT | graph::RAY_POINTS, code),
         (graph::FLAT | graph::SHADOW_FLAGS, code),
         (graph::FLAT | graph::NO_DIRECTIONAL_SHADOWS, code),
         (graph::FLAT | graph::DEFERRED, code),

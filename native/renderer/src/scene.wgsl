@@ -186,6 +186,7 @@ fn illuminate(p: Interpolated, n: vec3f, unlit: bool) -> Captured {
                     let distance2 = d2 + .09 * scale2 + source2 * t * t;
                     weight = edge_light * edge_light * scale2 / max(1.e-16, distance2);
                 }
+                // FORGE_POINT_SHADOW
                 diffuse += radiance.rgb * (cosine * radiance.w * weight);
             }
         }

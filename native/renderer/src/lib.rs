@@ -1046,6 +1046,7 @@ pub unsafe extern "C" fn forge_render_particles(
         }
         let allowed = graph::VIEW
             | graph::RAYS
+            | graph::RAY_POINTS
             | graph::NO_DIRECTIONAL_SHADOWS
             | graph::GPU_CULLING
             | graph::UNSMOOTHED
@@ -1064,6 +1065,7 @@ pub unsafe extern "C" fn forge_render_particles(
                     & (graph::NO_DIRECTIONAL_SHADOWS
                         | graph::SHADOW_FLAGS
                         | graph::RAYS
+                        | graph::RAY_POINTS
                         | graph::REVERSED_Z
                         | graph::DEFERRED)
                     != 0)

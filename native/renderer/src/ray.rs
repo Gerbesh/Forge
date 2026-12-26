@@ -1,7 +1,7 @@
 //! Optional inline shadow rays. The base shader never requires ray capabilities.
 //! Keep immutable geometry resident, including casters outside the camera frustum.
 use super::*;
-use crate::graph::{NO_DIRECTIONAL_SHADOWS, RAYS, SHADOW_FLAGS};
+use crate::graph::{NO_DIRECTIONAL_SHADOWS, RAY_POINTS, RAYS, SHADOW_FLAGS};
 
 pub(super) const FEATURES: Features = Features::EXPERIMENTAL_RAY_QUERY
     .union(Features::EXPERIMENTAL_RAY_TRACING_ACCELERATION_STRUCTURE);
@@ -104,7 +104,7 @@ impl Mesh {
             };
             let blas = device.create_blas(
                 &CreateBlasDescriptor {
-                    label: Some("directional casters"),
+                    label: Some("opaque casters"),
                     flags: if immutable {
                         AccelerationStructureFlags::PREFER_FAST_TRACE
                     } else {
@@ -314,12 +314,16 @@ pub(super) struct Shadows {
 
 impl Shadows {
     pub(super) fn new(device: &Device) -> Result<Self, String> {
-        let mut code =
-            include_str!("scene.wgsl").replace("fn light_visibility(", "fn raster_visibility(");
+        let mut code = include_str!("scene.wgsl")
+            .replace("fn light_visibility(", "fn raster_visibility(")
+            .replace(
+                "// FORGE_POINT_SHADOW",
+                "weight *= point_visibility(p.world, n, delta, d2, cosine * radiance.w);",
+            );
         code.push_str(include_str!("ray_shadow.wgsl"));
         device.push_error_scope(ErrorFilter::Validation);
         let shader = device.create_shader_module(ShaderModuleDescriptor {
-            label: Some("inline directional shadows"),
+            label: Some("inline shadow queries"),
             source: ShaderSource::Wgsl(code.into()),
         });
         if let Some(e) = pollster::block_on(device.pop_error_scope()) {
@@ -343,7 +347,7 @@ impl Shadows {
             None,
         );
         let top = TlasPackage::new(device.create_tlas(&CreateTlasDescriptor {
-            label: Some("directional shadow instances"),
+            label: Some("opaque shadow instances"),
             max_instances: 2,
             flags: AccelerationStructureFlags::PREFER_FAST_BUILD,
             update_mode: AccelerationStructureUpdateMode::Build,
@@ -372,6 +376,8 @@ impl Shadows {
         };
         let entries = [
             (0, gpu.uniform.as_entire_binding()),
+            (2, BindingResource::TextureView(&gpu.shadow_map.view)),
+            (3, BindingResource::Sampler(&gpu.comparison)),
             (4, BindingResource::TextureView(&g.base.view)),
             (5, BindingResource::TextureView(&g.normal.view)),
             (6, BindingResource::TextureView(&s.depth.view)),
@@ -379,7 +385,7 @@ impl Shadows {
         ]
         .map(|(binding, resource)| BindGroupEntry { binding, resource });
         let group = gpu.device.create_bind_group(&BindGroupDescriptor {
-            label: Some("directional ray lighting"),
+            label: Some("ray lighting"),
             layout: &pipeline.get_bind_group_layout(0),
             entries: &entries,
         });
@@ -395,12 +401,20 @@ impl Gpu {
         u32::from(self.device.features().contains(FEATURES)) | self.active_rays
     }
 
-    pub(super) fn prepare_rays(&mut self, data: Input<'_>) -> Result<bool, String> {
+    pub(super) fn prepare_rays(
+        &mut self,
+        has_lamps: bool,
+        data: Input<'_>,
+    ) -> Result<bool, String> {
         self.active_rays = 0;
-        if self.flags & RAYS == 0
-            || self.flags & NO_DIRECTIONAL_SHADOWS != 0
-            || !self.device.features().contains(FEATURES)
-        {
+        let mut requested = self.flags & (RAYS | RAY_POINTS);
+        if self.flags & NO_DIRECTIONAL_SHADOWS != 0 {
+            requested &= !RAYS;
+        }
+        if !has_lamps {
+            requested &= !RAY_POINTS;
+        }
+        if requested == 0 || !self.device.features().contains(FEATURES) {
             return Ok(false);
         }
         let mut state = match self.rays.take() {
@@ -408,7 +422,7 @@ impl Gpu {
             None => Shadows::new(&self.device)?,
         };
         if state.casters.upload(self, data) {
-            self.active_rays = self.flags & RAYS;
+            self.active_rays = requested;
         }
         self.rays = Some(state);
         Ok(self.active_rays != 0)
