@@ -254,7 +254,12 @@ impl System {
             })],
             depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
                 view: &surface.depth.view,
-                depth_ops: None,
+                // Track the attachment store as a write for Vulkan barriers.
+                // The pipeline itself still disables per-fragment depth writes.
+                depth_ops: Some(Operations {
+                    load: LoadOp::Load,
+                    store: StoreOp::Store,
+                }),
                 stencil_ops: None,
             }),
             timestamp_writes,

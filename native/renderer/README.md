@@ -144,7 +144,7 @@ dotnet run --project tests/Rendering -c Release -- --culling-only --require-cull
 
 ### Стоимость мелких капель
 
-`dotnet run --project tests/Rendering -c Release -- --particles-only --profile` измеряет один источник над пустой сценой. [Тест](../../tests/Rendering/ParticleTests.cs) берёт медиану 21 кадра после пяти прогревочных. Замер на Windows x64, GeForce RTX 4060 Ti, 1 048 576 слотов. Значения в миллисекундах GPU.
+`dotnet run --project tests/Rendering -c Release -- --particles-only --profile` измеряет один источник над пустой сценой. [Тест](../../tests/Rendering/ParticleTests.cs) берёт медиану 21 кадра после пяти прогревочных. Замер сборки `b94679b` на Windows x64, GeForce RTX 4060 Ti, 1 048 576 слотов. После замера уточнена синхронизация буфера глубины при сохранении прохода в Vulkan. Значения в миллисекундах GPU.
 
 | API | Размер | Расчёт | Отрисовка | Весь граф сцены |
 | --- | --- | ---: | ---: | ---: |
