@@ -3,11 +3,24 @@ using System.Numerics;
 
 internal static class CanvasTests
 {
+    [System.Runtime.InteropServices.UnmanagedFunctionPointer(System.Runtime.InteropServices.CallingConvention.Cdecl)]
+    delegate void Notify(nint context,ulong id,uint boundary);
+
     internal static void Check(int w,int h)
     {
         void Require(bool good,string detail)
         {
             if (!good) throw new Exception($"Canvas {w}x{h}: {detail}");
+        }
+        ulong calls=0,last=0;
+        uint boundary=0;
+        nint context=0;
+        Notify notify=(c,id,b)=>{calls++;context=c;last=id;boundary=b;};
+        nint observer=System.Runtime.InteropServices.Marshal.GetFunctionPointerForDelegate(notify);
+        void Expect(ulong n,ulong id)
+        {
+            Require(context==789 && calls==n && last==id && boundary==(uint)PresentationBoundary.Submitted,
+                "unexpected callback or fake presentation");
         }
         var r=new FrameRenderer { TemporalReconstruction=true };
         Vertex V(float x,float y)=>new(new(x,y,-3),Vector3.UnitZ,Vector3.One,23);
@@ -33,7 +46,9 @@ internal static class CanvasTests
                 try { r.PresentCanvas(w,h,background,w-vw+1,y,vw,vh,0); throw new Exception("Invalid viewport accepted"); }
                 catch (ArgumentException) {}
             }
+            if (i==0) r.NextPresentationObserver=new(observer,789,0x100000001);
             r.PresentCanvas(w,h,background,x,y,vw,vh,0,revision:i<5?851u:852u,hud:hud);
+            Expect(1,0x100000001);
             r.CaptureCanvas(actual);
             r.Capture(world);
             Require(world[marker]==255 && world[marker+1]==0 && world[marker+2]==255,"HUD was resampled");
@@ -53,7 +68,11 @@ internal static class CanvasTests
         var other=new FrameRenderer { MotionVectors=true };
         other.SetScene([V(-8,-4),V(8,-4),V(0,5)]);
         other.Submit(vw,vh,camera);
+        other.NextPresentationObserver=new(observer,789,10);
         other.Present(0);
+        Expect(2,10);
+        GC.KeepAlive(notify);
+        Require(other.NextPresentationObserver==default,"observer survived presentation");
         Require(!r.TryPickPresented(vw/2,vh/2,out _),"stale object ID");
         Require(other.TryPickPresented(vw/2,vh/2,out var latest) && latest==23,"ordinary direct pick failed");
         Console.WriteLine($"{w}x{h} canvas, moved viewport, background changes, HUD and direct picks passed");

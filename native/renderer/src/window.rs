@@ -12,6 +12,8 @@ mod vulkan;
 pub(crate) use native::NativePass;
 #[path = "canvas.rs"]
 mod canvas;
+#[path = "markers.rs"]
+mod markers;
 #[path = "temporal.rs"]
 mod temporal;
 #[path = "window_filter.rs"]
@@ -480,6 +482,7 @@ impl Gpu {
         temporal: Option<&temporal::Frame>,
         native: Option<(Backend, u32, &mut NativeEffect)>,
         canvas: Option<&canvas::CanvasFrame>,
+        observer: Option<&markers::Observer>,
     ) -> Result<(), String> {
         let src = self
             .surface
@@ -891,6 +894,9 @@ impl Gpu {
             .present_timing
             .resolve(&self.device, self.timing.as_ref(), &mut encoder);
         self.queue.submit([encoder.finish()]);
+        if let Some(o) = observer {
+            o.submitted();
+        }
         if let Some(t) = temporal {
             screen.temporal.as_mut().unwrap().commit(t, reused);
         }
@@ -902,7 +908,13 @@ impl Gpu {
             self.present_timing.map(data);
         }
         if let Some(image) = swap {
+            if let Some(o) = observer {
+                o.present_start();
+            }
             image.present();
+            if let Some(o) = observer {
+                o.present_end();
+            }
         }
         self.submitted = false;
         Ok(())
@@ -1001,6 +1013,7 @@ pub unsafe extern "C" fn forge_renderer_present(frame: *const Frame) -> i32 {
             None,
             None,
             None,
+            None,
         )
     })
 }
@@ -1014,6 +1027,7 @@ pub unsafe extern "C" fn forge_renderer_present_hud(frame: *const Frame, revisio
             frame.as_ref().ok_or("Missing presentation inputs")?,
             None,
             revision,
+            None,
             None,
             None,
             None,
@@ -1165,6 +1179,7 @@ pub unsafe extern "C" fn forge_renderer_present_dx12_wait(
             Backend::Dx12,
             wait_us,
             None,
+            None,
         )
     }
 }
@@ -1238,6 +1253,7 @@ pub unsafe extern "C" fn forge_renderer_present_vulkan_wait(
             Backend::Vulkan,
             wait_us,
             None,
+            None,
         )
     }
 }
@@ -1262,6 +1278,7 @@ unsafe fn present_native(
     backend: Backend,
     wait_us: u32,
     canvas: Option<&canvas::CanvasFrame>,
+    observer: Option<&markers::Observer>,
 ) -> i32 {
     call(|gpu| unsafe {
         let native = effect.as_mut();
@@ -1281,7 +1298,16 @@ unsafe fn present_native(
         let temporal = temporal.as_ref();
         let source_size = Some((source_width, source_height));
         if code_len == 0 && code.is_null() && front.is_null() && params.is_null() {
-            return gpu.present(f, None, revision, source_size, temporal, native, canvas);
+            return gpu.present(
+                f,
+                None,
+                revision,
+                source_size,
+                temporal,
+                native,
+                canvas,
+                observer,
+            );
         }
         if code_len == 0
             || code_len > 32768
@@ -1312,6 +1338,7 @@ unsafe fn present_native(
             temporal,
             native,
             canvas,
+            observer,
         )
     })
 }

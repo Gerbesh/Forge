@@ -54,8 +54,14 @@ public sealed partial class FrameRenderer
                 Record=vk?VulkanEffect.Record:Dx12Effect.Record,Context=vk?VulkanEffect.Context:Dx12Effect.Context };
             LastDx12Status=Dx12Status.Disabled;
             LastNativeStatus=NativePassStatus.Disabled;
-            CheckWindow(forge_renderer_present_canvas(&frame,Width,Height,sample.Current!=0?&sample:null,
-                native.Record!=0?&native:null,vk?1u:0u,native.Record==0?0:vk?VulkanSlotWaitMicros:Dx12SlotWaitMicros,&canvas));
+            var observer=NextPresentationObserver;
+            NextPresentationObserver=default;
+            uint wait=native.Record==0?0:vk?VulkanSlotWaitMicros:Dx12SlotWaitMicros;
+            CheckWindow(observer!=default
+                ? forge_renderer_present_marked(&frame,Width,Height,0,null,0,null,null,sample.Current!=0?&sample:null,
+                    native.Record!=0?&native:null,vk?1u:0u,wait,&canvas,&observer)
+                : forge_renderer_present_canvas(&frame,Width,Height,sample.Current!=0?&sample:null,
+                    native.Record!=0?&native:null,vk?1u:0u,wait,&canvas));
             PresentationNumber++;
             PresentedTemporal=sample.Current!=0;
             LastNativeStatus=(NativePassStatus)native.Status;

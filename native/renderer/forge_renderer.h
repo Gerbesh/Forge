@@ -475,6 +475,21 @@ typedef struct {
 int32_t forge_renderer_present_canvas(const ForgeWindowFrame *frame,
         uint32_t world_width, uint32_t world_height, const ForgeTemporal *temporal,
         void *effect, uint32_t vulkan, uint32_t wait_us, const ForgeCanvas *canvas);
+/* Optional observer for the regular or canvas path. Called synchronously on
+   the submitting thread under the render lock. No re-entry or unwinding.
+   The final queue submission triggers SUBMITTED. Only a real surface swap
+   triggers START and END. No callback or context is retained. */
+enum ForgeFrameBoundary { FORGE_SUBMITTED, FORGE_PRESENT_START, FORGE_PRESENT_END };
+typedef struct {
+    void (*record)(void *context, uint64_t frame_id, uint32_t boundary);
+    void *context;
+    uint64_t frame_id; /* nonzero */
+} ForgeFrameObserver;
+int32_t forge_renderer_present_marked(const ForgeWindowFrame *frame,
+        uint32_t world_width, uint32_t world_height, uint64_t hud_revision,
+        const uint8_t *code, uint32_t length, const uint8_t *foreground, const float params[16],
+        const ForgeTemporal *temporal, void *effect, uint32_t vulkan, uint32_t wait_us,
+        const ForgeCanvas *canvas, const ForgeFrameObserver *observer);
 /* The canvas includes the surrounding UI. The regular capture still
    reads the viewport alone. token is the submitted motion token or 0. */
 int32_t forge_renderer_capture_canvas(uint8_t *bgra, uint32_t width, uint32_t height, uint64_t token);
