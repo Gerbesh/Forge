@@ -165,7 +165,8 @@ internal static class Frames
             stream.Write(MemoryMarshal.AsBytes(visible.AsSpan()));
             stream.Write(MemoryMarshal.AsBytes(view.Depth.AsSpan()));
         }
-        var layers = view.Normals.Length == 0 ? null : FrameLayers.Write(path, view, visible);
+        var layers = view.Normals.Length == 0 ? null : FrameArchive.WriteLayers(path,
+            new FrameImage(w, h, view.Bgra, visible, view.Depth, view.Normals, view.LightMap));
         var common = new
         {
             frame = id,
@@ -197,75 +198,7 @@ internal static class Frames
         Wire.Atomic(Path.Combine(path, "frame.json"), JsonSerializer.SerializeToUtf8Bytes(new { metadata = common, view.Matrix, objects }, Wire.Json));
         return common;
     }
-    public static object Pixel(string root, Args request)
-    {
-        string frame = Check.Id(request.Get("frame") ?? throw new ArgumentException("Missing --frame"), 160);
-        int x = int.Parse(request[2]), y = int.Parse(request[3]);
-        string path = Path.Combine(root, "frames", frame);
-        if (!File.Exists(Path.Combine(path, "frame.json"))) throw new FileNotFoundException("Frame unavailable in this session");
-        var doc = JsonSerializer.Deserialize<JsonElement>(File.ReadAllBytes(Path.Combine(path, "frame.json")));
-        var meta = doc.GetProperty("metadata");
-        if (meta.GetProperty("frame").GetString() != frame ||
-            meta.GetProperty("session").GetString() != Path.GetFileName(root) ||
-            (request.Get("branch") is string branch && meta.GetProperty("branch").GetString() != Check.Id(branch)))
-            throw new InvalidDataException("Frame does not belong to the requested session or branch");
-        int w = meta.GetProperty("width").GetInt32(), h = meta.GetProperty("height").GetInt32();
-        if (x < 0 || y < 0 || x >= w || y >= h || w > 4096 || h > 4096) throw new ArgumentOutOfRangeException("pixel");
-        var viewport = meta.TryGetProperty("viewport", out var vp) ? vp.Deserialize<Layout>(Wire.Json)! : new Layout("scene", 0, 0, w, h);
-        if (viewport.Width is < 1 or > 4096 || viewport.Height is < 1 or > 4096 ||
-            viewport.Width * viewport.Height > 12_000_000 || viewport.X < 0 || viewport.Y < 0 ||
-            viewport.X > w - viewport.Width || viewport.Y > h - viewport.Height)
-            throw new InvalidDataException("Invalid frame viewport");
-        if (meta.TryGetProperty("ui", out var ui))
-        {
-            foreach (var item in ui.EnumerateArray())
-            {
-                var b = item.Deserialize<Layout>(Wire.Json)!;
-                if (new Rectangle(b.X, b.Y, b.Width, b.Height).Contains(x, y))
-                    return new { frame, branch = meta.GetProperty("branch"), tick = meta.GetProperty("tick"), x, y, id = 0, observation = new { kind = "ui", bounds = b } };
-            }
-        }
-        int u = x - viewport.X, v = y - viewport.Y;
-        if (u < 0 || u >= viewport.Width || v < 0 || v >= viewport.Height)
-            return new { frame, branch = meta.GetProperty("branch"), tick = meta.GetProperty("tick"), x, y, id = 0, observation = new { kind = "background" } };
-        uint key;
-        float depth;
-        object? surface = null;
-        if (meta.TryGetProperty("layers", out var layers) && layers.ValueKind == JsonValueKind.Object)
-        {
-            if (layers.GetProperty("version").GetInt32() != 1) throw new InvalidDataException("Unknown frame layer version");
-            (key, depth, surface) = FrameLayers.Read(path, viewport, u, v);
-        }
-        else
-        {
-            using var stream = new BrotliStream(File.OpenRead(Path.Combine(path, "maps.br")), CompressionMode.Decompress);
-            int at = v * viewport.Width + u; var bytes = new byte[checked(viewport.Width * viewport.Height * 4)];
-            stream.ReadExactly(bytes);
-            key = BitConverter.ToUInt32(bytes, at * 4);
-            stream.ReadExactly(bytes);
-            depth = BitConverter.ToSingle(bytes, at * 4);
-        }
-        float[]? position = null;
-        if ((key != 0 || surface != null) && doc.TryGetProperty("matrix", out var matrix))
-        {
-            if (!Matrix4x4.Invert(matrix.Deserialize<Matrix4x4>(Wire.Json), out var inverse))
-                throw new InvalidDataException("Captured camera is singular");
-            var p = Vector4.Transform(new Vector4(2 * (u + .5f) / viewport.Width - 1,
-                1 - 2 * (v + .5f) / viewport.Height, depth, 1), inverse);
-            position = [p.X / p.W, p.Y / p.W, p.Z / p.W];
-        }
-        return new
-        {
-            frame,
-            branch = meta.GetProperty("branch"),
-            tick = meta.GetProperty("tick"),
-            x,
-            y,
-            id = key,
-            depth,
-            position,
-            surface,
-            observation = key == 0 ? (object)new { kind = surface == null ? "background" : "unassigned" } : doc.GetProperty("objects").GetProperty(key.ToString())
-        };
-    }
+    public static object Pixel(string root, Args request) =>
+        FrameArchive.InspectSession(root, request.Get("frame") ?? throw new ArgumentException("Missing --frame"),
+            int.Parse(request[2]), int.Parse(request[3]), request.Get("branch"));
 }

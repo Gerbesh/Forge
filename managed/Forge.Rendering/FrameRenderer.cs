@@ -305,7 +305,33 @@ public sealed partial class FrameRenderer
     public void ReadPicking()
     {
         if (!canReplay) throw new InvalidOperationException("Draw the current scene before requesting picks");
-        if (!readable) Rasterize(Width, Height, lastCount, lastCamera, true,replay:true);
+        if (!readable || CaptureLayers && !layersReadable)
+            Rasterize(Width, Height, lastCount, lastCamera, true,replay:true);
+    }
+
+    /// <summary>Save the last view and game observations in CLI capture format.
+    /// Call on the rendering thread before modifying the scene or camera. Supply
+    /// the composited native-resolution BGRA8 presentation for a direct submission.
+    /// Geometry is replayed with the centred picking camera, including under TAA.</summary>
+    public SavedFrame Archive(string project, string session, string branch, long tick,
+        Func<uint, object?> observe, ReadOnlySpan<byte> finalBgra = default,
+        ReadOnlySpan<byte> hud = default, FrameControl[]? ui = null, object? context = null)
+    {
+        if (!canReplay) throw new InvalidOperationException("No retained scene");
+        if (finalBgra.IsEmpty)
+        {
+            if (onGpu) throw new InvalidOperationException("Capture the presentation before archiving a direct frame");
+            finalBgra = Pixels;
+        }
+        bool prior = CaptureLayers;
+        try
+        {
+            CaptureLayers = true;
+            ReadPicking();
+            return FrameArchive.Save(project, session, branch, tick, projection,
+                new FrameImage(Width, Height, finalBgra, Ids, Depth, Normals, LightMap, ReversedZ, hud), observe, ui, context);
+        }
+        finally { CaptureLayers = prior; }
     }
 
     unsafe void Rasterize(int width, int height, int count, Matrix4x4 vp, bool picking, bool direct=false,bool replay=false)

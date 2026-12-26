@@ -33,6 +33,7 @@ var shot = new Shot(center, new(3,8,7), 36);
 try
 {
     PrepareTests.Check();
+    FrameArchiveTests.Check(renderer,shot,actor);
     foreach (var (w,h) in new[] { (1920,1080), (2560,1440) })
     {
         renderer.Draw(w,h,shot,actor);
