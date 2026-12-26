@@ -397,6 +397,9 @@ int32_t forge_renderer_present_dx12_wait(const ForgeWindowFrame *frame,
         uint32_t world_width, uint32_t world_height, uint64_t hud_revision,
         const uint8_t *code, uint32_t length, const uint8_t *foreground, const float params[16],
         const ForgeTemporal *temporal, ForgeDx12Effect *effect, uint32_t wait_us);
+/* Wait for the active D3D12 or Vulkan recorder before reading its own
+   staging resources. Preserves temporal history. Drain before unloading. */
+int32_t forge_renderer_wait_native(void);
 int32_t forge_renderer_drain_dx12(void);
 /* Borrow the prepared device to probe capabilities and create resources
    before choosing the scene size. Windows only. The visitor runs once

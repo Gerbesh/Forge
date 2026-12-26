@@ -1343,6 +1343,18 @@ unsafe fn present_native(
     })
 }
 
+/// Wait for accepted recorder work without invalidating reconstruction history.
+#[unsafe(no_mangle)]
+pub extern "C" fn forge_renderer_wait_native() -> i32 {
+    call(|_gpu| {
+        #[cfg(any(windows, target_os = "linux"))]
+        if let Some(pass) = _gpu.native.as_mut() {
+            pass.wait()?;
+        }
+        Ok(())
+    })
+}
+
 fn drain_native(_backend: Backend) -> i32 {
     #[cfg(any(windows, target_os = "linux"))]
     {

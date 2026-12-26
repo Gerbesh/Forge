@@ -37,6 +37,13 @@ public sealed partial class FrameRenderer
     /// Only call when releasing plugin resources, never inside a callback.</summary>
     public static void DrainDx12() => CheckWindow(forge_renderer_drain_dx12());
 
+    /// <summary>Wait for commands recorded by the current D3D12 or Vulkan effect
+    /// without discarding history. Use for synchronous tool readback only, outside
+    /// the callback. Still drain the appropriate backend before unloading.</summary>
+    public static void WaitForNativeEffect() => CheckWindow(forge_renderer_wait_native());
+
+    [DllImport("forge_renderer")] static extern int forge_renderer_wait_native();
+
     [DllImport("forge_renderer")] static extern int forge_renderer_drain_dx12();
     [DllImport("forge_renderer")] static extern unsafe int forge_renderer_present_dx12(
         WindowFrame* frame, int width, int height, ulong revision, byte* filter, int length,

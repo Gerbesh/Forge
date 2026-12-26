@@ -86,6 +86,13 @@ impl NativePass {
             Recorder::Vulkan(p) => p.available(wait_us),
         }
     }
+    pub(super) fn wait(&mut self) -> Result<(), String> {
+        match &mut self.recorder {
+            #[cfg(windows)]
+            Recorder::Dx12(p) => p.wait(),
+            Recorder::Vulkan(p) => p.drain(),
+        }
+    }
     pub(super) fn drain(&mut self) -> Result<(), String> {
         match &mut self.recorder {
             #[cfg(windows)]

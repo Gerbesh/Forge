@@ -254,6 +254,7 @@ internal static class NativePassTests
                 ulong token=seen.Current;
                 var shift=seen.Offset;
                 var output=seen.Output;
+                FrameRenderer.WaitForNativeEffect();
                 Frame2(pixels);
                 Require(Status()==NativePassStatus.Applied && seen.Previous==token && seen.Current!=token &&
                     seen.Offset!=shift && history.Offset==shift && history.History==(ulong)output &&

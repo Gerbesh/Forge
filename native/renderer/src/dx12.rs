@@ -174,7 +174,7 @@ impl NativePass {
     }
 
     // Only explicit unload or renderer teardown drains the entire queue.
-    pub(super) fn drain(&mut self) -> Result<(), String> {
+    pub(super) fn wait(&self) -> Result<(), String> {
         if self.last != 0 && unsafe { self.fence.GetCompletedValue() } < self.last {
             unsafe {
                 self.fence
@@ -182,6 +182,11 @@ impl NativePass {
             }
             .map_err(|e| e.to_string())?;
         }
+        Ok(())
+    }
+
+    pub(super) fn drain(&mut self) -> Result<(), String> {
+        self.wait()?;
         for slot in &mut self.slots {
             *slot = None;
         }
