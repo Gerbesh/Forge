@@ -100,7 +100,8 @@ public sealed partial class World
         {
             return new
             {
-                id, kind = id == 0 ? "world" : "courier", tick = Tick, state = State, delivered = Delivered,
+                id, kind = id == 0 ? "world" : "courier", entity = id == 0 ? null : "depot.courier",
+                tick = Tick, state = State, delivered = Delivered,
                 seed = _seed, order = Order, leg = _leg.ToString(), target = Target,
                 courierX = CourierX, courierZ = CourierZ, boxX = BoxX, boxZ = BoxZ, carrying = Carrying,
                 moving = Moving, facing = Facing, position = Point(CourierX, CourierZ),
@@ -121,7 +122,7 @@ public sealed partial class World
         if (id == BoxId)
             return new
             {
-                id, kind = "crate", position = Point(BoxX, BoxZ), atGate = _box == Gate,
+                id, kind = "crate", entity = "depot.crate", position = Point(BoxX, BoxZ), atGate = _box == Gate,
                 blocking = _obstructed ? (uint?)CourierId : null,
                 reason = _obstructed ? "Crate 18 blocks every route to the current target."
                     : _box == Gate ? "The gate is closed." : "Crate occupies one floor cell.",
@@ -132,7 +133,8 @@ public sealed partial class World
             int side = id == PickupId ? -1 : 1;
             return new
             {
-                id, kind = id == PickupId ? "pickup" : "delivery", position = Point(7 * side, 0),
+                id, kind = id == PickupId ? "pickup" : "delivery", entity = id == PickupId ? "depot.pickup" : "depot.desk",
+                position = Point(7 * side, 0),
                 access = Point(6 * side, 0), targetOf = Target == id ? (uint?)CourierId : null,
                 delivered = Delivered, source = "code/World.cs#Arrive"
             };

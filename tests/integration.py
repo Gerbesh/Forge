@@ -69,6 +69,7 @@ def main():
             for item in (7,18):
                 hit=inspect(**before['pixels'][str(item)])
                 assert hit['id']==item and hit['branch']=='A' and hit['tick']==40
+                assert hit['observation']['entity']==('depot.courier' if item==7 else 'depot.crate')
                 if item==7:assert hit['observation']['blockedBy']==18
             btn=before['ui'][0]
             assert inspect(btn['x']+8,btn['y']+8)['observation']['kind']=='ui'
