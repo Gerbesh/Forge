@@ -27,7 +27,7 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def evidence(project, player, review):
+def model_inputs(project, player):
     proof = {}
     (ROOT/'.work').mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT/'.work') as folder:
@@ -47,6 +47,12 @@ def evidence(project, player, review):
     lods = manifest['lods']
     require(len(lods) == 2 and all(l['primitives'] and all(p['normals'] and p['uv0']
             for p in l['primitives']) for l in lods), 'expected two LODs with normals and UV0')
+    return proof, manifest
+
+
+def evidence(project, player, review):
+    proof, manifest = model_inputs(project, player)
+    lods = manifest['lods']
     contract = json.loads((player/'build.json').read_bytes())['contract']
     demo = json.loads((review/'showcase.json').read_bytes())['depot']
     model = dict(source=manifest['source'], sourceSha256=manifest['source_sha256'],

@@ -218,6 +218,8 @@ def main():
         shutil.copy2(ROOT/'docs/START.txt',root/'START.txt')
         for folder in ('Studio','Depot','Cleanup','Orbit','Line'):
             distribution_notices.verify_package(root/folder, 'forge.exe' if folder == 'Studio' else 'ForgePlayer.exe')
+        subprocess.run([sys.executable, '-B', ROOT/'tools/sample_sources.py', root, '--create'],
+                       cwd=ROOT, check=True, stdout=sys.stderr)
         smoke(root, Path(work)/'profile')
         shutil.copytree(root, dest, ignore=shutil.ignore_patterns('*.lock'))
     with zipfile.ZipFile(archive, 'x', zipfile.ZIP_DEFLATED, compresslevel=3) as z:

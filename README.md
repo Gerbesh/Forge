@@ -350,4 +350,6 @@ python tests/portable.py out/Forge-local.zip
 
 [Проверки 0.4.0](docs/VERIFICATION-0.4.md) · [Архив 0.3.0](docs/VERIFICATION-0.3.md) · [Архив 0.2.0](docs/VERIFICATION-0.2.md) · [Архив 0.1.0](docs/VERIFICATION.md) · [Дорожная карта](ROADMAP.md) · [Инструкция для игрока](docs/START.txt) · [Лицензия MIT](LICENSE)
 
+[Реестр ресурсов примеров](tools/assets.md#происхождение-ресурсов-примеров) в `RESOURCE-SOURCES.json` связывает данные четырёх плееров и Studio с исходниками. При сборке комплекта повторно создаются стеллаж Depot и карта Line.
+
 Лицензии сторонних компонентов указаны отдельно в `notices` каждой сборки. В Windows x64 для 133 зависимостей Rust тексты получены из архивов Cargo, для 22 подключены [дополнительные документы с указанием источников](third_party/rust/README.md). Права на внешнюю поставку требуют отдельной проверки.
