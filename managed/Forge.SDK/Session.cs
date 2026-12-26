@@ -62,6 +62,9 @@ public sealed class Kernel : SafeHandleZeroOrMinusOneIsInvalid
     }
 }
 
+/// <summary>Portable, non-secret inputs for a host to select its own installed content.</summary>
+public sealed record RecordingInfo(int Hz, int Seed, JsonElement? Context);
+
 // One session has one writer. All calls, including UI actions, run on the same thread.
 public sealed class Session(Func<IGame> create, string contract, string name, int hz, int seed, string? file = null)
     : Timeline<IGame>(create, contract, name, hz, seed, file);
@@ -76,39 +79,71 @@ public class Timeline<T> : IDisposable where T : class, ISimulation
     public string Contract => contract;
     public string Name { get; }
     public string Branch { get; private set; } = "A";
-    public T Game { get; private set; }
+    public T Game { get; private set; } = null!;
     public int Hz { get; }
     public long Revision { get; private set; }
     public int Seed { get; }
+    public JsonElement? Context { get; init; }
     public bool Dirty { get; private set; }
     public string? Rejection { get; private set; }
     public Timeline(Func<T> create, string contract, string name, int hz, int seed, string? file = null)
+        : this(create, contract, name, hz, seed, file != null && File.Exists(file) ? ReadFile(file) : null) { }
+
+    // Unlike the create-or-resume constructor, Open never initializes a new world.
+    // Bind only to known, local code and recompute its contract independently.
+    public static Timeline<T> Open(string file, string name, Func<RecordingInfo, (Func<T> Create, string Contract)> bind)
     {
+        var saved = ReadFile(file);
+        if (saved.Name != name || saved.Settings is not { } settings)
+            throw new InvalidDataException("Expected a matching recording with host settings");
+        var binding = bind(settings);
+        return new Timeline<T>(binding.Create, binding.Contract, name, settings.Hz, settings.Seed, saved);
+    }
+
+    Timeline(Func<T> create, string contract, string name, int hz, int seed, Envelope? saved)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(hz);
         this.create = create; this.contract = contract; Name = name; Hz = hz; Seed = seed;
-        Game = create();
-        Game.Start(seed);
-        if (file is null || !File.Exists(file))
+        if (saved == null)
         {
+            Game = create();
+            Game.Start(seed);
             core.Call(new {op="init",branch=Branch,data=Game.Save()});
             Dirty = true;
         }
         else
         {
-            var e = JsonSerializer.Deserialize<Envelope>(File.ReadAllBytes(file),Wire.Json) ?? throw new InvalidDataException("Missing session");
-            if (e.Contract != contract || e.Name != name || Wire.Digest(Encoding.UTF8.GetBytes(e.Data)) != e.Hash)
+            if (saved.Contract != contract || saved.Name != name ||
+                saved.Settings is { } info && (info.Hz != hz || info.Seed != seed))
                 throw new InvalidDataException("Incompatible or damaged recording. Start a new --session or restore matching game files.");
-            core.Call(new {op="load",value=JsonSerializer.Deserialize<JsonElement>(e.Data)});
-            Switch(e.Branch);
-            if (Game.Hash() != e.World) throw new InvalidDataException("Replay diverged from saved world");
+            Context = saved.Settings?.Context;
+            core.Call(new {op="load",value=JsonSerializer.Deserialize<JsonElement>(saved.Data)});
+            Switch(saved.Branch);
+            if (Game.Hash() != saved.World) throw new InvalidDataException("Replay diverged from saved world");
             Dirty = false;
         }
     }
-    record Envelope(string Contract, string Name, string Branch, string Hash, string World, string Data);
+    record Envelope(string Contract, string Name, string Branch, string Hash, string World, string Data,
+        RecordingInfo? Settings = null, string? SettingsHash = null);
+    static string SettingsHash(RecordingInfo info, string hash) =>
+        Wire.Digest(JsonSerializer.SerializeToUtf8Bytes(new {info, hash}, Wire.Json));
+    static Envelope ReadFile(string file)
+    {
+        var saved = JsonSerializer.Deserialize<Envelope>(File.ReadAllBytes(file), Wire.Json)
+            ?? throw new InvalidDataException("Missing session");
+        if (saved.Data == null || Wire.Digest(Encoding.UTF8.GetBytes(saved.Data)) != saved.Hash ||
+            (saved.Settings == null ? saved.SettingsHash != null :
+                saved.Settings.Hz <= 0 || SettingsHash(saved.Settings, saved.Hash) != saved.SettingsHash))
+            throw new InvalidDataException("Damaged recording or host settings");
+        return saved;
+    }
     public void Save(string file)
     {
         if (!Dirty) return;
         var data=Dump().GetRawText();
-        var e=new Envelope(contract,Name,Branch,Wire.Digest(Encoding.UTF8.GetBytes(data)),Game.Hash(),data);
+        var hash = Wire.Digest(Encoding.UTF8.GetBytes(data));
+        var settings = new RecordingInfo(Hz, Seed, Context);
+        var e = new Envelope(contract, Name, Branch, hash, Game.Hash(), data, settings, SettingsHash(settings, hash));
         Wire.Atomic(file,JsonSerializer.SerializeToUtf8Bytes(e,Wire.Json)); Dirty=false;
     }
     public JsonElement Dump()=>core.Call(new {op="dump"});
@@ -118,7 +153,7 @@ public class Timeline<T> : IDisposable where T : class, ISimulation
     // The existing timeline stays authoritative, including its pending command queue.
     public void Rebind(Func<T> factory,string version,Action<T> verify,string? file=null)
     {
-        using var candidate=new Timeline<T>(factory,version,Name,Hz,Seed);
+        using var candidate=new Timeline<T>(factory,version,Name,Hz,Seed) { Context = Context };
         candidate.core.Call(new{op="load",value=Dump()});
         foreach (var b in List().EnumerateArray())
         {

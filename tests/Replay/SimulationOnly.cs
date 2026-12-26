@@ -58,7 +58,8 @@ internal static partial class Program
             refused.Advance(10);
             Check(refused.Game.Tick == 20 && refused.Game.Value == 11, "Lost pending input on retry");
 
-            using var live = new Timeline<Counter>(() => new(), "counter-v1", "trial", 10, 4);
+            using var live = new Timeline<Counter>(() => new(), "counter-v1", "trial", 10, 4)
+                { Context = JsonSerializer.SerializeToElement(new { map = "harbor" }) };
             live.Submit(new("add", 2), "a", at: 5);
             live.Snapshot("pending");
             live.Advance(9);
@@ -71,6 +72,26 @@ internal static partial class Program
             Check(copy.Branch == "B" && copy.Game.Value == 3 && copy.Game.Tick == 110 &&
                 copy.Game.Hash() == copy.Read("B", cold: true).Hash() && copy.Read("A").Value == 6,
                 "Simulation-only branch replay and cold restore");
+            using var independent = Timeline<Counter>.Open(file, "trial", settings =>
+            {
+                Check(settings.Hz == 10 && settings.Seed == 4 &&
+                    settings.Context?.GetProperty("map").GetString() == "harbor", "Missing host settings");
+                return (() => new Counter(), "counter-v1");
+            });
+            Check(independent.Game.Hash() == live.Game.Hash(), "Opened a different recording");
+            Reject<InvalidDataException>(() => new Timeline<Counter>(() => new(), "counter-v1", "trial", 5, 4, file));
+            Reject<InvalidDataException>(() => Timeline<Counter>.Open(file, "trial", _ => (() => new(), "other")));
+            var document = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllBytes(file))!;
+            document["settings"]!["seed"] = 5;
+            File.WriteAllText(file, document.ToJsonString());
+            Reject<InvalidDataException>(() => Timeline<Counter>.Open(file, "trial", _ => throw new Exception("Bound corrupt data")));
+            document.AsObject().Remove("settings");
+            document.AsObject().Remove("settingsHash");
+            File.WriteAllText(file, document.ToJsonString());
+            using var old = new Timeline<Counter>(() => new(), "counter-v1", "trial", 10, 4, file);
+            Check(old.Game.Hash() == live.Game.Hash(), "Pre-settings recording failed to load");
+            File.Delete(file);
+            Reject<FileNotFoundException>(() => Timeline<Counter>.Open(file, "trial", _ => throw new Exception("Missing file")));
         }
         finally { File.Delete(file); }
     }
