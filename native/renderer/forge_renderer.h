@@ -186,6 +186,13 @@ int32_t forge_renderer_present_hud(const ForgeWindowFrame *frame, uint64_t revis
    Foreground is another full-sized, premultiplied BGRA8 plane. */
 int32_t forge_renderer_present_filtered(const ForgeWindowFrame *frame,
         const uint8_t *code, uint32_t length, const uint8_t *foreground, const float params[16]);
+/* Compose into frame->width x frame->height, at least the submitted world size.
+   The GPU resamples world colour, then draws quads, HUD and optional filter
+   at output resolution. Pass NULL, 0, NULL, NULL for an unfiltered frame.
+   Capture and previews use output pixels. Picking uses the submitted scene. */
+int32_t forge_renderer_present_scaled(const ForgeWindowFrame *frame,
+        uint32_t world_width, uint32_t world_height, uint64_t hud_revision,
+        const uint8_t *code, uint32_t length, const uint8_t *foreground, const float params[16]);
 int32_t forge_renderer_capture(uint8_t *bgra, uint32_t width, uint32_t height);
 void forge_renderer_detach(void);
 /* One outstanding RGBA8 preview per device. A newer request supersedes it.

@@ -325,11 +325,13 @@ try
         foreach (var (matrix, reversed) in new[] {
             (camera,false), (planeView*reverse,true),
             (planeView*Matrix4x4.CreateOrthographic(24,16,.5f,60),false) })
+        foreach (int percent in new[]{100,50,67,77,85,100})
         {
             renderer.ReversedZ=reversed;
-            renderer.Submit(w,h,matrix);
+            int rw=w*percent/100,rh=h*percent/100;
+            renderer.Submit(rw,rh,matrix);
             Vector3 front=center+new Vector3(1,.003f,-1);
-            renderer.Present(0,quads:[
+            renderer.PresentScaled(w,h,0,quads:[
                 OverlayQuad.World(7,front,new(6,0,0),new(0,0,6),default,depthBias:.001f),
                 OverlayQuad.World(0,front-Vector3.UnitY*.009f,new(6,0,0),new(0,0,6),default,depthBias:.001f)
             ],pixelShader:pattern);
@@ -338,12 +340,46 @@ try
             for(int i=1;i<100;i+=3)
             {
                 var sample=renderer.Project(front+new Vector3(6*(i*.01f-.5f),0,6*(j*.01f-.5f)));
-                int at=((int)sample.Y*w+(int)sample.X)*4;
+                int at=((int)(sample.Y*h/rh)*w+(int)(sample.X*w/rw))*4;
                 if(captured[at]!=0 || Math.Abs(captured[at+2]-2.55f*i)>2 || Math.Abs(captured[at+1]-2.55f*j)>2)
-                    throw new Exception($"World overlay registration or occlusion at {sample}, reversed={reversed}");
+                    throw new Exception($"World overlay registration or occlusion at {sample}, reversed={reversed}, {percent}%");
             }
         }
         renderer.ReversedZ=false;
+        // An odd-sized source exercises both fractional phase and the borders.
+        int sw=w*67/100,sh=h*67/100;
+        renderer.Grade="grade_alpha=select(.3,.8,uv.x>.5); return vec3f(uv,0.);";
+        renderer.Submit(sw,sh,camera);
+        try { renderer.PresentScaled(sw-1,h,0); throw new Exception("Accepted smaller output"); }
+        catch(ArgumentOutOfRangeException) { }
+        try { renderer.PresentScaled(w,h,0,hud:new byte[sw*sh*4]); throw new Exception("Accepted small HUD"); }
+        catch(ArgumentException) { }
+        Array.Clear(hud);
+        hud[4]=hud[7]=255;
+        hud[^4]=hud[^1]=255;
+        renderer.PresentScaled(w,h,0,hud:hud,hudRevision:99);
+        try { renderer.Capture(new byte[sw*sh*4]); throw new Exception("Accepted small capture buffer"); }
+        catch(ArgumentException) { }
+        renderer.Capture(captured);
+        if(renderer.PresentedWidth!=w || renderer.PresentedHeight!=h || renderer.Width!=sw || renderer.Height!=sh
+            || !renderer.Pixels.IsEmpty || captured[4]!=255 || captured[0]!=0 || captured[8]!=0 ||
+            captured[^4]!=255 || captured[^8]!=0 || captured[^7]<253 || captured[^6]<253 ||
+            captured[mid+1] is <185 or >190 || captured[mid+2] is <185 or >190)
+            throw new Exception("Upscaled colour, output dimensions or native HUD wrong");
+        renderer.ReadPicking();
+        if(renderer.IdAt(sw/2,sh/2)!=5)throw new Exception("Scaled frame lost world-space picking");
+        renderer.Submit(sw,sh,camera);
+        renderer.PresentScaled(w,h,0,filterShader:"return a.rgb;",foreground:foreground,
+            parameters:[new(0,1,0,1),default,default,default]);
+        renderer.Capture(captured);
+        if(captured[2]!=255 || captured[5]!=255 || captured[6]!=0 || captured[mid+1]!=255)
+            throw new Exception("Upscaled foreground or filter wrong");
+        renderer.Submit(sw,sh,camera);
+        renderer.PresentScaled(w,h,0,quads:[new(new(0,0,.5f,0),new(2,0,0,0),new(0,2,0,0),new(0,0,1,1))]);
+        renderer.Capture(captured);
+        if(captured[mid-w]!=255 || captured[mid+w]!=0)
+            throw new Exception("Scaled grade mask misaligned");
+        Console.WriteLine($"{w}x{h} native UI, scaled colour, plane alignment and depth passed");
         FrameRenderer.DetachWindow();
         DeferredTests.Compare(w,h);
         if(args.Contains("--profile")) DeferredTests.Profile(w,h);

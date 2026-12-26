@@ -38,6 +38,11 @@ public sealed partial class FrameRenderer
     [DllImport("forge_renderer")] static extern unsafe int forge_renderer_present_hud(WindowFrame* frame,ulong revision);
     [DllImport("forge_renderer")] static extern unsafe int forge_renderer_present_filtered(WindowFrame* frame,
         byte* filter,int length,byte* foreground,Vector4* parameters);
+    [DllImport("forge_renderer")] static extern unsafe int forge_renderer_present_scaled(WindowFrame* frame,
+        int worldWidth,int worldHeight,ulong revision,byte* filter,int length,byte* foreground,Vector4* parameters);
+    /// <summary>Output size of the most recent presentation. Width and Height remain in world pixels.</summary>
+    public int PresentedWidth { get; private set; }
+    public int PresentedHeight { get; private set; }
     string filterSource="";
     byte[] filterBytes=[];
     [DllImport("forge_renderer")] static extern unsafe int forge_renderer_capture(byte* pixels,int w,int h);
@@ -63,14 +68,29 @@ public sealed partial class FrameRenderer
     /// <summary>Compose clipped quads and optional full-size premultiplied BGRA UI.
     /// Use zero for offscreen or a live HWND. Retain the HWND until DetachWindow.
     /// The optional atlas is straight RGBA8. Use a unique revision for immutable bytes.</summary>
-    public unsafe void Present(nint handle, bool sync=false, ReadOnlySpan<byte> hud=default,
+    public void Present(nint handle, bool sync=false, ReadOnlySpan<byte> hud=default,
         ReadOnlySpan<OverlayQuad> quads=default, string pixelShader="",
+        ReadOnlySpan<byte> atlas=default, int atlasWidth=0,int atlasHeight=0,ulong atlasRevision=0,
+        string filterShader="",ReadOnlySpan<byte> foreground=default,ReadOnlySpan<Vector4> parameters=default,
+        ulong hudRevision=0)
+        => PresentScaled(Width,Height,handle,sync,hud,quads,pixelShader,atlas,atlasWidth,atlasHeight,
+            atlasRevision,filterShader,foreground,parameters,hudRevision);
+
+    /// <summary>Upscale the submitted world on the GPU. HUD, foreground, quads and
+    /// Capture use output pixels. Project, ReadPicking and IdAt use world pixels.
+    /// Equal sizes take the original, pixel-exact path.</summary>
+    public unsafe void PresentScaled(int outputWidth,int outputHeight,nint handle, bool sync=false,
+        ReadOnlySpan<byte> hud=default,ReadOnlySpan<OverlayQuad> quads=default, string pixelShader="",
         ReadOnlySpan<byte> atlas=default, int atlasWidth=0,int atlasHeight=0,ulong atlasRevision=0,
         string filterShader="",ReadOnlySpan<byte> foreground=default,ReadOnlySpan<Vector4> parameters=default,
         ulong hudRevision=0)
     {
         if (!onGpu) throw new InvalidOperationException("Submit a world frame first");
-        if (!hud.IsEmpty && hud.Length!=Width*Height*4) throw new ArgumentException("Expected a complete overlay",nameof(hud));
+        if (outputWidth<Width || outputWidth>8192) throw new ArgumentOutOfRangeException(nameof(outputWidth));
+        if (outputHeight<Height || outputHeight>8192 || outputWidth*outputHeight>16_777_216)
+            throw new ArgumentOutOfRangeException(nameof(outputHeight));
+        int bytes=outputWidth*outputHeight*4;
+        if (!hud.IsEmpty && hud.Length!=bytes) throw new ArgumentException("Expected a complete overlay",nameof(hud));
         if (atlasWidth is <0 or >4096 || atlasHeight is <0 or >4096 || (atlasWidth==0)!=(atlasHeight==0)
             || atlasWidth*atlasHeight*4!=atlas.Length) throw new ArgumentException("Invalid atlas size",nameof(atlas));
         if (pixelSource!=pixelShader)
@@ -80,7 +100,7 @@ public sealed partial class FrameRenderer
             pixelSource=pixelShader;
         }
         bool filtered=filterShader.Length!=0;
-        if (foreground.Length!=(filtered?Width*Height*4:0) || parameters.Length!=(filtered?4:0))
+        if (foreground.Length!=(filtered?bytes:0) || parameters.Length!=(filtered?4:0))
             throw new ArgumentException("A screen filter requires a full foreground plane and four parameters");
         if (filtered && filterSource!=filterShader)
         {
@@ -92,19 +112,25 @@ public sealed partial class FrameRenderer
         fixed (Vector4* args=parameters)
         fixed (OverlayQuad* sprites=quads)
         {
-            var frame=new WindowFrame { Handle=handle, Width=Width,Height=Height,Sync=sync?1:0,
+            var frame=new WindowFrame { Handle=handle, Width=outputWidth,Height=outputHeight,Sync=sync?1:0,
                 Quads=sprites,Count=quads.Length,Shader=code,ShaderLength=pixelBytes.Length,
                 Atlas=texels,AtlasWidth=atlasWidth,AtlasHeight=atlasHeight,AtlasRevision=atlasRevision,Hud=overlay };
-            CheckWindow(filtered ? forge_renderer_present_filtered(&frame,filter,filterBytes.Length,front,args)
+            CheckWindow(outputWidth!=Width || outputHeight!=Height
+                ? forge_renderer_present_scaled(&frame,Width,Height,filtered?0:hudRevision,
+                    filtered?filter:null,filtered?filterBytes.Length:0,filtered?front:null,filtered?args:null)
+                : filtered ? forge_renderer_present_filtered(&frame,filter,filterBytes.Length,front,args)
                 : hudRevision!=0 ? forge_renderer_present_hud(&frame,hudRevision) : forge_renderer_present(&frame));
+            PresentedWidth=outputWidth;
+            PresentedHeight=outputHeight;
         }
     }
 
     /// <summary>Explicitly synchronize and download the most recently composed display frame.</summary>
     public unsafe void Capture(Span<byte> bgraPixels)
     {
-        if (!onGpu || bgraPixels.Length!=Width*Height*4) throw new ArgumentException("Expected a complete output plane");
-        fixed (byte* pixels=bgraPixels) CheckWindow(forge_renderer_capture(pixels,Width,Height));
+        if (!onGpu || PresentedWidth==0 || bgraPixels.Length!=PresentedWidth*PresentedHeight*4)
+            throw new ArgumentException("Expected a complete output plane");
+        fixed (byte* pixels=bgraPixels) CheckWindow(forge_renderer_capture(pixels,PresentedWidth,PresentedHeight));
     }
 
     public static void DetachWindow()=>forge_renderer_detach();

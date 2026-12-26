@@ -19,6 +19,8 @@ struct View {
 };
 @group(0) @binding(4) var<uniform> view: View;
 @group(0) @binding(5) var world_depth: texture_depth_2d;
+// This plane always has the output extent, even on frames without a HUD.
+@group(0) @binding(6) var output_plane: texture_2d<f32>;
 
 struct Corner {
     @builtin(position) pos: vec4f,
@@ -50,22 +52,30 @@ fn pixel(kind:u32,uv:vec2f,a:vec4f,b:vec4f,c:vec4f,d:vec4f,atlas:texture_2d<f32>
 }
 @fragment fn decal(input: Corner) -> @location(0) vec4f {
     let q=instances[input.index];
+    let size=vec2f(textureDimensions(world_depth));
+    let ratio=size/vec2f(textureDimensions(output_plane));
+    let coord=clamp(vec2i(input.pos.xy*ratio),vec2i(0),vec2i(size)-1);
+    // Compare both depths on the same ray. A nearest depth lookup by
+    // itself makes a slanted plane intersect the floor at fractional scales.
+    let slope=vec2f(dpdx(input.pos.z),dpdy(input.pos.z));
+    let sample_point=vec2f(coord)+.5;
+    let plane_z=input.pos.z+dot(slope,sample_point/ratio-input.pos.xy);
     if(q.centre.w<0.) {
         if(q.across.w>=0.) {
-            let z=textureLoad(world_depth,vec2i(input.pos.xy),0);
-            if(select(z<input.pos.z,z>input.pos.z,view.disk.z>0.)) {
+            let z=textureLoad(world_depth,coord,0);
+            if(select(z<plane_z,z>plane_z,view.disk.z>0.)) {
                 if(q.across.w==0.) {discard;}
                 // A fixed tolerance in scene units works for both Z conventions
                 // and stays constant when the lens or distance changes.
-                let xy=input.pos.xy/vec2f(textureDimensions(world_depth))*vec2f(2.,-2.)+vec2f(-1.,1.);
-                let a=view.world*vec4f(xy,input.pos.z,1.);
-                let b=a+view.world[2]*(z-input.pos.z);
+                let xy=sample_point/size*vec2f(2.,-2.)+vec2f(-1.,1.);
+                let a=view.world*vec4f(xy,plane_z,1.);
+                let b=a+view.world[2]*(z-plane_z);
                 if(distance(a.xyz/a.w,b.xyz/b.w)>q.across.w*view.origin_scale.w) {discard;}
             }
         }
         return pixel(u32(-q.centre.w-1.),input.uv,q.a,q.b,q.c,q.d,sheet,linear_sampler);
     }
-    let depth=textureLoad(world_color,vec2i(input.pos.xy),0).a;
+    let depth=textureLoad(world_color,coord,0).a;
     if (depth>input.limit) {discard;}
     return pixel(u32(q.centre.w),input.uv,q.a,q.b,q.c,q.d,sheet,linear_sampler);
 }

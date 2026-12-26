@@ -335,6 +335,7 @@ public sealed partial class FrameRenderer
                     capture ? normal : null, capture ? hdr : null) != 0)
                 throw new InvalidOperationException(Marshal.PtrToStringUTF8(forge_renderer_error()));
         onGpu = direct;
+        PresentedWidth=PresentedHeight=0;
         readable = picking;
         layersReadable = capture;
     }

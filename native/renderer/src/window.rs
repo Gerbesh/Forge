@@ -23,6 +23,7 @@ struct Swap {
 pub(super) struct Screen {
     effect: Option<Effect>,
     world: RenderPipeline,
+    upscale: Option<RenderPipeline>,
     decals: RenderPipeline,
     hud: Pass,
     view: TextureView,
@@ -247,6 +248,7 @@ impl Screen {
         Ok(Self {
             effect: None,
             world,
+            upscale: None,
             decals,
             hud,
             hud_image,
@@ -364,12 +366,21 @@ impl Gpu {
         f: &Frame,
         filter: Option<Filter<'_>>,
         hud_revision: u64,
+        source_size: Option<(u32, u32)>,
     ) -> Result<(), String> {
         let s = self.surface.as_ref().ok_or("Missing frame")?;
-        if !self.submitted
-            || (s.output.texture.width(), s.output.texture.height()) != (f.width, f.height)
-        {
+        let src = (s.output.texture.width(), s.output.texture.height());
+        let dst = (f.width, f.height);
+        if !self.submitted || src != source_size.unwrap_or(dst) {
             return Err("No matching direct frame".into());
+        }
+        if dst.0 < src.0
+            || dst.1 < src.1
+            || dst.0 > 8192
+            || dst.1 > 8192
+            || dst.0 * dst.1 > 16_777_216
+        {
+            return Err("Invalid presentation size".into());
         }
         if f.count as usize > MAX_QUADS
             || (f.count > 0 && f.quads.is_null())
@@ -391,7 +402,7 @@ impl Gpu {
         };
         if self.screen.as_ref().is_none_or(|p| {
             p.shader != shader
-                || p.result.texture.size() != s.output.texture.size()
+                || (p.result.texture.width(), p.result.texture.height()) != dst
                 || p.atlas.texture.width() != f.atlas_width.max(1)
                 || p.atlas.texture.height() != f.atlas_height.max(1)
         }) {
@@ -448,10 +459,31 @@ impl Gpu {
             format: Some(BGRA),
             ..Default::default()
         });
+        let world_pipe = if src == dst {
+            &screen.world
+        } else {
+            screen.upscale.get_or_insert_with(|| {
+                let module = self
+                    .device
+                    .create_shader_module(include_wgsl!("upscale.wgsl"));
+                pipeline(
+                    &self.device,
+                    &module,
+                    "vertex",
+                    Some("upscale"),
+                    &[BGRA],
+                    None,
+                )
+            })
+        };
+        let inputs = [
+            BindingResource::TextureView(&screen.view),
+            BindingResource::Sampler(&s.filter),
+        ];
         let world = bind(
             &self.device,
-            &screen.world,
-            &[BindingResource::TextureView(&screen.view)],
+            world_pipe,
+            &inputs[..if src == dst { 1 } else { 2 }],
         );
         let sprites = bind(
             &self.device,
@@ -463,6 +495,7 @@ impl Gpu {
                 BindingResource::Sampler(&s.filter),
                 self.uniform.as_entire_binding(),
                 BindingResource::TextureView(&s.depth.view),
+                BindingResource::TextureView(&screen.hud_image.view),
             ],
         );
         let output = if filter.is_some() {
@@ -479,7 +512,7 @@ impl Gpu {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            pass.set_pipeline(&screen.world);
+            pass.set_pipeline(world_pipe);
             pass.set_bind_group(0, &world, &[]);
             pass.draw(0..3, 0..1);
             if f.count > 0 {
@@ -631,6 +664,7 @@ pub unsafe extern "C" fn forge_renderer_present(frame: *const Frame) -> i32 {
             frame.as_ref().ok_or("Missing presentation inputs")?,
             None,
             0,
+            None,
         )
     })
 }
@@ -644,6 +678,7 @@ pub unsafe extern "C" fn forge_renderer_present_hud(frame: *const Frame, revisio
             frame.as_ref().ok_or("Missing presentation inputs")?,
             None,
             revision,
+            None,
         )
     })
 }
@@ -658,8 +693,35 @@ pub unsafe extern "C" fn forge_renderer_present_filtered(
     front: *const u8,
     params: *const f32,
 ) -> i32 {
+    let Some(f) = (unsafe { frame.as_ref() }) else {
+        return call(|_| Err("Missing frame".into()));
+    };
+    if code_len == 0 {
+        return call(|_| Err("Missing filter".into()));
+    }
+    unsafe { forge_renderer_present_scaled(f, f.width, f.height, 0, code, code_len, front, params) }
+}
+
+/// # Safety
+/// The frame and optional foreground are in output pixels. Source dimensions
+/// must match the submitted scene. Filter pointers may be null together.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn forge_renderer_present_scaled(
+    frame: *const Frame,
+    source_width: u32,
+    source_height: u32,
+    revision: u64,
+    code: *const u8,
+    code_len: u32,
+    front: *const u8,
+    params: *const f32,
+) -> i32 {
     call(|gpu| unsafe {
         let f = frame.as_ref().ok_or("Missing frame")?;
+        let source_size = Some((source_width, source_height));
+        if code_len == 0 && code.is_null() && front.is_null() && params.is_null() {
+            return gpu.present(f, None, revision, source_size);
+        }
         if code_len == 0
             || code_len > 32768
             || code.is_null()
@@ -684,7 +746,8 @@ pub unsafe extern "C" fn forge_renderer_present_filtered(
                 front,
                 params,
             }),
-            0,
+            revision,
+            source_size,
         )
     })
 }
