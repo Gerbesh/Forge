@@ -1,0 +1,141 @@
+//! A single opt-in readback of timestamp pairs, never of the render targets.
+use super::window::call;
+use super::*;
+
+#[derive(Default)]
+pub(super) struct Recorder {
+    // Absent for a retained world. Its previous queries must not be reported.
+    pub graph: Option<FrameGraph>,
+    ticket: u64,
+    pending: Option<Sample>,
+}
+
+struct Sample {
+    graph: Option<FrameGraph>,
+    ticket: u64,
+    data: Buffer,
+    completion: mpsc::Receiver<Result<(), BufferAsyncError>>,
+}
+
+impl Recorder {
+    pub fn begin_scene(&mut self) {
+        self.graph = None;
+        self.ticket = 0;
+    }
+
+    fn pass_count(&self) -> u32 {
+        self.graph.as_ref().map_or(0, |g| g.stages().len() as u32)
+    }
+
+    pub fn writes<'a>(&self, timing: Option<&'a Timing>) -> Option<RenderPassTimestampWrites<'a>> {
+        if self.ticket == 0 {
+            return None;
+        }
+        let index = 2 * self.pass_count();
+        Some(RenderPassTimestampWrites {
+            query_set: &timing?.query,
+            beginning_of_pass_write_index: Some(index),
+            end_of_pass_write_index: Some(index + 1),
+        })
+    }
+
+    pub fn resolve(
+        &self,
+        device: &Device,
+        timing: Option<&Timing>,
+        encoder: &mut CommandEncoder,
+    ) -> Option<Buffer> {
+        if self.ticket == 0 {
+            return None;
+        }
+        let t = timing?;
+        let count = 2 * (self.pass_count() + 1);
+        let size = u64::from(count) * 8;
+        let data = buffer(
+            device,
+            "Direct GPU timings",
+            size,
+            BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+        );
+        encoder.resolve_query_set(&t.query, 0..count, &t.resolve, 0);
+        encoder.copy_buffer_to_buffer(&t.resolve, 0, &data, 0, size);
+        Some(data)
+    }
+
+    pub fn map(&mut self, data: Buffer) {
+        let (tx, completion) = mpsc::channel();
+        data.slice(..).map_async(MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        self.pending = Some(Sample {
+            graph: self.graph.take(),
+            ticket: std::mem::take(&mut self.ticket),
+            data,
+            completion,
+        });
+    }
+}
+
+/// # Safety
+/// Caller provides a writable accepted flag. The ticket identifies this submission.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn forge_renderer_request_timing(ticket: u64, accepted: *mut u32) -> i32 {
+    call(|g| {
+        if ticket == 0 || accepted.is_null() || !g.submitted {
+            return Err("Request timing after Submit with a nonzero ticket".into());
+        }
+        let r = &mut g.present_timing;
+        let available = g.timing.is_some() && r.ticket == 0 && r.pending.is_none();
+        if available {
+            r.ticket = ticket;
+        }
+        unsafe {
+            *accepted = u32::from(available);
+        }
+        Ok(())
+    })
+}
+
+/// # Safety
+/// Caller provides a writable ticket and ten doubles. A zero ticket means no result.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn forge_renderer_poll_timing(ticket: *mut u64, times: *mut f64) -> i32 {
+    call(|g| {
+        if ticket.is_null() || times.is_null() {
+            return Err("Missing GPU timing output".into());
+        }
+        unsafe {
+            *ticket = 0;
+        }
+        let pending = &mut g.present_timing.pending;
+        let Some(sample) = pending.as_ref() else {
+            return Ok(());
+        };
+        let _ = g.device.poll(Maintain::Poll);
+        match sample.completion.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => return Ok(()),
+            Ok(Ok(())) => (),
+            _ => {
+                *pending = None;
+                return Err("GPU timing mapping failed".into());
+            }
+        }
+        let sample = pending.take().unwrap();
+        let period = g.queue.get_timestamp_period();
+        let bytes = sample.data.slice(..).get_mapped_range();
+        let world = sample
+            .graph
+            .map_or(NO_TIMES, |graph| graph.profile(&bytes, period));
+        let last = &bytes[bytes.len() - 16..];
+        let begin = u64::from_ne_bytes(last[..8].try_into().unwrap());
+        let end = u64::from_ne_bytes(last[8..].try_into().unwrap());
+        unsafe {
+            std::ptr::copy_nonoverlapping(world.as_ptr(), times, world.len());
+            *times.add(world.len()) = end.saturating_sub(begin) as f64 * period as f64 / 1e6;
+            *ticket = sample.ticket;
+        }
+        drop(bytes);
+        sample.data.unmap();
+        Ok(())
+    })
+}

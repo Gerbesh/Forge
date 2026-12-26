@@ -210,6 +210,15 @@ const char *forge_renderer_error(void);
    the G-buffer in this mode). */
 double forge_gpu_ms(void);
 double forge_gpu_pass_ms(uint32_t pass);
+/* Between direct submission and presentation request one timestamp sample.
+   Use a nonzero ticket. accepted=0 if unsupported or another sample is busy.
+   A new submission cancels a request not yet presented. Poll never waits.
+   ticket=0 means no result. Otherwise times[0] is world duration in ms,
+   [1..8] are pass IDs above (+1), [9] is screen composite including upscaling
+   and HUD, excluding optional screen filter, window blit and display wait.
+   Retained scenes and skipped passes have -1 for their world timers. */
+int32_t forge_renderer_request_timing(uint64_t ticket, uint32_t *accepted);
+int32_t forge_renderer_poll_timing(uint64_t *ticket, double times[10]);
 void forge_renderer_shutdown(void);
 #ifdef __cplusplus
 }

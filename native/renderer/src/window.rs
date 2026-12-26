@@ -509,7 +509,7 @@ impl Gpu {
                 label: Some("Screen composite"),
                 color_attachments: &[output.attachment(Color::BLACK)],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: self.present_timing.writes(self.timing.as_ref()),
                 occlusion_query_set: None,
             });
             pass.set_pipeline(world_pipe);
@@ -577,7 +577,13 @@ impl Gpu {
         } else {
             None
         };
+        let sample = self
+            .present_timing
+            .resolve(&self.device, self.timing.as_ref(), &mut encoder);
         self.queue.submit([encoder.finish()]);
+        if let Some(data) = sample {
+            self.present_timing.map(data);
+        }
         if let Some(image) = swap {
             image.present();
         }

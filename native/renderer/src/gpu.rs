@@ -2,6 +2,8 @@
 mod deferred;
 #[path = "layers.rs"]
 mod layers;
+#[path = "present_timing.rs"]
+mod present_timing;
 #[path = "preview.rs"]
 mod preview;
 #[path = "retained.rs"]
@@ -446,6 +448,7 @@ pub struct Gpu {
     instance: Instance,
     adapter: Adapter,
     submitted: bool,
+    present_timing: present_timing::Recorder,
     device: Device,
     queue: Queue,
     uniform: Buffer,
@@ -509,7 +512,7 @@ impl Gpu {
                 query: device.create_query_set(&QuerySetDescriptor {
                     label: Some("GPU ticks"),
                     ty: QueryType::Timestamp,
-                    count: (PASS_COUNT * 2) as u32,
+                    count: ((PASS_COUNT + 1) * 2) as u32,
                 }),
                 resolve: buffer(
                     &device,
@@ -644,6 +647,7 @@ impl Gpu {
             instance,
             adapter,
             submitted: false,
+            present_timing: Default::default(),
             device,
             lookup,
             repeat,
@@ -807,6 +811,7 @@ impl Gpu {
         [bgra, ids, depth, normals, hdr_out]: [*mut u8; 5],
     ) -> Result<Profile, String> {
         self.submitted = false;
+        self.present_timing.begin_scene();
         let (prefix, triangles) =
             bytes.split_at(fixed_count as usize * std::mem::size_of::<crate::Vertex>());
         let len = triangles.len() as u64;
@@ -1194,6 +1199,7 @@ impl Gpu {
         }
         if self.flags & DIRECT != 0 {
             self.queue.submit([encoder.finish()]);
+            self.present_timing.graph = Some(graph);
             if retain {
                 self.retained.commit();
             }

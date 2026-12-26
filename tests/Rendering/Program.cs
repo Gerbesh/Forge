@@ -380,6 +380,60 @@ try
         if(captured[mid-w]!=255 || captured[mid+w]!=0)
             throw new Exception("Scaled grade mask misaligned");
         Console.WriteLine($"{w}x{h} native UI, scaled colour, plane alignment and depth passed");
+        // Read a sample after the next Submit has reused the device. Never
+        // return that frame's timings or stale scene queries on a retained hit.
+        renderer.Submit(w,h,camera);
+        if (renderer.TryRequestTiming(42))
+        {
+            if (renderer.TryRequestTiming(43) || FrameRenderer.TryReadTiming(out _,out _))
+                throw new Exception("Unpresented timing was overwritten or read early");
+            renderer.Submit(sw,sh,camera);
+            if (!renderer.TryRequestTiming(44)) throw new Exception("Abandoned timing blocked new submission");
+            renderer.PresentScaled(w,h,0);
+            renderer.Submit(sw,sh,camera);
+            if (renderer.TryRequestTiming(45)) throw new Exception("Overwrote an outstanding GPU sample");
+            DirectTiming ReadTiming(ulong expected)
+            {
+                var timer=System.Diagnostics.Stopwatch.StartNew();
+                while (timer.ElapsedMilliseconds<3000)
+                {
+                    if (FrameRenderer.TryReadTiming(out ulong tag,out var timing))
+                    {
+                        if(tag!=expected || FrameRenderer.TryReadTiming(out _,out _) || !(timing.Screen>=0))
+                            throw new Exception($"Invalid or duplicate timing for {tag}: {timing}");
+                        return timing;
+                    }
+                    Thread.Sleep(1);
+                }
+                throw new Exception("Direct GPU sample timed out");
+            }
+            var live=ReadTiming(44);
+            if (!(live.World>=live.Geometry && live.Geometry>=0 && live.Composite>=0))
+                throw new Exception($"Missing direct world time {live}");
+            if (!renderer.TryRequestTiming(46)) throw new Exception("Timing slot did not become available");
+            renderer.Present(0);
+            var cached=ReadTiming(46);
+            if (cached.World!=-1 || cached.Geometry!=-1 || cached.Composite!=-1)
+                throw new Exception($"Stale retained timings {cached}");
+            var oldLens=renderer.Lens;
+            renderer.Lens=new(2,1,6,2,3);
+            renderer.DeferredLighting=renderer.Bloom=true;
+            renderer.Submit(sw,sh,camera);
+            if (!renderer.TryRequestTiming(47)) throw new Exception("Full graph timing unavailable");
+            renderer.PresentScaled(w,h,0);
+            var full=ReadTiming(47);
+            if (new[]{full.Shadow,full.Geometry,full.Lighting,full.BloomExtract,full.BloomHorizontal,
+                    full.BloomVertical,full.Composite,full.Focus}.Any(ms=>!(ms>=0 && ms<=full.World)))
+                throw new Exception($"Incomplete direct timing graph {full}");
+            renderer.Lens=oldLens;
+            renderer.DeferredLighting=renderer.Bloom=false;
+            Console.WriteLine($"{w}x{h} direct GPU ms world {live.World:F3} scaled screen {live.Screen:F3}, retained screen {cached.Screen:F3}");
+        }
+        else
+        {
+            renderer.Present(0);
+            Console.WriteLine("Direct GPU timestamps unavailable");
+        }
         FrameRenderer.DetachWindow();
         DeferredTests.Compare(w,h);
         if(args.Contains("--profile")) DeferredTests.Profile(w,h);
