@@ -74,6 +74,8 @@ public sealed partial class FrameRenderer
         byte* grade,int gradeLength,byte* pixel,int pixelLength,out uint created);
     [DllImport("forge_renderer")] static extern unsafe int forge_renderer_prepare_pipelines(
         byte* grade,int gradeLength,byte* pixel,int pixelLength,WarmupPipelines pipelines,out uint created);
+    [DllImport("forge_renderer")] static extern unsafe int forge_renderer_prepare_with_filter(
+        byte* grade,int gradeLength,byte* pixel,int pixelLength,byte* filter,int filterLength,WarmupPipelines pipelines,out uint created);
     [DllImport("forge_renderer")] static extern WarmupPipelines forge_renderer_cached_pipelines();
     [DllImport("forge_renderer")] static extern PreparationStage forge_renderer_preparation_stage();
 
@@ -95,16 +97,27 @@ public sealed partial class FrameRenderer
     /// <summary>Also compile selected optional passes without allocating
     /// history images. The first initializer owns the set. Later calls return
     /// false and leave the live renderer and its pending frame alone.</summary>
-    public static unsafe bool Prepare(WarmupPipelines pipelines,string grade="",string pixelShader="")
+    public static bool Prepare(WarmupPipelines pipelines,string grade="",string pixelShader="") =>
+        Prepare(pipelines,grade,pixelShader,"");
+
+    /// <summary>Also compile a post-HUD filter before its first presentation.
+    /// Pass the same body to Present or PresentScaled to reuse the program.
+    /// The filter textures are allocated only when that pass is requested.</summary>
+    public static unsafe bool Prepare(WarmupPipelines pipelines,string grade,string pixelShader,string filterShader)
     {
         if(Encoding.UTF8.GetByteCount(grade)>16384) throw new ArgumentOutOfRangeException(nameof(grade));
         if(Encoding.UTF8.GetByteCount(pixelShader)>32768) throw new ArgumentOutOfRangeException(nameof(pixelShader));
+        if(Encoding.UTF8.GetByteCount(filterShader)>32768) throw new ArgumentOutOfRangeException(nameof(filterShader));
         byte[] colour=Encoding.UTF8.GetBytes(grade),pixel=Encoding.UTF8.GetBytes(pixelShader);
-        fixed(byte* c=colour,p=pixel)
+        byte[] filter=Encoding.UTF8.GetBytes(filterShader);
+        fixed(byte* c=colour,p=pixel,f=filter)
         {
-            CheckWindow(pipelines==WarmupPipelines.None
-                ? forge_renderer_prepare(c,colour.Length,p,pixel.Length,out uint created)
-                : forge_renderer_prepare_pipelines(c,colour.Length,p,pixel.Length,pipelines,out created));
+            uint created;
+            CheckWindow(filter.Length!=0
+                ? forge_renderer_prepare_with_filter(c,colour.Length,p,pixel.Length,f,filter.Length,pipelines,out created)
+                : pipelines==WarmupPipelines.None
+                    ? forge_renderer_prepare(c,colour.Length,p,pixel.Length,out created)
+                    : forge_renderer_prepare_pipelines(c,colour.Length,p,pixel.Length,pipelines,out created));
             return created!=0;
         }
     }

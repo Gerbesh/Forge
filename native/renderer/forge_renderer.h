@@ -54,6 +54,11 @@ int32_t forge_render_ui(uint32_t width, uint32_t height, const ForgeUiItem *item
 #define FORGE_WARM_PARTICLES             256u
 int32_t forge_renderer_prepare_pipelines(const uint8_t *grade, uint32_t grade_len,
         const uint8_t *pixel, uint32_t pixel_len, uint32_t mask, uint32_t *created);
+/* Same cold-start contract, with an optional post-HUD filter body (UTF-8,
+   max 32768 bytes). Input/output images are allocated only on first filtered use. */
+int32_t forge_renderer_prepare_with_filter(const uint8_t *grade, uint32_t grade_len,
+        const uint8_t *pixel, uint32_t pixel_len, const uint8_t *filter, uint32_t filter_len,
+        uint32_t mask, uint32_t *created);
 /* Includes pipelines compiled on first use. Blocks under the renderer lock.
    Do not call from a native pass. Returns zero after shutdown. */
 uint32_t forge_renderer_cached_pipelines(void);

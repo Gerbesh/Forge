@@ -5,17 +5,17 @@ pub(super) struct Effect {
     front: Image,
     uniform: Buffer,
     filter: Pass,
-    pub(super) code: String,
 }
 
-impl Effect {
-    pub(super) fn new(
-        device: &Device,
-        sampler: &Sampler,
-        width: u32,
-        height: u32,
-        code: &str,
-    ) -> Result<Self, String> {
+// Keep only the most recent validated program. No frame-sized textures or
+// bind groups are needed to compile it on the loading thread.
+pub(super) struct Program {
+    pub(super) code: String,
+    pipeline: RenderPipeline,
+}
+
+impl Program {
+    pub(super) fn compile(device: &Device, code: &str) -> Result<Self, String> {
         Screen::validate_body(code)?;
         let source =
             include_str!("window_filter.wgsl").replace("return base; // FORGE_FILTER", code);
@@ -32,6 +32,22 @@ impl Effect {
         if let Some(err) = pollster::block_on(device.pop_error_scope()) {
             return Err(err.to_string());
         }
+        Ok(Self {
+            code: code.into(),
+            pipeline,
+        })
+    }
+}
+
+impl Effect {
+    pub(super) fn new(
+        device: &Device,
+        sampler: &Sampler,
+        width: u32,
+        height: u32,
+        program: &Program,
+    ) -> Self {
+        let pipeline = program.pipeline.clone();
         let under = Image::new(
             device,
             "Filter input",
@@ -64,13 +80,12 @@ impl Effect {
                 uniform.as_entire_binding(),
             ],
         );
-        Ok(Self {
+        Self {
             under,
             front,
             uniform,
             filter: Pass { pipeline, group },
-            code: code.into(),
-        })
+        }
     }
 
     pub(super) fn resolve(

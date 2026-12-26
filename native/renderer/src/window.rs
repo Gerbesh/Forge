@@ -49,6 +49,7 @@ pub(super) struct Programs {
     world: RenderPipeline,
     decals: RenderPipeline,
     over: RenderPipeline,
+    filter: Option<window_filter::Program>,
 }
 
 // Shaders survive viewport and atlas changes. The per-view visibility and
@@ -269,6 +270,7 @@ impl Screen {
             world,
             decals,
             over,
+            filter: None,
         })
     }
 
@@ -450,6 +452,18 @@ impl Gpu {
         Ok(())
     }
 
+    pub(crate) fn prepare_filter(&mut self, code: &str) -> Result<(), String> {
+        let programs = self.programs.as_mut().ok_or("Missing compositor")?;
+        if programs.filter.as_ref().is_none_or(|p| p.code != code) {
+            programs.filter = Some(window_filter::Program::compile(&self.device, code)?);
+            // Only retire the old bindings after a valid replacement.
+            if let Some(screen) = &mut self.screen {
+                screen.effect = None;
+            }
+        }
+        Ok(())
+    }
+
     unsafe fn present(
         &mut self,
         f: &Frame,
@@ -523,22 +537,28 @@ impl Gpu {
             }
         }
         self.prepare_compositor(shader)?;
+        if let Some(ref effect) = filter {
+            self.prepare_filter(effect.code)?;
+        }
         let s = self.surface.as_ref().unwrap();
         if resize || self.screen.is_none() {
             self.screen = None;
             self.screen = Some(Screen::new(self, f, self.programs.as_ref().unwrap()));
         }
         let screen = self.screen.as_mut().unwrap();
-        if let Some(ref effect) = filter
-            && screen.effect.as_ref().is_none_or(|e| e.code != effect.code)
-        {
+        if filter.is_some() && screen.effect.is_none() {
+            let program = self
+                .programs
+                .as_ref()
+                .and_then(|p| p.filter.as_ref())
+                .ok_or("Missing filter program")?;
             screen.effect = Some(Effect::new(
                 &self.device,
                 &s.filter,
                 f.width,
                 f.height,
-                effect.code,
-            )?);
+                program,
+            ));
         }
         screen.attach(
             &self.instance,

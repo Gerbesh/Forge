@@ -160,6 +160,33 @@ pub unsafe extern "C" fn forge_renderer_prepare_pipelines(
     mask: u32,
     created: *mut u32,
 ) -> i32 {
+    unsafe {
+        forge_renderer_prepare_with_filter(
+            grade,
+            grade_len,
+            pixel,
+            pixel_len,
+            std::ptr::null(),
+            0,
+            mask,
+            created,
+        )
+    }
+}
+
+/// # Safety
+/// Same rules as forge_renderer_prepare for all three UTF-8 shader bodies.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn forge_renderer_prepare_with_filter(
+    grade: *const u8,
+    grade_len: u32,
+    pixel: *const u8,
+    pixel_len: u32,
+    filter: *const u8,
+    filter_len: u32,
+    mask: u32,
+    created: *mut u32,
+) -> i32 {
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
         let installed = unsafe { created.as_mut() }.ok_or("Missing preparation result")?;
         *installed = 0;
@@ -178,6 +205,7 @@ pub unsafe extern "C" fn forge_renderer_prepare_pipelines(
         };
         let grade = body(grade, grade_len, 16384)?;
         let pixel = body(pixel, pixel_len, 32768)?;
+        let filter = body(filter, filter_len, 32768)?;
         let mut slot = GPU.lock().unwrap_or_else(|e| e.into_inner());
         if slot.is_some() {
             return Ok(());
@@ -186,6 +214,9 @@ pub unsafe extern "C" fn forge_renderer_prepare_pipelines(
         let mut gpu = gpu::Gpu::new(grade)?;
         Phase::Compositor.publish();
         gpu.prepare_compositor(pixel)?;
+        if !filter.is_empty() {
+            gpu.prepare_filter(filter)?;
+        }
         gpu.warm_pipelines(mask)?;
         INFO.set(message(&gpu.info));
         *slot = Some(gpu);

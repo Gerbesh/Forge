@@ -5,6 +5,7 @@ internal static class PrepareTests
 {
     const string Grade="return vec3f(.68,.24,.05);";
     const string Pixel="return vec4f(0.,1.,0.,1.);";
+    const string Filter="return a.rgb;";
 
     public static void Check()
     {
@@ -42,10 +43,24 @@ internal static class PrepareTests
         }
         catch(InvalidOperationException failure) when(failure.Message.Contains("missing_name")) { }
 
+        try
+        {
+            FrameRenderer.Prepare(WarmupPipelines.None,Grade,Pixel,new string('X',32769));
+            throw new Exception("Oversized screen filter accepted");
+        }
+        catch(ArgumentOutOfRangeException) { }
+        try
+        {
+            FrameRenderer.Prepare(WarmupPipelines.None,Grade,Pixel,"return invalid_filter;");
+            throw new Exception("Broken screen filter installed");
+        }
+        catch(InvalidOperationException failure) when(failure.Message.Contains("invalid_filter")) { }
+        Expect(WarmupPipelines.None);
+
         const WarmupPipelines selected=WarmupPipelines.ForwardMotion|WarmupPipelines.ForwardMotionReversed|
             WarmupPipelines.Temporal|WarmupPipelines.Spatial;
-        var first=Task.Run(()=>FrameRenderer.Prepare(selected,Grade,Pixel));
-        var second=Task.Run(()=>FrameRenderer.Prepare(selected,Grade,Pixel));
+        var first=Task.Run(()=>FrameRenderer.Prepare(selected,Grade,Pixel,Filter));
+        var second=Task.Run(()=>FrameRenderer.Prepare(selected,Grade,Pixel,Filter));
         while(!Task.WaitAll([first,second],5))
             if(!Enum.IsDefined(FrameRenderer.Preparation))
                 throw new Exception("Unknown preparation phase");
@@ -79,6 +94,36 @@ internal static class PrepareTests
             var now=new byte[expected.Length];
             r.Capture(now);
             if(!expected.AsSpan().SequenceEqual(now))throw new Exception("Failed reload destroyed prepared state");
+            // The compiled filter survives resizing. Bind a new foreground
+            // and new parameters every time, then return to unfiltered frames.
+            var front=new byte[expected.Length];
+            front[2]=front[3]=255;
+            r.Submit(w,h,camera);
+            r.Present(0,pixelShader:Pixel,filterShader:Filter,foreground:front,
+                parameters:[new(0,0,1,1),default,default,default]);
+            r.Capture(now);
+            if(now[2]!=255 || now[0]!=0 || now[i]!=255 || now[i+1]!=0)
+                throw new Exception("Prepared filter or foreground did not survive resize");
+            if(w==2560)
+            {
+                r.Submit(w,h,camera);
+                try
+                {
+                    r.Present(0,pixelShader:Pixel,filterShader:"return bad_reload;",foreground:front,
+                        parameters:[default,default,default,default]);
+                    throw new Exception("Invalid filter reload accepted");
+                }
+                catch(InvalidOperationException failure) when(failure.Message.Contains("bad_reload")) { }
+                r.Present(0,pixelShader:Pixel,filterShader:Filter,foreground:front,
+                    parameters:[new(0,0,1,1),default,default,default]);
+                r.Capture(expected);
+                if(!now.AsSpan().SequenceEqual(expected))throw new Exception("Filter reload corrupted pending frame");
+                r.Submit(w,h,camera);
+                r.Present(0,pixelShader:Pixel,filterShader:"return b.rgb;",foreground:front,
+                    parameters:[new(0,0,1,1),new(1,0,0,1),default,default]);
+                r.Capture(now);
+                if(now[i]!=0 || now[i+2]!=255)throw new Exception("Stale filter after replacement");
+            }
             foreach(bool taa in new[]{true,false,true})
             {
                 r.TemporalReconstruction=r.DebugTemporal=taa;
