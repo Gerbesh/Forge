@@ -47,6 +47,9 @@ def pack(directory, destination):
         if not re.fullmatch(r"[a-zA-Z0-9_-]+", meta[key]):
             raise ValueError(f"Invalid {key} identifier")
     result = {k: meta[k] for k in ("frame", "tick", "session", "branch", "width", "height", "pixels")}
+    if isinstance(meta.get("highlight"), dict):
+        hit = meta["highlight"]
+        result["highlight"] = {k: hit.get(k) for k in ("bounds", "id", "control")}
     if isinstance(meta.get("context"), dict):
         result["sourceVersion"] = meta["context"].get("sourceVersion")
     result.update(objects=doc["objects"], inverse=inverse(doc["matrix"]), ui=meta.get("ui", []),
@@ -104,16 +107,22 @@ def build(directories, output, entity=None, contexts=(), region=None):
     if output.exists():
         raise FileExistsError(output)
     frames = [pack(Path(d).resolve(), output.parent) for d in directories]
+    focus = None
+    if region is None and (hit := frames[0].get("highlight")):
+        box = hit["bounds"]
+        region = [box[k] for k in ("x", "y", "width", "height")]
+        if entity is None:
+            focus = dict(id=hit["id"], control=hit["control"])
     if region is not None:
         x, y, w, h = region
-        if not (x >= 0 and y >= 0 and w > 0 and h > 0 and
+        if not (all(type(v) is int for v in region) and x >= 0 and y >= 0 and w > 0 and h > 0 and
                 x+w <= frames[0]["width"] and y+h <= frames[0]["height"]):
             raise ValueError("Region must fit inside the initial frame")
         region = dict(x=x, y=y, width=w, height=h)
     template = Path(__file__).with_suffix(".html").read_text(encoding="utf-8")
     script = Path(__file__).with_suffix(".region.js").read_text(encoding="utf-8")
     template = template.replace("__FORGE_REGION__", script)
-    data = json.dumps(dict(frames=frames, entity=entity, rows=ROWS, region=region, sources=sources(contexts, frames)),
+    data = json.dumps(dict(frames=frames, entity=entity, rows=ROWS, region=region, focus=focus, sources=sources(contexts, frames)),
                       allow_nan=False, separators=(",", ":"))
     # Frame data is not markup. Escape even a literal closing script tag in game state.
     output.parent.mkdir(exist_ok=True, parents=True)

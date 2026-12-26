@@ -94,6 +94,15 @@ class InspectorTests(unittest.TestCase):
         data = json.loads(text.split('id="payload">')[1].split("</script>")[0])
         self.assertEqual(data["region"], dict(x=1, y=18, width=5, height=2))
 
+    def test_restore_live_highlight(self):
+        bounds = dict(x=1, y=18, width=2, height=2)
+        self.meta["highlight"] = dict(bounds=bounds, id=7, control=None)
+        self.write_frame()
+        viewer.build([self.frame], self.out)
+        data = json.loads(self.out.read_text(encoding="utf-8").split('id="payload">')[1].split("</script>")[0])
+        self.assertEqual(data["region"], bounds)
+        self.assertEqual(data["focus"], dict(id=7, control=None))
+
     @unittest.skipUnless(shutil.which("node"), "JavaScript runtime not available")
     def test_visible_hits_in_browser(self):
         self.meta["ui"] = [dict(x=1, y=18, width=2, height=1, name=name) for name in ("front", "back")]

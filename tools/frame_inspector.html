@@ -82,7 +82,7 @@ code{display:block;background:#10151c;padding:11px;border-radius:6px;user-select
 "use strict";
 const $=id=>document.getElementById(id);
 __FORGE_REGION__
-const {frames,entity,rows,sources,region}=JSON.parse($("payload").textContent);
+const {frames,entity,rows,sources,region,focus:initialHit}=JSON.parse($("payload").textContent);
 $("payload").remove();
 const layers={color:"Кадр",objects:"Объекты",depth:"Глубина",normals:"Нормали",light:"Свет",sun:"Солнце",peak:"Яркость"};
 let frame, layer="color", selected, x=0,y=0, request=0, cached;
@@ -152,7 +152,8 @@ function clearPoint(){
 }
 function choose(i){
  const same=frame?.width===frames[i].width && frame.height===frames[i].height;
- const next=same?box:(!frame?region:null);
+ const first=!frame;
+ const next=same?box:(first?region:null);
  resetRegion();clearPoint();
  mark("views",i);frame=frames[i];cached=null;
  scene.style.aspectRatio=frame.width+"/"+frame.height;
@@ -164,7 +165,7 @@ function choose(i){
   const obj=frame.objects[key]||{};
   controls.add(new Option((obj.entity||obj.kind||"Объект")+"  ·  #"+key,key));
  }
- if(next){x=next.x;y=next.y;selectBox(next);return;}
+ if(next){x=next.x;y=next.y;selectBox(next,first?initialHit:null);return;}
  // Only a game-supplied identity can follow an actor into another view.
  const match=selected==null?null:keys.find(k=>frame.objects[k]?.entity===selected);
  if(selected!=null && !match){
@@ -245,7 +246,7 @@ async function pick(px,py){
   if(!$("surface").children.length)add("surface","Слой",obs.kind==="ui"?"Интерфейс":"Фон");
  }catch(error){if(token===request)$("notice").textContent=error.message;}
 }
-let gesture=null,box=null,regionToken=0,selection=null,anchor=null,end=null;
+let gesture=null,box=null,regionToken=0,anchor=null,end=null;
 const outline=$("outline");
 function drawBox(b){
  outline.hidden=false;
@@ -257,7 +258,7 @@ function drawBox(b){
 function resetRegion(){
  ++regionToken;
  if(gesture&&scene.hasPointerCapture(gesture.id))scene.releasePointerCapture(gesture.id);
- box=gesture=selection=anchor=end=null;
+ box=gesture=anchor=end=null;
  outline.hidden=$("dimensions").hidden=$("area").hidden=true;
  $("hits").replaceChildren();
 }
@@ -269,9 +270,9 @@ function at(e){
  return {x:Math.min(frame.width-1,Math.max(0,Math.floor((e.clientX-r.left)*frame.width/r.width))),
          y:Math.min(frame.height-1,Math.max(0,Math.floor((e.clientY-r.top)*frame.height/r.height)))};
 }
-async function selectBox(b){
+async function selectBox(b,initial=null){
  const token=++regionToken,f=frame;
- drawBox(b);box=b;selection=null;
+ drawBox(b);box=b;
  $("area").hidden=false;
  $("area-title").textContent="Область "+b.width+" × "+b.height;
  $("counts").textContent="Считаем видимые пиксели…";
@@ -282,7 +283,6 @@ async function selectBox(b){
  try{
   const s=await inspectRegion(f,b,rows,strip,()=>token===regionToken);
   if(token!==regionToken||!s)return;
-  selection=s;
   $("counts").textContent="Объектов "+s.totalObjects+"   ·   Элементов UI "+s.totalControls;
   const fmt=n=>n.toLocaleString("ru-RU");
   add("stats","Начало",b.x+"  ·  "+b.y);
@@ -305,7 +305,8 @@ async function selectBox(b){
    };
   }
   if(hits.length<s.totalObjects+s.totalControls)$("counts").textContent+="   ·   Показано "+hits.length;
-  const target=s.objects.find(h=>selected!=null&&h.entity===selected)||hits[0];
+  const target=s.objects.find(h=>h.id===initial?.id)||s.controls.find(h=>h.index===initial?.control)||
+    s.objects.find(h=>selected!=null&&h.entity===selected)||hits[0];
   const p=target?.point??{x:b.x+Math.floor(b.width/2),y:b.y+Math.floor(b.height/2)};
   pick(p.x,p.y);
  }catch(error){if(token===regionToken)$("counts").textContent=error.message;}

@@ -64,6 +64,7 @@ internal sealed partial class Player : Form
 #if !PLAYER
         if (host != null) channel = new Bridge(host.Root, session.Name, this, a =>
         {
+            if (a.Op is "reload" or "command" or "simulate" or "fork" or "switch") ExitRegion();
             if (a.Op == "reload")
             {
                 if (a.Has("branch")) throw new ArgumentException("Reload applies to the whole session");
@@ -100,7 +101,14 @@ internal sealed partial class Player : Form
         clock.Stop(); host?.Save(); base.OnFormClosing(e);
     }
     protected override void OnResize(EventArgs e) { base.OnResize(e); Changed(); }
-    void Changed() { refresh = true; Invalidate(); }
+    void Changed()
+    {
+#if !PLAYER
+        ExitRegion();
+#endif
+        refresh = true;
+        Invalidate();
+    }
     void Notice(string msg)
     {
         note = msg; clearNote = Environment.TickCount64 + 3500; Invalidate();
@@ -114,6 +122,9 @@ internal sealed partial class Player : Form
     {
         double seconds = watch.Elapsed.TotalSeconds; watch.Restart();
         if (note != "" && Environment.TickCount64 > clearNote) { note = ""; Invalidate(); }
+#if !PLAYER
+        if (measuring) return;
+#endif
         ReadControllers();
         if (paused) return;
         elapsed += Math.Min(.25, seconds) * speed * session.Hz;
@@ -212,18 +223,46 @@ internal sealed partial class Player : Form
     protected override void OnMouseDown(MouseEventArgs e)
     {
         UseDevice(Device.Keyboard);
+#if !PLAYER
+        if (measuring)
+        {
+            if (e.Button==MouseButtons.Left) BeginRegion(e.Location);
+            return;
+        }
+#endif
         if (!World.Flat && e.Button == MouseButtons.Right) { dragging = true; lastMouse = e.Location; Capture = true; }
         if (e.Button == MouseButtons.Left) Guard(() => ClickAt(e.Location));
         base.OnMouseDown(e);
     }
     protected override void OnMouseMove(MouseEventArgs e)
     {
+#if !PLAYER
+        if (measuring) { MoveRegion(e.Location); return; }
+#endif
         if (dragging) { angle += (e.X - lastMouse.X) * .007f; lastMouse = e.Location; Changed(); }
         Cursor = dragging ? Cursors.SizeWE : OrderActionAt(e.Location)!=null || hits.Any(h => h.Rect.Contains(Local(e.Location))) || scrub.Contains(Local(e.Location)) ? Cursors.Hand : Cursors.Default;
         base.OnMouseMove(e);
     }
-    protected override void OnMouseUp(MouseEventArgs e) { if (e.Button == MouseButtons.Right) { dragging = false; Capture = false; } base.OnMouseUp(e); }
-    protected override void OnMouseWheel(MouseEventArgs e) { Wheel(Math.Sign(e.Delta)); base.OnMouseWheel(e); }
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+#if !PLAYER
+        if (measuring)
+        {
+            if (e.Button==MouseButtons.Left) Guard(()=>EndRegion(e.Location));
+            return;
+        }
+#endif
+        if (e.Button == MouseButtons.Right) { dragging = false; Capture = false; }
+        base.OnMouseUp(e);
+    }
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+#if !PLAYER
+        if (measuring) return;
+#endif
+        Wheel(Math.Sign(e.Delta));
+        base.OnMouseWheel(e);
+    }
     protected override bool IsInputKey(Keys keyData) =>
         (keyData & Keys.KeyCode) is Keys.Tab or Keys.Up or Keys.Down or Keys.Left or Keys.Right or Keys.Enter || base.IsInputKey(keyData);
     protected override void OnKeyDown(KeyEventArgs e)
@@ -231,6 +270,9 @@ internal sealed partial class Player : Form
         Guard(() =>
         {
             UseDevice(Device.Keyboard);
+#if !PLAYER
+            if (RegionKey(e)) return;
+#endif
             switch (e.KeyCode)
             {
                 case Keys.Space: Toggle(); return;
@@ -275,6 +317,9 @@ internal sealed partial class Player : Form
     {
         if (ClientSize.Width < 32 || ClientSize.Height < 32) return;
         PaintBoard(e.Graphics, ClientSize.Width, ClientSize.Height);
+#if !PLAYER
+        DrawRegion(e.Graphics);
+#endif
     }
     internal static object Preview(Session s, Host h, int w, int height, Args a)
     {
@@ -299,7 +344,11 @@ internal sealed partial class Player : Form
         using var bmp = new Bitmap(w, height);
         using var g = Graphics.FromImage(bmp);
         PaintBoard(g, w, height, true, layers);
+#if PLAYER
         var overlay = new FrameOverlay(bmp.Width,bmp.Height,path => bmp.Save(path,System.Drawing.Imaging.ImageFormat.Png));
+#else
+        var overlay = RegionCapture(bmp,g);
+#endif
         return Frames.Store(session, h.State, World, view, angle, zoom, selected, overlay, viewport, elements.ToArray());
     }
 }

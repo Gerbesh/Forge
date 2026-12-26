@@ -275,7 +275,11 @@ internal sealed partial class Player
                 foreach (var snap in b.GetProperty("points").EnumerateArray())
                     Dot(376 + 682 * snap.GetProperty("tick").GetInt64() / (float)Math.Max(1L, session.Game.Tick), 756, 4, Sun);
             Dot(pos, 756, 8, Ink);
-            TextAt(seek.HasValue ? T("history") : T("timeline"), 375, 727, 12, Quiet, false, 510, 21);
+            string timeline=seek.HasValue ? T("history") : T("timeline");
+#if !PLAYER
+            timeline+=Design.Locale=="ru"?"     ·     F6  Область":"     ·     F6  Region";
+#endif
+            TextAt(timeline, 375, 727, 12, Quiet, false, 430, 21);
             Button(seek.HasValue ? T("live") : T("snapshot") + "    S", 1081, 734, 149, 45, () => { if (seek.HasValue) { ToLive(); Changed(); } else Snapshot(); });
             Button(T("newBranch") + "   F", 1240, 734, 163, 45, Fork);
         }

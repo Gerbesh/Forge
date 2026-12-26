@@ -59,6 +59,9 @@ internal sealed partial class Player
 
     protected override void OnDeactivate(EventArgs e)
     {
+#if !PLAYER
+        ExitRegion();
+#endif
         contact.Cancel();
         controllers.Reset();
         base.OnDeactivate(e);
@@ -70,6 +73,10 @@ internal sealed partial class Player
         const int Primary=0x2000,Cancelled=0x8000;
         // Suppress OS auto-repeat for the commit key, including repeats after a state change.
         if (m.Msg==0x100 && m.WParam==(nint)Keys.Enter && (m.LParam.ToInt64() & (1L<<30))!=0) return;
+#if !PLAYER
+        if (m.Msg==0x100 && m.WParam==(nint)Keys.F6 && (m.LParam.ToInt64() & (1L<<30))!=0) return;
+        if (measuring && m.Msg is Down or Update or Up or CaptureChanged) return;
+#endif
         if (m.Msg is Down or Update or Up or CaptureChanged)
         {
             int id=(int)(m.WParam.ToInt64() & 65535);
