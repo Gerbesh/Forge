@@ -1,4 +1,4 @@
-"""Collect third-party Rust notices for the locked Forge Windows build, offline."""
+"""Collect third-party Rust notices for a locked native Forge build, offline."""
 import argparse
 import hashlib
 import json
@@ -12,6 +12,7 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "x86_64-pc-windows-msvc"
+LINUX = "x86_64-unknown-linux-gnu"
 SUPPLEMENTS = ROOT / "third_party/rust"
 CRATES = ("core", "renderer", "modules")
 EDGES = "normal,build"
@@ -24,12 +25,12 @@ def cargo(directory, action, *options):
     return subprocess.check_output(command, cwd=directory, encoding="utf-8")
 
 
-def dependencies(directory):
+def dependencies(directory, target=TARGET):
     # Metadata alone can include optional dependencies inactive in the build.
     # Filtering both operations also avoids fetching crates for other platforms.
     data = json.loads(cargo(directory, "metadata", "--format-version", "1",
-                            "--filter-platform", TARGET))
-    tree = cargo(directory, "tree", "--target", TARGET, "--edges", EDGES,
+                            "--filter-platform", target))
+    tree = cargo(directory, "tree", "--target", target, "--edges", EDGES,
                  "--prefix", "none", "--format", "{p}", "--color", "never")
     with (directory / "Cargo.lock").open("rb") as stream:
         lock = tomllib.load(stream)
@@ -151,11 +152,13 @@ def collect(package, checksum, manifest):
     return item
 
 
-def generate(out):
+def generate(out, target=TARGET):
+    if target not in (TARGET, LINUX):
+        raise ValueError(f"Unknown notice target {target}")
     supplements = json.loads((SUPPLEMENTS / "manifest.json").read_bytes())
     unique = {}
     for crate in CRATES:
-        for package, checksum in dependencies(ROOT / "native" / crate):
+        for package, checksum in dependencies(ROOT / "native" / crate, target):
             key = (package["name"], package["version"], package["source"])
             if key not in unique:
                 unique[key] = collect(package, checksum, supplements)
@@ -166,9 +169,9 @@ def generate(out):
     missing = [f"{p['name']} {p['version']}" for p in packages if not p["license_file_found"]]
     unused = supplements["packages"].keys() - {f"{p['name']}-{p['version']}" for p in packages
                                                if not p["license_file_found"]}
-    if unused:
+    if unused and target == TARGET:
         raise ValueError(f"Unused notice records: {sorted(unused)}")
-    lines = ["Forge | Third-party Rust notices", f"Target: {TARGET}",
+    lines = ["Forge | Third-party Rust notices", f"Target: {target}",
              f"Dependency edges: {EDGES}", f"Packages: {len(packages)}",
              f"Packages requiring supplemental texts: {len(missing)}", *missing]
     for p in packages:
@@ -186,7 +189,7 @@ def generate(out):
                 lines += [item["url"], "SHA-256: " + item["sha256"]]
             lines.append(item["text"])
     text = ("\n".join(lines) + "\n").encode("utf-8")
-    manifest = {"target": TARGET, "edges": EDGES.split(","), "packages": packages,
+    manifest = {"target": target, "edges": EDGES.split(","), "packages": packages,
                 "missing_license_files": missing, "notices_sha256": hashlib.sha256(text).hexdigest()}
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)

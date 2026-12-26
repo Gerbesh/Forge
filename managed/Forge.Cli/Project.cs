@@ -29,6 +29,7 @@ internal sealed class Project : IDisposable
     readonly AssemblyLoadContext moduleContext = new("Forge.Game", isCollectible: true);
     public void Dispose() => moduleContext.Unload();
     public static IReadOnlyList<string> ContentFolders => ResourceGraph.RuntimeAreas;
+#if !PLAY_ONLY
     public static string Default => File.Exists("game.toml") ? Directory.GetCurrentDirectory() :
         File.Exists(Path.Combine(Home, "game.toml")) ? Home :
         Directory.Exists(Path.Combine(Home, "..", "..", "samples", "depot")) ? Path.GetFullPath(Path.Combine(Home, "..", "..", "samples", "depot")) :
@@ -73,6 +74,7 @@ internal sealed class Project : IDisposable
         }
         return new { project = path, id = name };
     }
+#endif
     public Project(string root, Preferences? options = null)
     {
         Root = Path.GetFullPath(root);
@@ -150,7 +152,7 @@ internal sealed class Project : IDisposable
         }
         return output;
     }
-    internal static Dictionary<string, byte[]> ReadNotices(string from, string exe)
+    internal static Dictionary<string, byte[]> ReadNotices(string from, string exe, bool linux = false)
     {
         var folder = Path.Combine(from, "notices");
         var index = File.ReadAllBytes(Path.Combine(folder, "components.json"));
@@ -158,11 +160,14 @@ internal sealed class Project : IDisposable
         var root = doc.RootElement;
         var deps = File.ReadAllBytes(Path.Combine(from, Path.ChangeExtension(exe, ".deps.json")));
         if (root.GetProperty("schema").GetString() != "forge.notices.v1" ||
-            root.GetProperty("target").GetString() != "x86_64-pc-windows-msvc" ||
+            root.GetProperty("target").GetString() != (linux ? "x86_64-unknown-linux-gnu" : "x86_64-pc-windows-msvc") ||
             !Wire.Digest(deps).Equals(root.GetProperty("depsSha256").GetString(), StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Rebuild the runtime and its notice index together.");
         var files = root.GetProperty("files");
-        string[] required = ["Forge-LICENSE.txt", "RUST-NOTICES.txt", "rust-dependencies.json",
+        string[] required = linux ? ["Forge-LICENSE.txt", "RUST-NOTICES.txt", "rust-dependencies.json",
+            "microsoft.netcore.app.runtime.linux-x64-LICENSE.TXT",
+            "microsoft.netcore.app.runtime.linux-x64-THIRD-PARTY-NOTICES.TXT"]
+            : ["Forge-LICENSE.txt", "RUST-NOTICES.txt", "rust-dependencies.json",
             "microsoft.netcore.app.runtime.win-x64-LICENSE.TXT",
             "microsoft.netcore.app.runtime.win-x64-THIRD-PARTY-NOTICES.TXT",
             "microsoft.windowsdesktop.app.runtime.win-x64-LICENSE"];
@@ -185,14 +190,57 @@ internal sealed class Project : IDisposable
         string from = development ? Home : Path.GetFullPath(Path.Combine(Home, "..", "player"));
         string exe = development ? "forge.exe" : "ForgePlayer.exe";
         if (!File.Exists(Path.Combine(from, exe))) throw new FileNotFoundException("Build the player using python tools/build.py --player");
-        var notices = ReadNotices(from, exe);
-        string parent = Path.Combine(Root, "dist", development ? "dev" : "windows-x64");
+        return PackageAt(from, exe, development, null);
+    }
+
+    internal object PackageLinux()
+    {
+        if (!OperatingSystem.IsLinux() || System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier != "linux-x64")
+            throw new PlatformNotSupportedException("Build on Linux x64 using python3 tools/build_runner.py --player");
+        string baseDir = Path.GetFullPath(Path.Combine(Home, "..", "linux-player"));
+        string index = File.ReadAllText(Path.Combine(baseDir, "current")).Trim();
+        if (index.Length != 64 || !index.All(char.IsAsciiHexDigit))
+            throw new InvalidDataException("Invalid Linux player reference");
+        string from = Path.Combine(baseDir, index);
+        var inventory = File.ReadAllBytes(Path.Combine(from, "runtime.json"));
+        if (!Wire.Digest(inventory).Equals(index, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Linux player inventory changed");
+        var files = JsonSerializer.Deserialize<Dictionary<string, string>>(inventory, Wire.Json)
+            ?? throw new InvalidDataException("Empty player inventory");
+        var common = new[] { "Forge.SDK.dll", Native("core"), Native("renderer"), Native("modules") };
+        foreach (var name in common)
+            if (!Wire.Digest(File.ReadAllBytes(Path.Combine(Home, name))).Equals(files[name], StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Stale Linux player. Rebuild with tools/build_runner.py --player");
+        if (!files.ContainsKey("ForgePlay") || !files.ContainsKey("ForgePlay.dll"))
+            throw new InvalidDataException("Missing Linux player");
+        foreach (var (name, sha) in files)
+        {
+            if (string.IsNullOrEmpty(name) || Path.GetFileName(name) != name || name.StartsWith('.') ||
+                Diagnostics.IsLocalReport(name) || name is "Game.dll" or "game.toml" or "build.json" ||
+                File.GetAttributes(Path.Combine(from, name)).HasFlag(FileAttributes.ReparsePoint) ||
+                !Wire.Digest(File.ReadAllBytes(Path.Combine(from, name))).Equals(sha, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Invalid runtime file " + name);
+        }
+        return PackageAt(from, "ForgePlay", false, files.Keys);
+    }
+
+    object PackageAt(string from, string exe, bool development, IEnumerable<string>? linuxFiles)
+    {
+        var notices = ReadNotices(from, exe, linuxFiles != null);
+        string parent = Path.Combine(Root, "dist", linuxFiles != null ? "linux-x64" : development ? "dev" : "windows-x64");
         string dest = Path.Combine(parent, Contract[..12] + "-" + Guid.NewGuid().ToString("N")[..6]);
         Directory.CreateDirectory(dest);
-        foreach (string f in Directory.EnumerateFiles(from))
-            if (!Diagnostics.IsLocalReport(f) && !f.EndsWith(".pdb") && !Path.GetFileName(f).StartsWith('.') && Path.GetFileName(f) is not ("Game.dll" or "game.toml" or "build.json" or "Play.cmd")) File.Copy(f, Path.Combine(dest, Path.GetFileName(f)));
-        foreach (string d in Directory.EnumerateDirectories(from))
-            if (Path.GetFileName(d) is "ru" or "en" or "runtimes") Copy(d, Path.Combine(dest, Path.GetFileName(d)));
+        if (linuxFiles != null)
+        {
+            foreach (string f in linuxFiles) File.Copy(Path.Combine(from, f), Path.Combine(dest, f));
+        }
+        else
+        {
+            foreach (string f in Directory.EnumerateFiles(from))
+                if (!Diagnostics.IsLocalReport(f) && !f.EndsWith(".pdb") && !Path.GetFileName(f).StartsWith('.') && Path.GetFileName(f) is not ("Game.dll" or "game.toml" or "build.json" or "Play.cmd")) File.Copy(f, Path.Combine(dest, Path.GetFileName(f)));
+            foreach (string d in Directory.EnumerateDirectories(from))
+                if (Path.GetFileName(d) is "ru" or "en" or "runtimes") Copy(d, Path.Combine(dest, Path.GetFileName(d)));
+        }
         File.Copy(Module, Path.Combine(dest, "Game.dll"));
         File.Copy(Path.Combine(Root, "game.toml"), Path.Combine(dest, "game.toml"));
         foreach (string d in ContentFolders)

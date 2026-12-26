@@ -75,7 +75,7 @@ def windows(args, resolution):
 
 
 @contextmanager
-def linux(args, resolution):
+def linux(args, resolution, player_env=None):
     # Start our own X server, never issue input to an inherited DISPLAY.
     with subprocess.Popen(['Xvfb', '-displayfd', '1', '-screen', '0', '3200x1800x24', '-nolisten', 'tcp'],
                           stdout=subprocess.PIPE) as xvfb:
@@ -90,7 +90,7 @@ def linux(args, resolution):
                 assert xvfb.poll() is None
                 return subprocess.run(['xdotool', *map(str, cmd)], env=env, text=True,
                                       capture_output=True, timeout=6)
-            with subprocess.Popen(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
+            with subprocess.Popen(args, env={**env, **(player_env or {})}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
                 try:
                     def window():
                         if proc.poll() is not None:

@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="../../native/core/ForgeCore.props" />
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>ForgePlay</AssemblyName>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <NuGetAudit>false</NuGetAudit>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <DefineConstants>$(DefineConstants);PLAYER;PLAY_ONLY</DefineConstants>
+    <ModulesName>$(ForgeCoreName.Replace('core','modules'))</ModulesName>
+    <RendererName>$(ForgeCoreName.Replace('core','renderer'))</RendererName>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../Forge.Cli/Program.cs;../Forge.Cli/Project.cs;../Forge.Cli/StudioDesign.cs;../Forge.Cli/Graphics.cs;../Forge.Cli/OrderBinding.cs;../Forge.Cli/LocalReports.cs" Link="Common/%(Filename)%(Extension)" />
+    <Compile Include="../Forge.Runner/Png.cs;../Forge.Runner/Sdl.cs;../Forge.Runner/WindowPlayer.cs;../Forge.Runner/WindowUi.cs" Link="Window/%(Filename)%(Extension)" />
+    <ProjectReference Include="../Forge.SDK/Forge.SDK.csproj" />
+    <ProjectReference Include="../Forge.Rendering/Forge.Rendering.csproj" />
+    <EmbeddedResource Include="../../samples/depot/localization/*.json;../../samples/depot/ui/order.json;../../samples/depot/ui/panel.json;../../samples/depot/materials/lighting.json">
+      <LogicalName>Forge.Default.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
+    <None Include="$(ForgeCore);../../native/renderer/target/release/$(RendererName);../../native/modules/target/release/$(ModulesName)"
+          Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

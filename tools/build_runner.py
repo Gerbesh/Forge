@@ -19,6 +19,9 @@ def main():
                        cwd=directory,env=env,check=True)
     subprocess.run(['dotnet','publish','managed/Forge.Runner','--nologo','-c','Release',
                     '--no-self-contained','-o',OUT],cwd=ROOT,env=env,check=True)
+    if '--player' in sys.argv:
+        from linux_player import publish
+        publish(OUT, env)
     for name in ('depot','cleanup','orbit','line'):
         build.copy_template(name,OUT/'templates')
     subprocess.run(['dotnet',OUT/'Forge.Runner.dll','doctor'],check=True,cwd=ROOT,env=env)

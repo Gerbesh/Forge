@@ -176,6 +176,7 @@ internal sealed partial class Host(Project p, Session s, string state, string fi
     internal string Root { get; } = p.Root;
     internal void Save() => s.Save(file);
     internal string State => state;
+#if !PLAY_ONLY
     public object Execute(Args a)
     {
         // Frame queries are immutable reads, including through an already open MCP session.
@@ -255,4 +256,5 @@ internal sealed partial class Host(Project p, Session s, string state, string fi
             default: throw new ArgumentException("Unknown command " + a.Op);
         }
     }
+#endif
 }

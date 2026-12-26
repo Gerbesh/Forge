@@ -10,7 +10,7 @@ internal static class Runner
 {
     static readonly string[] Commands = ["doctor","create","validate","design","actions","command","simulate",
         "snapshot","fork","switch","branches","replay","compare","inspect","context","support","capture",
-        "profile","benchmark","mcp","scenario","release","publish","update","telemetry","trailer","play"];
+        "profile","benchmark","mcp","scenario","release","publish","update","telemetry","trailer","play","build"];
 
     static int Main(string[] argv)
     {
@@ -34,6 +34,7 @@ internal static class Runner
     static object Execute(Args a)
     {
         if (a.Op=="help") return new {engine="Forge.Runner", commands=Commands, distribution=Delivery.Help, crashes=Diagnostics.CrashHelp, telemetry=TelemetryCommands.Help,
+            build="build linux --release --project PATH (Linux x64 with local ForgePlay)",
             play="play --project PATH [--session NAME] [--branch NAME] [--width 1920 --height 1080] [--locale ru|en] (SDL2 + SDL2_ttf)",
             trailer="trailer check|preview|render PLAN [--expect DIGEST] [--captions vtt]",
             usage="scenario NAME --project PATH [--session NAME]", rendering="--shading forward|deferred --view color|normals|depth|ao|light --layers all"};
@@ -58,6 +59,15 @@ internal static class Runner
         }
         if (a.InspectFrame)
             return Frames.Inspect(SessionRoot(Path.GetFullPath(a.Get("project") ?? Project.Default), a), a);
+        if (a.Op=="build")
+        {
+            a.Expect(2, "project", "release");
+            if (a[1] != "linux" || !a.Has("release") || !OperatingSystem.IsLinux())
+                throw new ArgumentException("Expected build linux --release on Linux x64");
+            using var game = Open(a);
+            ProjectGraph.Validate(game.Root);
+            return game.PackageLinux();
+        }
         if (a.Op=="play") WindowPlayer.Validate(a);
         using var project = Open(a);
         if (a.Op=="play") return WithSession(project,a,(s,host)=>WindowPlayer.Run(project,s,host,a));
