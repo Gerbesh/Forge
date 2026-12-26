@@ -20,6 +20,7 @@ on:
       - 'tests/frame_inspector_test.py'
       - 'tests/runner_test.py'
       - 'tests/ui_gpu_test.py'
+      - 'tests/UiLayout/**'
       - 'tests/SupportLoad/**'
       - 'tests/support_load.py'
       - 'tests/support_case.py'
@@ -59,6 +60,8 @@ jobs:
           mkdir -m 700 "$RUNNER_TEMP/xdg"
       - name: Build native libraries and portable C# host
         run: python -B tools/build_runner.py
+      - name: Check responsive layout, focus, bindings and UI rendering
+        run: dotnet run --project tests/UiLayout -c Release -- ${{ runner.os == 'Linux' && '--render' || '' }}
       - name: Check UI clipping, alpha and coverage on software Vulkan
         if: runner.os == 'Linux'
         run: python -B tests/ui_gpu_test.py
