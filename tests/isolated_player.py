@@ -48,7 +48,7 @@ def require(value):
 
 
 class Desktop:
-    def __init__(self, resources, resolution):
+    def __init__(self, resources, resolution, *, audio_file=None):
         user = c.WinDLL("user32", use_last_error=True)
         kernel = c.WinDLL("kernel32", use_last_error=True)
         self.callback = c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
@@ -88,6 +88,11 @@ class Desktop:
                            FORGE_QA_SILENT="1", SDL_AUDIODRIVER="dummy", ALSOFT_DRIVERS="null",
                            DOTNET_CLI_TELEMETRY_OPTOUT="1", UseSharedCompilation="false",
                            MSBUILDDISABLENODEREUSE="1")
+        if audio_file is not None:
+            if not audio_file.is_absolute() or audio_file.exists():
+                raise ValueError("Expected a fresh absolute SDL capture path")
+            environment.update(SDL_AUDIODRIVER="disk", SDL_DISKAUDIOFILE=str(audio_file))
+            environment.pop("FORGE_QA_SILENT")
         self.environment = c.create_unicode_buffer("\0".join(
             f"{k}={v}" for k, v in sorted(environment.items(), key=lambda pair: pair[0].upper())) + "\0")
 

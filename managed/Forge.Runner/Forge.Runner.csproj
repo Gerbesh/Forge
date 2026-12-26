@@ -16,6 +16,7 @@
     <Compile Include="../Forge.Cli/Program.cs;../Forge.Cli/Project.cs;../Forge.Cli/ProjectGraph.cs;../Forge.Cli/StudioDesign.cs;../Forge.Cli/Profile.cs;../Forge.Cli/Graphics.cs;../Forge.Cli/Reload.cs;../Forge.Cli/Mcp.cs;../Forge.Cli/Diagnostics.cs" Link="Common/%(Filename)%(Extension)" />
     <ProjectReference Include="../Forge.SDK/Forge.SDK.csproj" />
     <ProjectReference Include="../Forge.Rendering/Forge.Rendering.csproj" />
+    <Compile Include="../Forge.Cli/GameAudio.cs" Link="Common/GameAudio.cs" />
     <Compile Include="../Forge.Cli/OrderBinding.cs" Link="Common/OrderBinding.cs" />
     <EmbeddedResource Include="../../samples/depot/ui/panel.json" LogicalName="Forge.Default.panel.json" />
     <ProjectReference Include="../Forge.Telemetry/Forge.Telemetry.csproj" />

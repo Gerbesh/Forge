@@ -7,11 +7,13 @@ namespace Forge;
 
 // A local window over Runner's regular, exclusively locked recording. The game
 // still owns the world; the GPU ID buffer belongs to the last presented view.
-internal sealed class WindowPlayer(Project project, Session session, Host host, nint window, nint renderer)
+internal sealed class WindowPlayer(Project project, Session session, Host host, nint window, nint renderer, WindowAudio sound)
 {
     internal static void Validate(Args args)
     {
-        args.Expect(1, "project", "session", "branch", "width", "height", "locale", "light", "bloom", "shading", "navigation");
+        args.Expect(1, "project", "session", "branch", "width", "height", "locale", "light", "bloom", "shading", "navigation", "sound");
+        if (args.Get("sound") is not (null or "on" or "off"))
+            throw new ArgumentException("Expected --sound on or off");
         if (args.Int("width", 1280) is < 960 or > 3840 || args.Int("height", 720) is < 540 or > 2160)
             throw new ArgumentException("Expected 960x540 to 3840x2160");
     }
@@ -22,7 +24,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
         Resolve();
         try
         {
-            Check(SDL_Init(0x20)); // video and events, no audio
+            Check(SDL_Init(0x20)); // video and events. Audio can fail independently.
             try
             {
                 Check(TTF_Init());
@@ -34,8 +36,9 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
                     try
                     {
                         SDL_SetWindowMinimumSize(window, 960, 540);
+                        using var sound = new WindowAudio(args.Get("sound") != "off");
                         var renderer = Require(SDL_CreateRenderer(window, -1, 0));
-                        try { return new WindowPlayer(project, session, host, window, renderer).Loop(); }
+                        try { return new WindowPlayer(project, session, host, window, renderer, sound).Loop(); }
                         finally { SDL_DestroyRenderer(renderer); }
                     }
                     finally { SDL_DestroyWindow(window); }
@@ -77,12 +80,14 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
         using var top = new StreamingLayer(renderer);
         using var bottom = new StreamingLayer(renderer);
         Check(SDL_SetRenderDrawColor(renderer, 6, 13, 18, 255));
+        sound.Observe(Game, session.Branch, false);
         while (!quit)
         {
             if (!paused)
             {
                 elapsed += Math.Min(.25, clock.Elapsed.TotalSeconds) * session.Hz;
                 clock.Restart();
+                long before = Game.Tick;
                 while (elapsed >= 1)
                 {
                     elapsed--;
@@ -95,6 +100,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
                         break;
                     }
                 }
+                if (Game.Tick != before) sound.Observe(Game, session.Branch, true);
             }
             if (redraw && Size())
             {
@@ -150,7 +156,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
         }
         host.Save();
         return new { project = project.Id, session.Name, session.Branch, tick = Game.Tick, hash = Game.Hash(),
-            score = Game.Score, frames, commands, width, height, screenshots, device = View.Device };
+            score = Game.Score, frames, commands, width, height, screenshots, device = View.Device, audio = sound.Report() };
     }
 
     bool Size()
@@ -193,7 +199,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
             case 0x100: quit = true; break; // SDL_QUIT
             case 0x200:
                 if (e.WindowEvent == 14) quit = true;
-                if (e.WindowEvent == 13) { dragging = false; paused = true; host.Save(); }
+                if (e.WindowEvent == 13) { dragging = false; paused = true; sound.Stop(); host.Save(); }
                 redraw = true;
                 break;
             case 0x300 when e.Scan == 20 && (e.Modifiers & 0xC0) != 0: quit = true; break; // Ctrl+Q
@@ -220,6 +226,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
             case 44: Control("toggle"); break;
             case 74: Control("reset"); break;
             case 21: Control("restart"); break;
+            case 66: sound.Toggle(Game, session.Branch); break; // F9
             case 69: capture = true; break; // F12
             case 20 or 8 when !Game.Flat: angle += scan == 20 ? -.14f : .14f; break;
             case 45 or 86: Zoom(-1); break;
@@ -264,6 +271,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
                 int n = 1;
                 while (taken.Contains("run" + n)) n++;
                 session.Fork("run" + n, point:"origin");
+                sound.Observe(Game, session.Branch, false);
                 selected = Game.Info.Actor;
                 focused = notice = null;
                 paused = true;
@@ -284,6 +292,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
             redraw = true;
             return;
         }
+        sound.Observe(Game, session.Branch, true);
         commands++;
         focused = notice = null;
         selected = Game.Info.Actor;

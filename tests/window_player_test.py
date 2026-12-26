@@ -29,10 +29,10 @@ def wait(check, timeout=60):
 
 
 @contextmanager
-def windows(args, resolution):
+def windows(args, resolution, *, audio_file=None):
     from isolated_player import Desktop, require
     with ExitStack() as stack:
-        desktop = Desktop(stack, resolution)
+        desktop = Desktop(stack, resolution, audio_file=audio_file)
         proc, output = stack.enter_context(desktop.process(args))
 
         def window():
@@ -57,7 +57,7 @@ def windows(args, resolution):
                 require(desktop.post(hwnd, 0x202, 0, xy))
             else:
                 vk, scan = {'d': (68, 0x20), 'z': (90, 0x2c), 'c': (67, 0x2e), 'r': (82, 0x13),
-                            'q': (81, 0x10), 'Tab': (9, 15), 'Return': (13, 28), 'F12': (123, 88)}[key]
+                            'q': (81, 0x10), 'Tab': (9, 15), 'Return': (13, 28), 'F9': (120, 67), 'F12': (123, 88)}[key]
                 post(0x100, vk, 1 | (scan << 16))
                 post(0x101, vk, 0xc0000001 | (scan << 16))
 
@@ -69,13 +69,13 @@ def windows(args, resolution):
         def finish():
             desktop.send(proc, hwnd)
             assert desktop.finished(proc, 15000)
-            return json.loads(desktop.result(proc, output))
+            return json.loads(desktop.result(proc, output).splitlines()[-1])
 
         yield send, title, finish
 
 
 @contextmanager
-def linux(args, resolution, player_env=None):
+def linux(args, resolution, player_env=None, *, audio_file=None):
     # Start our own X server, never issue input to an inherited DISPLAY.
     with subprocess.Popen(['Xvfb', '-displayfd', '1', '-screen', '0', '3200x1800x24', '-nolisten', 'tcp'],
                           stdout=subprocess.PIPE) as xvfb:
@@ -90,7 +90,13 @@ def linux(args, resolution, player_env=None):
                 assert xvfb.poll() is None
                 return subprocess.run(['xdotool', *map(str, cmd)], env=env, text=True,
                                       capture_output=True, timeout=6)
-            with subprocess.Popen(args, env={**env, **(player_env or {})}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
+            child = {**env, **(player_env or {})}
+            if audio_file is not None:
+                # The only audio-enabled subprocess is forced onto SDL's file driver.
+                assert audio_file.is_absolute() and not audio_file.exists()
+                child.update(SDL_AUDIODRIVER="disk", SDL_DISKAUDIOFILE=str(audio_file))
+                child.pop("FORGE_QA_SILENT", None)
+            with subprocess.Popen(args, env=child, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
                 try:
                     def window():
                         if proc.poll() is not None:
@@ -130,6 +136,26 @@ def linux(args, resolution, player_env=None):
             xvfb.terminate()
 
 
+def await_audio_tail(raw):
+    # Closing the game cancels the device queue. Let the final delivery cue play
+    # completely, even when the last frame is captured immediately after input.
+    start = raw.stat().st_size
+    wait(lambda: raw.stat().st_size >= start + 24_000 * 4 // 2, timeout=10)
+
+
+def check_effects(raw, result, sample):
+    audio = result["audio"]
+    assert audio["driver"] == "disk" and audio["enabled"] and not audio["dropped"], audio
+    assert audio["cues"] == (4 if sample == "depot" else 2), audio
+    assert audio["bytes"] == (56160 if sample == "depot" else 24960), audio
+    data = raw.read_bytes()
+    # Both samples finish with the same 165 ms delivery effect. Its final
+    # quantized samples are silent. Check the full envelope and a quiet tail.
+    end = len(data.rstrip(b'\0'))
+    assert end > 0 and len(data) - end >= 1920
+    assert all(any(data[end-i-960:end-i]) for i in range(0, 14400, 960)), "Clipped delivery cue"
+
+
 def region(path, width, box):
     # check_png has already validated the single IDAT and the zero scanline filters.
     png = path.read_bytes()
@@ -140,7 +166,7 @@ def region(path, width, box):
     return b''.join(raw[y*stride+1+4*left:y*stride+1+4*right] for y in range(top,bottom))
 
 
-def exercise(work, sample, size, locale, frames):
+def exercise(work, sample, size, locale, frames, capture_audio):
     project = work / sample
     width, height = map(int, size.split('x'))
     os.environ['FORGE_QA_RESOLUTION'] = size
@@ -159,7 +185,8 @@ def exercise(work, sample, size, locale, frames):
     root = project / '.forge/runner' / platform / name
     desktop = windows if os.name == 'nt' else linux
 
-    with desktop(command, size) as (send, title, finish):
+    raw = work/f"{sample}-{size}.raw" if capture_audio else None
+    with desktop(command, size, audio_file=raw) as (send, title, finish):
         def at(tick):
             wait(lambda: (' ' + str(tick) + '   /  Forge') in title())
 
@@ -208,20 +235,32 @@ def exercise(work, sample, size, locale, frames):
             send('Return')
             at(74)
             assert shot(74).read_bytes() != first.read_bytes()
+        if capture_audio:
+            await_audio_tail(raw)
         result = finish()
     assert (result['width'], result['height']) == (width, height)
+    audio = result["audio"]
+    if capture_audio:
+        check_effects(raw, result, sample)
+    else:
+        assert not audio["enabled"] and audio["driver"] is None and not audio["cues"]
     replay = cli('replay', *opts)
     assert replay['matchesHead'] and replay['hash'] == result['hash']
     if sample == 'depot':
         assert result['score'] == 1 and result['commands'] == 2 and result['tick'] == 96, result
         assert replay['hash'] == '87a685d9d440737d75b1e1042e9a891d840285f6ec1a686c0f8a3adfbdca2bcc'
         assert replay['world']['delivered'] == 1
-        with desktop(command, size) as (send, title, finish):
+        resume = work/f"resume-{size}.raw" if capture_audio else None
+        with desktop([*command, "--sound", "off"], size, audio_file=resume) as (send, title, finish):
             at(96)
+            send('F9')
             send('r')
             at(0)
             restarted = finish()
         assert restarted['branch'] == 'run1' and restarted['score'] == 0
+        assert restarted["audio"]["enabled"] == capture_audio and restarted["audio"]["cues"] == 0
+        if capture_audio:
+            assert restarted["audio"]["driver"] == "disk" and not any(resume.read_bytes())
         assert cli('replay', *opts, '--branch', 'A')['hash'] == result['hash']
     else:
         assert result['commands'] == 1 and result['tick'] == 74 and result['score'] == 20
@@ -231,7 +270,7 @@ def exercise(work, sample, size, locale, frames):
         for index, file in enumerate(result['screenshots']):
             shutil.copyfile(file, frames / f'{sample}-{size}-{locale}-{index}.png')
     print(json.dumps(dict(project=sample, size=size, locale=locale, tick=result['tick'],
-                          score=result['score'], device=result['device'], shots=len(result['screenshots']),
+                          score=result['score'], device=result['device'], shots=len(result['screenshots']), audio=audio,
                           replay=replay['hash'])), flush=True)
 
 
@@ -239,6 +278,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--output', type=Path)
     parser.add_argument('--frames', type=Path)
+    parser.add_argument('--audio', action='store_true', help='Check effects with the SDL disk driver only')
     p = parser.parse_args()
     if p.frames:
         p.frames.mkdir(parents=True, exist_ok=False)
@@ -255,4 +295,4 @@ if __name__ == '__main__':
             work = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='Window play ')))
         for size, locale in [('1920x1080','ru'), ('2560x1440','en')]:
             for sample in ['depot','orbit']:
-                exercise(work, sample, size, locale, p.frames)
+                exercise(work, sample, size, locale, p.frames, p.audio)

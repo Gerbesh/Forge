@@ -18,7 +18,7 @@ internal static class Play
             if (args.Has("import-save")) args.Expect(1, "import-save");
             else
             {
-                args.Expect(1, "locale", "width", "height");
+                args.Expect(1, "locale", "width", "height", "sound");
                 WindowPlayer.Validate(args);
             }
             using var project = new Project(Project.Home, Preferences.From(args));

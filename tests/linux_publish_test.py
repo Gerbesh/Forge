@@ -11,7 +11,7 @@ import sys
 import tarfile
 import tempfile
 
-from window_player_test import CLI, linux, wait
+from window_player_test import CLI, await_audio_tail, check_effects, linux, wait
 
 DEPOT = "87a685d9d440737d75b1e1042e9a891d840285f6ec1a686c0f8a3adfbdca2bcc"
 ORBIT = "ED98A085537F8C623008A64D3F4FF9B445792BFE8699DFF14264F55394F26EBF"
@@ -148,7 +148,8 @@ def exercise(work, output, project, size):
         path.chmod(stat.S_IMODE(path.stat().st_mode) & ~0o222)
     try:
         for first in (True, False):
-            with linux(cmd, size, env) as (send, title, finish):
+            raw = work/f"{project}-{first}.raw"
+            with linux(cmd, size, env, audio_file=raw) as (send, title, finish):
                 if first:
                     if project == "depot":
                         send('d')
@@ -157,10 +158,19 @@ def exercise(work, output, project, size):
                     else:
                         send('z')
                 wait(lambda: f' {tick}   /  Forge' in title())
+                if first:
+                    await_audio_tail(raw)
                 result = finish()
                 assert result['hash'] == expected and result['tick'] == tick, result
                 assert result['commands'] == ((2 if project == "depot" else 1) if first else 0)
                 assert [result['width'], result['height']] == [int(width), int(height)]
+            audio = result["audio"]
+            assert audio["driver"] == "disk" and audio["enabled"] and not audio["dropped"], audio
+            if first:
+                check_effects(raw, result, project)
+            else:
+                assert audio["cues"] == 0 and not any(raw.read_bytes()), "Old cues replayed on resume"
+            print(project, "start" if first else "resume", audio, flush=True)
             save = json.loads(state.read_bytes())
             assert save['world'] == expected and save['contract'] == contract
         assert verify(game, project) == contract

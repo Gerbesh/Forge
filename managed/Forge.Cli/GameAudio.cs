@@ -8,17 +8,30 @@ namespace Forge;
 internal sealed class GameAudio : IDisposable
 {
     readonly record struct Cue(long Tick, int Order, string Action, float X, float Z);
-    const int Rate = 24000;
+    internal const int Rate = 24000;
     static bool Silent => Environment.GetEnvironmentVariable("FORGE_QA_SILENT") != null;
-    readonly Func<string, float, short[], bool>? sink;
-    readonly WaveOut output = new();
+    readonly Func<string, float, short[], bool> sink;
+    readonly Action stop;
     bool enabled = true, disposed;
     IGame? source;
     string? branch;
     long tick;
     Cue[] previous = [];
 
-    internal GameAudio(Func<string, float, short[], bool>? sink = null) => this.sink = sink;
+    internal GameAudio(Func<string, float, short[], bool> sink, Action? stop = null)
+    {
+        this.sink = sink;
+        this.stop = stop ?? (() => { });
+    }
+
+#if WINDOWS
+    internal GameAudio()
+    {
+        var output = new WaveOut();
+        sink = (_, _, pcm) => output.Play(pcm);
+        stop = output.Stop;
+    }
+#endif
 
     public bool Enabled
     {
@@ -26,7 +39,7 @@ internal sealed class GameAudio : IDisposable
         set
         {
             enabled = value;
-            if (!value) output.Stop();
+            if (!value) stop();
         }
     }
 
@@ -35,7 +48,7 @@ internal sealed class GameAudio : IDisposable
         if (disposed) return;
         if (Silent)
         {
-            output.Stop();
+            stop();
             source = null;
             previous = [];
             return;
@@ -56,7 +69,7 @@ internal sealed class GameAudio : IDisposable
         tick = game.Tick;
         var last = previous;
         previous = next;
-        if (!continuous) { output.Stop(); return; }
+        if (!continuous) { stop(); return; }
         if (!Enabled) return;
 
         // A bounded queue can drop old decisions. Match its overlap, not just tick:
@@ -69,7 +82,7 @@ internal sealed class GameAudio : IDisposable
             short[] samples = Synthesize(cue.Action, pan);
             if (samples.Length == 0) continue;
             bool ok;
-            try { ok = sink?.Invoke(cue.Action, pan, samples) ?? output.Play(samples); }
+            try { ok = sink(cue.Action, pan, samples); }
             catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException) { ok = false; }
             if (!ok) { Enabled = false; return; }
         }
@@ -141,9 +154,10 @@ internal sealed class GameAudio : IDisposable
         disposed = true;
         source = null;
         previous = [];
-        output.Stop();
+        stop();
     }
 
+#if WINDOWS
     // WinMM borrows both header and sample memory until the buffer is returned.
     // Queue at most three effects so accelerated play cannot accumulate a backlog.
     sealed class WaveOut
@@ -209,4 +223,5 @@ internal sealed class GameAudio : IDisposable
             if (waveOutClose(device) == 0) device = 0;
         }
     }
+#endif
 }

@@ -1,7 +1,7 @@
 using Depot;
 using Forge;
 
-// Every instance has a fake sink. This program never opens the audio device.
+// Default tests have fake sinks. The opt-in SDL tests only use a virtual device.
 static void Check(bool ok, string error)
 {
     if (!ok) throw new InvalidOperationException(error);
@@ -10,6 +10,7 @@ var game = new Warehouse();
 game.Start(42);
 var received = new List<string>();
 var samplesByName = new Dictionary<string, short[]>();
+var reference = new List<(string, short[])>();
 float lastPan = 0;
 bool Capture(string name, float pan, short[] pcm)
 {
@@ -25,6 +26,7 @@ bool Capture(string name, float pan, short[] pcm)
     lastPan = pan;
     received.Add(name);
     samplesByName.TryAdd(name, pcm);
+    if (reference.Count < 7) reference.Add((name, pcm));
     return true;
 }
 Environment.SetEnvironmentVariable("FORGE_QA_SILENT", "0");
@@ -118,3 +120,86 @@ audio.Dispose();
 game.Apply(new("clear"));
 Observe();
 Console.WriteLine("OK: five stereo cues, deduplication, pause, rewind, branches, QA mute, missing device, disposal.");
+
+if (args is ["--sdl"])
+{
+    string? driver = Environment.GetEnvironmentVariable("SDL_AUDIODRIVER");
+    string? path = Environment.GetEnvironmentVariable("SDL_DISKAUDIOFILE");
+    Check(driver is "disk" or "forge-missing", "Expected a virtual audio driver");
+    Check(!string.IsNullOrEmpty(path) && !File.Exists(path), "Expected an unused temporary file");
+    Sdl.Resolve();
+    Sdl.Check(Sdl.SDL_Init(0));
+    try
+    {
+        Environment.SetEnvironmentVariable("FORGE_QA_SILENT", "1");
+        using (var silent = new WindowAudio(true))
+        {
+            silent.Toggle(game, "A");
+            Check(!File.Exists(path), "QA silence opened an audio file");
+        }
+        Environment.SetEnvironmentVariable("FORGE_QA_SILENT", null);
+        using var output = new WindowAudio(true);
+        var state = System.Text.Json.JsonSerializer.SerializeToElement(output.Report());
+        Check(state.GetProperty("enabled").GetBoolean() == (driver == "disk"), Wire.Text(state));
+        if (driver == "forge-missing")
+        {
+            Check(state.GetProperty("unavailable").GetBoolean() && !File.Exists(path), "Expected silent fallback");
+            Console.WriteLine("OK: unavailable SDL driver");
+            return;
+        }
+        Check(state.GetProperty("driver").GetString() == "disk", "No physical audio in tests");
+        game.Start(42);
+        output.Observe(game, "A", false);
+        void Play()
+        {
+            output.Observe(game, "A", true);
+            output.Observe(game, "A", true);
+            Check(SpinWait.SpinUntil(() => output.PendingBytes == 0, 3000), "Audio did not drain");
+        }
+        game.Apply(new("dispatch"));
+        Play();
+        game.Step(40);
+        Play();
+        game.Step(85);
+        game.Apply(new("clear"));
+        Play();
+        game.Step(200);
+        Play();
+        game.Apply(new("dispatch"));
+        game.Step(500);
+        Play();
+        output.Observe(game, "B", true);
+        output.Toggle(game, "B");
+        game.Apply(new("block"));
+        output.Observe(game, "B", true);
+        output.Toggle(game, "B");
+        output.Observe(game, "B", true);
+        state = System.Text.Json.JsonSerializer.SerializeToElement(output.Report());
+        Check(state.GetProperty("cues").GetInt32() == 7 && state.GetProperty("dropped").GetInt32() == 0, Wire.Text(state));
+        Console.WriteLine(Wire.Text(state));
+
+        for (int i = 0; i < 80; i++)
+        {
+            game.Apply(new("move", i % 2 == 0 ? 2 : -2, 1));
+            output.Observe(game, "B", true);
+        }
+        state = System.Text.Json.JsonSerializer.SerializeToElement(output.Report());
+        Check(output.PendingBytes <= 38400 && state.GetProperty("dropped").GetInt32() > 0, "Unbounded audio queue");
+        output.Observe(game, "C", false);
+        Check(output.PendingBytes == 0, "Queued effects survived a branch change");
+    }
+    finally { Sdl.SDL_Quit(); }
+
+    var captured = File.ReadAllBytes(path!);
+    int offset = 0;
+    Check(reference.Count == 7, "Missing reference PCM");
+    foreach (var (key, samples) in reference)
+    {
+        var expected = System.Runtime.InteropServices.MemoryMarshal.AsBytes(samples.AsSpan());
+        int position = captured.AsSpan(offset).IndexOf(expected);
+        Check(position >= 0 && position % 4 == 0, $"Missing or misaligned stereo PCM for {key} at {offset}/{captured.Length}");
+        Check(!captured.AsSpan(offset, position).ContainsAnyExcept((byte)0), $"Unexpected samples before {key}");
+        offset += position + expected.Length;
+    }
+    Console.WriteLine("OK: seven PCM buffers matched SDL output byte for byte, burst capped and cleared");
+}
