@@ -4,7 +4,7 @@
 
 ## Сборка
 
-Нужны Rust с Cargo и [DXC с поддержкой SPIR-V](https://github.com/microsoft/DirectXShaderCompiler/releases). Если в PATH установлен вариант без SPIR-V, задайте `FORGE_DXC` с полным путём к другой сборке компилятора. Команды выполняются из корня репозитория.
+Нужны Rust с Cargo и один компилятор шейдеров. По умолчанию используется [DXC с поддержкой SPIR-V](https://github.com/microsoft/DirectXShaderCompiler/releases). Если в PATH установлен вариант без SPIR-V, задайте `FORGE_DXC` с полным путём к другой сборке компилятора. Команды выполняются из корня репозитория.
 
 Windows x64, PowerShell
 
@@ -22,6 +22,18 @@ cargo build --manifest-path samples/vulkan-sharpen/Cargo.toml --release --locked
 cargo build --manifest-path native/renderer/Cargo.toml --release --locked
 WGPU_BACKEND=vulkan dotnet run --project tests/Rendering -c Release -- --native-only --vulkan-module "$PWD/samples/vulkan-sharpen/target/release/libforge_vulkan_sharpen.so"
 ```
+
+### Сборка через Slang
+
+Установите [Slang](https://github.com/shader-slang/slang/releases) и добавьте каталог с `slangc` в PATH или задайте полный путь к исполняемому файлу в `FORGE_SLANGC`. Замените первую команду сборки на следующую.
+
+```sh
+cargo build --manifest-path samples/vulkan-sharpen/Cargo.toml --release --locked --features slang
+```
+
+Файл библиотеки будет перезаписан. Для сравнения сохраните первую версию отдельно или задайте другой `--target-dir` и передайте новый путь в `--vulkan-module`. В обоих случаях компиляция происходит при сборке, внутри игры компилятор не нужен. Slang и DXC используют одинаковые номера дескрипторов, точку входа `sharpen` и параметры в push constants. Slang получает явное определение `FORGE_SPIRV` для выбора ветки Vulkan.
+
+Проверка выводит SHA-256 всех байтов каждого кадра. Сравнивайте парные кадры на одном устройстве с одинаковыми драйвером и настройками. Округление на других устройствах может отличаться. В Linux CI для каждого компилятора проверяются восемь кадров и сообщения слоя валидации Vulkan.
 
 ## Подключение
 

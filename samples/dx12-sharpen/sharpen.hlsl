@@ -1,5 +1,5 @@
 Texture2D<float4> colour : register(t0);
-#ifdef __spirv__
+#if defined(__spirv__) || defined(FORGE_SPIRV)
 [[vk::image_format("rgba8")]]
 #endif
 RWTexture2D<float4> outputImage : register(u0);
@@ -11,7 +11,7 @@ struct Parameters
     float2 inverseOutput;
     float strength;
 };
-#ifdef __spirv__
+#if defined(__spirv__) || defined(FORGE_SPIRV)
 [[vk::push_constant]] ConstantBuffer<Parameters> params;
 #else
 ConstantBuffer<Parameters> params : register(b0);
@@ -19,7 +19,7 @@ ConstantBuffer<Parameters> params : register(b0);
 
 static const float3 luma = float3(0.2126, 0.7152, 0.0722);
 
-#ifndef __spirv__
+#if !defined(__spirv__) && !defined(FORGE_SPIRV)
 [RootSignature(
     "DescriptorTable(SRV(t0, numDescriptors=1), UAV(u0, numDescriptors=1)),"
     "RootConstants(num32BitConstants=5, b0),"

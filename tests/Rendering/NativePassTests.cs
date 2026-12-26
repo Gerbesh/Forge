@@ -170,7 +170,8 @@ internal static class NativePassTests
                     if(Math.Abs(pixels[p]-original[p])>=1)changed++;
                 }
                 Require(changed>w*h/50,$"effect did not change world pixels ({changed})");
-                Console.WriteLine($"{api} {w}x{h} {scale}% TAA={taa} changed {changed} pixels, clean HUD");
+                string checksum=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(pixels));
+                Console.WriteLine($"{api} {w}x{h} {scale}% TAA={taa} changed {changed} pixels, clean HUD, SHA256={checksum}");
                 Attach(false);
                 Render(pixels);
                 Require(original.AsSpan().SequenceEqual(pixels),"native pass contaminated history");
