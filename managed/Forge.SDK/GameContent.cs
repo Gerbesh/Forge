@@ -48,6 +48,13 @@ public sealed class GameContent
 
     public T Document<T>(ResourceReference reference) where T:class => Document<T>(reference.Path);
 
+    /// <summary>Load a packed resource referenced by a structured project document.</summary>
+    public T Resource<T>(ResourceReference reference, Func<string,T> load) where T:class
+    {
+        ResourceGraph.Local(Root,reference.Path,true);
+        return Resource(reference.Path,load);
+    }
+
     public T Resource<T>(string relative, Func<string,T> load) where T:class
     {
         if (Path.IsPathRooted(relative)) throw new ArgumentException("Expected a project-relative resource path");

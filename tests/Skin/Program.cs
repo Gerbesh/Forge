@@ -18,7 +18,16 @@ var graph = new ResourceGraph(args[0]);
 graph.Scan([file]);
 Require(graph.Errors.Count == 0 && graph.Direct(file).Count() == 2, string.Join("; ", graph.Errors));
 
-var mesh = SkinnedMesh.Load(model);
+var content = new GameContent(args[0], "bfs", "en", new Dictionary<string,string>());
+static SkinnedMesh ReadSkin(string file) => SkinnedMesh.Load(Path.GetDirectoryName(file)!);
+var mesh = content.Resource(new ResourceReference(file), ReadSkin);
+Require(ReferenceEquals(mesh, content.Resource(new ResourceReference(file), ReadSkin)), "mesh was not shared");
+try
+{
+    content.Resource(new ResourceReference("models/arm.glb"), _ => mesh);
+    throw new Exception("accepted authoring input as installed resource");
+}
+catch (InvalidDataException) {}
 var actor = mesh.CreatePose();
 var second = mesh.CreatePose();
 int root = mesh.JointIndex("root"), elbow = mesh.JointIndex("elbow");
