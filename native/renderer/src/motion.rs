@@ -1,0 +1,294 @@
+//! Motion data is produced by the winning opaque fragment. The camera,
+//! pose history and stable identities belong to the calling view, not the device.
+use super::*;
+use std::borrow::Cow;
+
+#[repr(C)]
+pub struct Descriptor {
+    clip: [f32; 16],
+    origin: [f32; 4],
+    models: *const u8,
+    positions: *const u8,
+    token: u64,
+    debug: u32,
+}
+
+pub(crate) struct History<'a> {
+    frame: &'a Descriptor,
+    models: &'a [u8],
+    positions: &'a [u8],
+}
+
+impl Descriptor {
+    pub(crate) unsafe fn read(
+        &self,
+        transforms: u32,
+        streamed: u32,
+    ) -> Result<History<'_>, String> {
+        if self.token == 0
+            || self.debug > 1
+            || self.origin[3] < 0.
+            || !self.clip.iter().chain(&self.origin).all(|n| n.is_finite())
+            || (transforms > 0 && self.models.is_null())
+        {
+            return Err("Invalid previous camera, palette or motion token".into());
+        }
+        let models = if transforms > 0 {
+            unsafe { std::slice::from_raw_parts(self.models, transforms as usize * 64) }
+        } else {
+            &[]
+        };
+        let positions = if self.positions.is_null() || streamed == 0 {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(self.positions, streamed as usize * 16) }
+        };
+        Ok(History {
+            frame: self,
+            models,
+            positions,
+        })
+    }
+}
+
+struct Mode {
+    pass: Pass,
+    history: BindGroup,
+}
+
+pub(super) struct Motion {
+    shader: ShaderModule,
+    modes: [Option<Mode>; 4],
+    params: Buffer,
+    models: Buffer,
+    points: Buffer,
+    inspect: RenderPipeline,
+    view: BindGroup,
+    pub image: Image,
+}
+
+fn storage(device: &Device, label: &str, bytes: u64) -> Buffer {
+    buffer(
+        device,
+        label,
+        bytes,
+        BufferUsages::STORAGE | BufferUsages::COPY_DST,
+    )
+}
+
+impl Motion {
+    fn target(d: &Device, w: u32, h: u32, inspect: &RenderPipeline) -> (Image, BindGroup) {
+        let image = Image::new(
+            d,
+            "Previous pixel offset and depth",
+            w,
+            h,
+            TextureFormat::Rgba16Float,
+            TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_SRC,
+        );
+        let view = bind(d, inspect, &[BindingResource::TextureView(&image.view)]);
+        (image, view)
+    }
+    fn new(device: &Device, w: u32, h: u32) -> Self {
+        let shader = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("Motion vectors"),
+            source: ShaderSource::Wgsl(Cow::Borrowed(concat!(
+                include_str!("scene.wgsl"),
+                "\n",
+                include_str!("motion.wgsl")
+            ))),
+        });
+        let inspect = pipeline(
+            device,
+            &device.create_shader_module(include_wgsl!("motion_view.wgsl")),
+            "vertex",
+            Some("display"),
+            &[OUTPUT],
+            None,
+        );
+        let (image, view) = Self::target(device, w, h, &inspect);
+        Self {
+            shader,
+            modes: Default::default(),
+            params: buffer(
+                device,
+                "Previous camera",
+                96,
+                BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            ),
+            models: storage(device, "Previous poses", u64::from(MAX_TRANSFORMS) * 64),
+            points: storage(device, "Previous positions", 16),
+            inspect,
+            view,
+            image,
+        }
+    }
+
+    fn history_group(&self, d: &Device, pass: &Pass) -> BindGroup {
+        bind_layout(
+            d,
+            &pass.pipeline.get_bind_group_layout(1),
+            &[
+                self.params.as_entire_binding(),
+                self.models.as_entire_binding(),
+                self.points.as_entire_binding(),
+            ],
+        )
+    }
+
+    fn mode(&self, gpu: &Gpu, deferred: bool, reversed: bool) -> Mode {
+        let d = &gpu.device;
+        let (fs, normal) = if deferred {
+            ("material_motion", TextureFormat::Rg16Float)
+        } else {
+            ("shade_motion", NORMAL)
+        };
+        let compare = if reversed {
+            CompareFunction::Greater
+        } else {
+            CompareFunction::Less
+        };
+        let pipeline = pipeline(
+            d,
+            &self.shader,
+            "moving_vertex",
+            Some(fs),
+            &[COLOR, ID, normal, TextureFormat::Rgba16Float],
+            Some(compare),
+        );
+        let sources = [
+            gpu.uniform.as_entire_binding(),
+            gpu.transforms.as_entire_binding(),
+            BindingResource::TextureView(&gpu.shadow_map.view),
+            BindingResource::Sampler(&gpu.comparison),
+        ];
+        let group = bind(d, &pipeline, &sources[..if deferred { 2 } else { 4 }]);
+        let pass = Pass { pipeline, group };
+        let history = self.history_group(d, &pass);
+        Mode { pass, history }
+    }
+
+    pub fn draw_debug(&self, encoder: &mut CommandEncoder, output: &Image) {
+        let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+            label: Some("Motion directions"),
+            color_attachments: &[output.attachment(Color::BLACK)],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+        pass.set_pipeline(&self.inspect);
+        pass.set_bind_group(0, &self.view, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
+    pub fn pass(&self, index: usize) -> (&Pass, &BindGroup) {
+        let mode = self.modes[index].as_ref().unwrap();
+        (&mode.pass, &mode.history)
+    }
+}
+
+impl Gpu {
+    pub(super) fn prepare_motion(
+        &mut self,
+        h: &History<'_>,
+        size: [u32; 2],
+        deferred: bool,
+        reversed: bool,
+    ) -> Result<usize, String> {
+        let [width, height] = size;
+        let index = 2 * usize::from(deferred) + usize::from(reversed);
+        let d = &self.device;
+        let compile = self
+            .motion
+            .as_ref()
+            .is_none_or(|m| m.modes[index].is_none());
+        if compile {
+            d.push_error_scope(ErrorFilter::Validation);
+        }
+        let mut m = self
+            .motion
+            .take()
+            .unwrap_or_else(|| Motion::new(d, width, height));
+        if (m.image.texture.width(), m.image.texture.height()) != (width, height) {
+            (m.image, m.view) = Motion::target(d, width, height, &m.inspect);
+        }
+        let bytes = h.positions.len() as u64;
+        if bytes > m.points.size() {
+            m.points = storage(
+                d,
+                "Previous positions",
+                bytes.next_power_of_two().min(96_000_000),
+            );
+            for i in 0..m.modes.len() {
+                if let Some(mut mode) = m.modes[i].take() {
+                    mode.history = m.history_group(d, &mode.pass);
+                    m.modes[i] = Some(mode);
+                }
+            }
+        }
+        if compile {
+            m.modes[index] = Some(m.mode(self, deferred, reversed));
+            if let Some(error) = pollster::block_on(d.pop_error_scope()) {
+                return Err(error.to_string());
+            }
+        }
+        let mut params = [0f32; 24];
+        params[..16].copy_from_slice(&h.frame.clip);
+        params[16..20].copy_from_slice(&h.frame.origin);
+        params[20..23].copy_from_slice(&[
+            width as f32,
+            height as f32,
+            if bytes > 0 { 1. } else { 0. },
+        ]);
+        self.queue
+            .write_buffer(&m.params, 0, bytemuck::cast_slice(&params));
+        if !h.models.is_empty() {
+            self.queue.write_buffer(&m.models, 0, h.models);
+        }
+        if bytes > 0 {
+            self.queue.write_buffer(&m.points, 0, h.positions);
+        }
+        self.motion = Some(m);
+        Ok(index)
+    }
+}
+
+impl History<'_> {
+    // Include both frames when reusing the world. In particular A -> B and
+    // B -> B have identical colour but different velocities. The readback
+    // token identifies the submission, never the contents of the plane.
+    pub fn inputs(&self) -> [&[u8]; 5] {
+        [
+            bytemuck::bytes_of(&self.frame.clip),
+            bytemuck::bytes_of(&self.frame.origin),
+            bytemuck::bytes_of(&self.frame.debug),
+            self.models,
+            self.positions,
+        ]
+    }
+
+    pub fn token(&self) -> u64 {
+        self.frame.token
+    }
+    pub fn debug(&self) -> bool {
+        self.frame.debug != 0
+    }
+}
+
+/// # Safety
+/// out points to a writable RGBA16Float plane with width * height pixels.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn forge_renderer_read_motion(
+    token: u64,
+    width: u32,
+    height: u32,
+    out: *mut u16,
+) -> i32 {
+    window::call(|g| {
+        if token == 0 || token != g.motion_token {
+            return Err("Motion frame unavailable or expired".into());
+        }
+        let m = g.motion.as_ref().ok_or("Missing motion target")?;
+        unsafe { g.download(&m.image, out.cast(), width, height, 8) }
+    })
+}

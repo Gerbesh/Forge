@@ -593,11 +593,21 @@ impl Gpu {
 
     unsafe fn read_screen(&self, out: *mut u8, width: u32, height: u32) -> Result<(), String> {
         let s = self.screen.as_ref().ok_or("No presented frame")?;
-        if out.is_null() || (width, height) != (s.result.texture.width(), s.result.texture.height())
-        {
+        unsafe { self.download(&s.result, out, width, height, 4) }
+    }
+
+    pub(super) unsafe fn download(
+        &self,
+        image: &Image,
+        out: *mut u8,
+        width: u32,
+        height: u32,
+        stride: u32,
+    ) -> Result<(), String> {
+        if out.is_null() || (width, height) != (image.texture.width(), image.texture.height()) {
             return Err("Unexpected capture dimensions".into());
         }
-        let pitch = (width * 4).next_multiple_of(256);
+        let pitch = (width * stride).next_multiple_of(256);
         let buf = buffer(
             &self.device,
             "Screenshot",
@@ -606,7 +616,7 @@ impl Gpu {
         );
         let mut encoder = self.device.create_command_encoder(&Default::default());
         encoder.copy_texture_to_buffer(
-            s.result.texture.as_image_copy(),
+            image.texture.as_image_copy(),
             TexelCopyBufferInfo {
                 buffer: &buf,
                 layout: TexelCopyBufferLayout {
@@ -615,7 +625,7 @@ impl Gpu {
                     rows_per_image: None,
                 },
             },
-            s.result.texture.size(),
+            image.texture.size(),
         );
         let index = self.queue.submit([encoder.finish()]);
         let slice = buf.slice(..);
@@ -628,7 +638,7 @@ impl Gpu {
             .map_err(|e| e.to_string())?
             .map_err(|e| e.to_string())?;
         let view = slice.get_mapped_range();
-        let row = (width * 4) as usize;
+        let row = (width * stride) as usize;
         for (i, pixels) in view.chunks(pitch as usize).enumerate() {
             unsafe {
                 std::ptr::copy_nonoverlapping(pixels.as_ptr(), out.add(row * i), row);

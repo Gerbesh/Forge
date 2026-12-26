@@ -603,6 +603,81 @@ pub unsafe extern "C" fn forge_render_layers(
     normal_visibility: *mut u8,
     diffuse_peak: *mut u16,
 ) -> i32 {
+    unsafe {
+        forge_render_motion(
+            width,
+            height,
+            vertices,
+            count,
+            view_projection,
+            bgra,
+            ids,
+            depth,
+            lighting,
+            flags,
+            grade,
+            grade_len,
+            origin_scale,
+            sun,
+            points,
+            point_count,
+            fixed_count,
+            revision,
+            grade_parameters,
+            tex_width,
+            tex_height,
+            rgba,
+            texture_revision,
+            transforms,
+            transform_count,
+            lens,
+            ranges,
+            range_count,
+            normal_visibility,
+            diffuse_peak,
+            std::ptr::null(),
+        )
+    }
+}
+
+/// # Safety
+/// Same buffers as forge_render_layers. If supplied, motion points to a valid
+/// descriptor with one prior matrix per transform and optionally one vec4 per
+/// streamed vertex. All data must remain readable for the duration of this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn forge_render_motion(
+    width: u32,
+    height: u32,
+    vertices: *const Vertex,
+    count: u32,
+    view_projection: *const f32,
+    bgra: *mut u8,
+    ids: *mut u32,
+    depth: *mut f32,
+    lighting: *const f32,
+    flags: u32,
+    grade: *const u8,
+    grade_len: u32,
+    origin_scale: *const f32,
+    sun: *const f32,
+    points: *const f32,
+    point_count: u32,
+    fixed_count: u32,
+    revision: u64,
+    grade_parameters: *const f32,
+    tex_width: u32,
+    tex_height: u32,
+    rgba: *const u8,
+    texture_revision: u64,
+    transforms: *const u8,
+    transform_count: u32,
+    lens: *const f32,
+    ranges: *const [u32; 2],
+    range_count: u32,
+    normal_visibility: *mut u8,
+    diffuse_peak: *mut u16,
+    motion: *const gpu::motion::Descriptor,
+) -> i32 {
     PROFILE.set(graph::NO_TIMES);
     REUSED.set(false);
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
@@ -774,10 +849,19 @@ pub unsafe extern "C" fn forge_render_layers(
             unsafe { std::slice::from_raw_parts(rgba, (tex_width * tex_height * 4) as usize) }
         };
         gpu.set_texture(tex_width, tex_height, texels, texture_revision);
+        let history = if let Some(desc) = unsafe { motion.as_ref() } {
+            if flags & graph::FLAT != 0 || !normal_visibility.is_null() {
+                return Err("Motion requires 3D without a simultaneous HDR layer capture".into());
+            }
+            Some(unsafe { desc.read(transform_count, count - fixed_count) }?)
+        } else {
+            None
+        };
         let profile = gpu.render(
             width,
             height,
             gpu::Geometry {
+                history,
                 ranges,
                 transforms,
                 bytes,

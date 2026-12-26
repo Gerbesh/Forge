@@ -158,6 +158,34 @@ int32_t forge_render_layers(uint32_t width, uint32_t height,
                          const ForgeRigidTransform *transforms, uint32_t transform_count, const float *lens,
                          const uint32_t (*ranges)[2], uint32_t range_count,
                          uint8_t *normal_visibility, uint16_t *diffuse_peak);
+/* Opt-in motion in the opaque geometry pass. Provide previous normalized
+   clip and origin_scale. Use scale=0 for a cut, 16 floats per transform in
+   current slot order (zero matrix if missing), and optionally previous world
+   XYZW per streamed vertex (W=1 known, W=0 missing). Token must be unique
+   and nonzero. debug=1 replaces the scene image with a direction view.
+   Requires 3D, null normal_visibility and diffuse_peak when motion is set. */
+typedef struct {
+    float clip[16], origin_scale[4];
+    const float *models, *positions;
+    uint64_t token;
+    uint32_t debug;
+} ForgeMotion;
+int32_t forge_render_motion(uint32_t width, uint32_t height,
+                         const ForgeVertex *vertices, uint32_t vertex_count,
+                         const float *view_projection, uint8_t *bgra,
+                         uint32_t *ids, float *depth, const float *lighting,
+                         uint32_t flags, const uint8_t *grade, uint32_t grade_len,
+                         const float *origin_scale, const float *sun,
+                         const float *points, uint32_t point_count,
+                         uint32_t fixed_count, uint64_t revision, const float *grade_parameters,
+                         uint32_t tex_width, uint32_t tex_height, const uint8_t *rgba, uint64_t texture_revision,
+                         const ForgeRigidTransform *transforms, uint32_t transform_count, const float *lens,
+                         const uint32_t (*ranges)[2], uint32_t range_count,
+                         uint8_t *normal_visibility, uint16_t *diffuse_peak,
+                         const ForgeMotion *motion);
+/* Explicit synchronous capture. RGBA16Float: previous minus current XY
+   (render pixels, Y down), previous depth, validity. Expires on next draw. */
+int32_t forge_renderer_read_motion(uint64_t token, uint32_t width, uint32_t height, uint16_t *out);
 /* Flag 8192 enables softened inverse-square attenuation in world units.
    Set flag 4096 and pass null bgra, ids and depth to defer display to present.
    Centre, full across and down vectors are clip-space XY with grade alpha Z.

@@ -32,12 +32,12 @@ public readonly record struct DepthOfField(float NearLimit, float NearTransition
 /// Returned pixel buffers are valid until Draw is called again. Pixel coordinates start at the top left.</summary>
 public sealed partial class FrameRenderer
 {
-    [DllImport("forge_renderer")] static extern unsafe int forge_render_layers(uint w, uint h,
+    [DllImport("forge_renderer")] static extern unsafe int forge_render_motion(uint w, uint h,
         Vertex* v, uint count, float* camera, byte* pixels, uint* ids, float* depth,
         float* light, uint flags, byte* grade, uint gradeLength, float* originScale,
         float* sun, PointLight* lamps, uint lampCount,uint fixedCount,ulong revision,Vector4* parameters,
         uint texWidth, uint texHeight, byte* rgba, ulong textureRevision, RigidTransform* transforms, uint transformCount, DepthOfField* lens,
-        DrawRange* ranges,uint rangeCount, NormalVisibility* normals, DiffusePeak* lightMap);
+        DrawRange* ranges,uint rangeCount, NormalVisibility* normals, DiffusePeak* lightMap,MotionDescriptor* motion);
     [DllImport("forge_renderer")] static extern IntPtr forge_renderer_info();
     [DllImport("forge_renderer")] static extern IntPtr forge_renderer_error();
     [DllImport("forge_renderer")] static extern double forge_gpu_ms();
@@ -290,10 +290,10 @@ public sealed partial class FrameRenderer
     public void ReadPicking()
     {
         if (!canReplay) throw new InvalidOperationException("Draw the current scene before requesting picks");
-        if (!readable) Rasterize(Width, Height, lastCount, lastCamera, true);
+        if (!readable) Rasterize(Width, Height, lastCount, lastCamera, true,replay:true);
     }
 
-    unsafe void Rasterize(int width, int height, int count, Matrix4x4 vp, bool picking, bool direct=false)
+    unsafe void Rasterize(int width, int height, int count, Matrix4x4 vp, bool picking, bool direct=false,bool replay=false)
     {
         int n = width * height;
         layersReadable = false;
@@ -312,6 +312,20 @@ public sealed partial class FrameRenderer
         var lens = Lens;
         var transforms = Transforms.Span;
         if (transforms.Length>MaxTransforms) throw new ArgumentOutOfRangeException(nameof(Transforms));
+        var prior=replay ? null : history;
+        MotionDescriptor motion=default;
+        if(prior!=null)
+        {
+            if(capture)throw new InvalidOperationException("Use separate frames for HDR layers and motion");
+            if(!PreviousPositions.IsEmpty && PreviousPositions.Length!=count-staticCount)
+                throw new ArgumentException("Expected one prior position per streamed vertex",nameof(PreviousPositions));
+            bool valid=prior.Origin.W>0 && prior.Reversed==ReversedZ && Width==width && Height==height;
+            prior.Prepare(transforms,TransformKeys.Span,valid);
+            motion.Clip=valid?prior.Camera:Matrix4x4.Identity;
+            motion.Origin=valid?prior.Origin:default;
+            motion.Token=(ulong)Interlocked.Increment(ref nextMotionToken);
+            motion.Debug=DebugMotion?1u:0u;
+        }
         var points = Lights;
         if (!(LightSourceRadius >= 0 && LightSourceRadius <= 255f/64))
             throw new ArgumentOutOfRangeException(nameof(LightSourceRadius));
@@ -321,6 +335,7 @@ public sealed partial class FrameRenderer
         readable = false;
         if (!direct && bgra.Length != n * 4) bgra = new byte[n * 4];
         if (picking && ids.Length != n) { ids = new uint[n]; depth = new float[n]; }
+        motionToken=0;
         fixed (Vertex* v = buffer) fixed (byte* px = bgra) fixed (uint* map = ids)
         fixed (float* z = depth) fixed (float* light = Lighting)
         fixed (byte* grade = gradeBytes) fixed (PointLight* lamps = points)
@@ -328,7 +343,12 @@ public sealed partial class FrameRenderer
         fixed (DrawRange* runs=CollectionsMarshal.AsSpan(ranges))
         fixed (RigidTransform* transform=transforms)
         fixed (NormalVisibility* normal = normals) fixed (DiffusePeak* hdr = lightMap)
-            if (forge_render_layers((uint)width, (uint)height, v, (uint)count, (float*)&vp, direct ? null : px,
+        fixed (Matrix4x4* models=prior?.Models)
+        fixed (Vector4* positions=prior==null?default(ReadOnlySpan<Vector4>):PreviousPositions.Span)
+        {
+            motion.Models=models;
+            motion.Positions=positions;
+            if (forge_render_motion((uint)width, (uint)height, v, (uint)count, (float*)&vp, direct ? null : px,
                     picking ? map : null, picking ? z : null, light,
                     (uint)View | (DeferredLighting ? 32768u : 0u) | (ReversedZ ? 16384u : 0u) |
                     (InverseSquareLights ? 8192u : 0u) | (direct ? 4096u : 0u) | (Bloom ? 512u : 0u) |
@@ -336,8 +356,11 @@ public sealed partial class FrameRenderer
                     (uint)gradeBytes.Length, (float*)&normalization, (float*)&sun, lamps, (uint)points.Length,
                     (uint)staticCount, revision, &parameters, texWidth, texHeight, rgba, textureRevision,
                     transform, (uint)transforms.Length, &lens,runs,(uint)ranges.Count,
-                    capture ? normal : null, capture ? hdr : null) != 0)
+                    capture ? normal : null, capture ? hdr : null,prior==null?null:&motion) != 0)
                 throw new InvalidOperationException(Marshal.PtrToStringUTF8(forge_renderer_error()));
+        }
+        prior?.Commit(vp,normalization,ReversedZ,transforms,!TransformKeys.IsEmpty);
+        motionToken=motion.Token;
         onGpu = direct;
         PresentedWidth=PresentedHeight=0;
         readable = picking;

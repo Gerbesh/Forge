@@ -61,6 +61,9 @@ fn apply_transform(input: Vertex) -> Vertex {
 }
 
 @vertex fn vertex(input: Vertex) -> Interpolated {
+    return project_vertex(input);
+}
+fn project_vertex(input: Vertex) -> Interpolated {
     let v = apply_transform(input);
     var p: Interpolated;
     p.world = (v.point - scene.origin_scale.xyz) * scene.origin_scale.w;
@@ -217,6 +220,9 @@ fn signs(v: vec2f) -> vec2f {
     return select(vec2f(-1.), vec2f(1.), v >= vec2f(0.));
 }
 @fragment fn material(p: Interpolated) -> Material {
+    return write_material(p);
+}
+fn write_material(p: Interpolated) -> Material {
     let n = surface_normal(p.normal);
     let xy = n.xy / max(dot(abs(n), vec3f(1.)), 1.e-8);
     let oct = select(xy, (1. - abs(xy.yx)) * signs(xy), n.z < 0.);

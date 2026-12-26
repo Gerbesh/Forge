@@ -2,6 +2,8 @@
 mod deferred;
 #[path = "layers.rs"]
 mod layers;
+#[path = "motion.rs"]
+pub mod motion;
 #[path = "present_timing.rs"]
 mod present_timing;
 #[path = "preview.rs"]
@@ -81,6 +83,7 @@ fn bin_lights(data: &mut [f32; UNIFORM_FLOATS], count: usize, vp: Mat4, width: u
 }
 pub const MAX_TRANSFORMS: u32 = 65536;
 pub struct Geometry<'a> {
+    pub history: Option<motion::History<'a>>,
     pub ranges: &'a [[u32; 2]],
     pub transforms: &'a [u8],
     pub bytes: &'a [u8],
@@ -441,6 +444,8 @@ struct Timing {
 }
 
 pub struct Gpu {
+    motion: Option<motion::Motion>,
+    motion_token: u64,
     retained: retained::RetainedWorld,
     preview: Option<preview::Preview>,
     preview_pipeline: RenderPipeline,
@@ -640,6 +645,8 @@ impl Gpu {
             ..Default::default()
         });
         Ok(Self {
+            motion: None,
+            motion_token: 0,
             screen: None,
             preview: None,
             retained: Default::default(),
@@ -793,6 +800,7 @@ impl Gpu {
         w: u32,
         h: u32,
         Geometry {
+            history,
             ranges,
             transforms,
             bytes,
@@ -811,6 +819,7 @@ impl Gpu {
         [bgra, ids, depth, normals, hdr_out]: [*mut u8; 5],
     ) -> Result<Profile, String> {
         self.submitted = false;
+        self.motion_token = 0;
         self.present_timing.begin_scene();
         let (prefix, triangles) =
             bytes.split_at(fixed_count as usize * std::mem::size_of::<crate::Vertex>());
@@ -887,9 +896,15 @@ impl Gpu {
         bin_lights(&mut data, lamps.len(), vp, w, h);
         // A zero revision makes the fixed prefix mutable. Don't copy large
         // streamed scenes, or reuse a world after another view drew into it.
+        let previous = history
+            .as_ref()
+            .map(motion::History::inputs)
+            .unwrap_or_default();
+        let history_bytes = previous.iter().map(|bytes| bytes.len()).sum::<usize>();
         let retain = self.flags & DIRECT != 0
             && (fixed_count == 0 || revision != 0)
-            && triangles.len() + transforms.len() + std::mem::size_of_val(ranges) <= 512 * 1024;
+            && triangles.len() + transforms.len() + std::mem::size_of_val(ranges) + history_bytes
+                <= 512 * 1024;
         if !retain {
             self.retained.invalidate();
         } else if self.retained.matches(
@@ -905,9 +920,17 @@ impl Gpu {
                 bytemuck::cast_slice(ranges),
                 transforms,
                 triangles,
+                previous[0],
+                previous[1],
+                previous[2],
+                previous[3],
+                previous[4],
             ],
         ) {
             self.retained.commit();
+            if let Some(history) = history {
+                self.motion_token = history.token();
+            }
             self.submitted = true;
             crate::REUSED.set(true);
             return Ok(NO_TIMES);
@@ -996,6 +1019,15 @@ impl Gpu {
             let bloom = BloomTargets::new(self, self.surface.as_ref().unwrap());
             self.surface.as_mut().unwrap().bloom = Some(bloom);
         }
+        let moving = history
+            .as_ref()
+            .map(|h0| self.prepare_motion(h0, [w, h], graph.deferred, reversed))
+            .transpose()?;
+        let motion = moving.map(|index| {
+            let m = self.motion.as_ref().unwrap();
+            let (pass, bind) = m.pass(index);
+            (pass, bind, &m.image)
+        });
         let outputs = [bgra, ids, depth];
         let capture = if !hdr_out.is_null() {
             if self.layers.is_none() {
@@ -1084,11 +1116,14 @@ impl Gpu {
                         (pass, &s.color, &s.normals, SKY)
                     };
                     let extra = capture.as_ref().filter(|_| !graph.deferred);
+                    let geometry = motion.map_or(geometry, |m| m.0);
                     let attachments = [
                         color.attachment(clear),
                         s.ids.attachment(Color::TRANSPARENT),
                         normals.attachment(Color::TRANSPARENT),
-                        extra.and_then(|c| c.light.attachment(Color::TRANSPARENT)),
+                        extra
+                            .and_then(|c| c.light.attachment(Color::TRANSPARENT))
+                            .or_else(|| motion.and_then(|m| m.2.attachment(Color::TRANSPARENT))),
                     ];
                     let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                         label: Some(if graph.deferred {
@@ -1096,7 +1131,8 @@ impl Gpu {
                         } else {
                             "Light and object ID"
                         }),
-                        color_attachments: &attachments[..3 + usize::from(extra.is_some())],
+                        color_attachments: &attachments
+                            [..3 + usize::from(extra.is_some() || motion.is_some())],
                         depth_stencil_attachment: Some(s.depth.depth(if reversed {
                             0.
                         } else {
@@ -1107,6 +1143,9 @@ impl Gpu {
                     });
                     pass.set_pipeline(&geometry.pipeline);
                     pass.set_bind_group(0, &geometry.group, &[]);
+                    if let Some((_, history, _)) = motion {
+                        pass.set_bind_group(1, history, &[]);
+                    }
                     if fixed_count > 0 {
                         pass.set_vertex_buffer(0, self.fixed.as_ref().unwrap().0.slice(..));
                         if ranges.is_empty() {
@@ -1118,7 +1157,9 @@ impl Gpu {
                         }
                     }
                     pass.set_vertex_buffer(0, self.vertices.slice(..));
-                    pass.draw(0..count, 0..1);
+                    // The motion pipeline uses the instance index to distinguish
+                    // the streamed vertex buffer from the static prefix.
+                    pass.draw(0..count, if motion.is_some() { 1..2 } else { 0..1 });
                 }
                 Stage::Lighting => {
                     let attachments = [
@@ -1197,6 +1238,15 @@ impl Gpu {
                     pass.draw(0..3, 0..1);
                 }
             }
+        }
+        if let Some(history) = history {
+            if history.debug() {
+                self.motion
+                    .as_ref()
+                    .unwrap()
+                    .draw_debug(&mut encoder, &s.output);
+            }
+            self.motion_token = history.token();
         }
         if self.flags & DIRECT != 0 {
             self.queue.submit([encoder.finish()]);

@@ -440,6 +440,8 @@ try
         }
         FrameRenderer.DetachWindow();
         DeferredTests.Compare(w,h);
+        MotionTests.Check(w,h);
+        Console.WriteLine($"{w}x{h} camera, skinned, streamed and invalid motion passed");
         if(args.Contains("--profile")) DeferredTests.Profile(w,h);
         Console.WriteLine($"{w}x{h} projection, picking, direct composition and resize passed on {FrameRenderer.Device}");
     }
