@@ -12,7 +12,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
     internal static void Validate(Args args)
     {
         args.Expect(1, "project", "session", "branch", "width", "height", "locale", "light", "bloom", "shading", "navigation", "sound", "slow-frames");
-        Profile.SlowFrameLimit(args);
+        args.SlowFrameLimit();
         if (args.Get("sound") is not (null or "on" or "off"))
             throw new ArgumentException("Expected --sound on or off");
         if (args.Int("width", 1280) is < 960 or > 3840 || args.Int("height", 720) is < 540 or > 2160)
@@ -39,7 +39,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
                         SDL_SetWindowMinimumSize(window, 960, 540);
                         using var sound = new WindowAudio(args.Get("sound") != "off");
                         var renderer = Require(SDL_CreateRenderer(window, -1, 0));
-                        try { return new WindowPlayer(project, session, host, window, renderer, sound).Loop(args.Int("slow-frames", 0)); }
+                        try { return new WindowPlayer(project, session, host, window, renderer, sound).Loop(args.SlowFrameLimit()); }
                         finally { SDL_DestroyRenderer(renderer); }
                     }
                     finally { SDL_DestroyWindow(window); }

@@ -64,6 +64,7 @@ def exercise(work):
     _, _, wrong, reject = package("branch", "0.4.2", 40)
     _, _, drift, reject_point = package("snapshot", "0.4.3", 13)
     source, target = (profiles/c/"session.json" for c in (old, new))
+    prepare("--slow-frames", "257", error="1..256")
     prepare("--prepare-save", error="No saved game")
     cli(root, "command", "dispatch")
     cli(root, "simulate", "--ticks", "13")

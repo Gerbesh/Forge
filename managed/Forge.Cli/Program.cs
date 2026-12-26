@@ -34,6 +34,13 @@ internal sealed class Args
         null => false, "all" => true, _ => throw new ArgumentException("Expected --layers all")
     };
     public int Int(string s, int fallback) => Get(s) is string v ? int.Parse(v, CultureInfo.InvariantCulture) : fallback;
+    public int SlowFrameLimit()
+    {
+        int keep = Int("slow-frames", 0);
+        if (Has("slow-frames") && keep is < 1 or > 256)
+            throw new ArgumentOutOfRangeException("slow-frames", "Expected 1..256 frames");
+        return keep;
+    }
     public long? Number(string s) => Get(s) is string v ? long.Parse(v, CultureInfo.InvariantCulture) : null;
 }
 #if WINDOWS
