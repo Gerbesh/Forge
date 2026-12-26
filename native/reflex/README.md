@@ -1,0 +1,75 @@
+# NVIDIA Reflex Low Latency в Forge
+
+Модуль для Windows x64, Direct3D 12 и совместимого драйвера NVIDIA. Он вызывает [NVAPI](https://github.com/NVIDIA/nvapi/blob/51e5aae4bc40c3ccd3fb7d4dfd94256e7bfc496e/nvapi.h#L18257-L18571) на устройстве, которым рисует Forge. Управление задержкой работает вместе с TAA, DLSS/DLAA, XeSS, FSR и без сглаживания. Модуль загружается по явному запросу из доверенного файла. SDK и готовая DLL в исходники не входят.
+
+## Сборка и запуск
+
+Кроме [зависимостей Runner](../../managed/Forge.Runner/README.md) нужны PowerShell 7, MSVC x64 с Windows SDK и [исходники NVAPI](https://github.com/NVIDIA/nvapi). Выполните в корне Forge. Для запуска игрового окна добавьте папку с SDL2 и SDL2_ttf в PATH.
+
+```powershell
+git clone https://github.com/NVIDIA/nvapi.git .work/nvapi
+git -C .work/nvapi checkout --detach 51e5aae4bc40c3ccd3fb7d4dfd94256e7bfc496e
+pwsh -File native/reflex/Build.ps1 -Sdk .work/nvapi
+python -B tools/build_runner.py
+dotnet out/runner/Forge.Runner.dll create warehouse --sample depot
+$env:WGPU_BACKEND = 'dx12'
+dotnet out/runner/Forge.Runner.dll play --project warehouse --session latency --width 1920 --height 1080 --sound off --method taa --reflex on --reflex-module .work/reflex/ForgeReflex.dll --vsync off
+```
+
+Скрипт копирует лицензию SDK в `.work/reflex/NVAPI-License.txt` рядом с модулем. Создайте проект один раз. В следующих запусках достаточно команды `play`.
+
+| Параметр | Действие |
+| --- | --- |
+| Без `--reflex` | Обычная работа без загрузки модуля и меток NVAPI. |
+| `--reflex on` | Драйвер регулирует начало кадра. F8 переключает On и Off. |
+| `--reflex boost` | Дополнительно запрашивает повышенные частоты GPU, что может увеличить энергопотребление. F8 переключает Boost и Off. |
+| `--reflex off` | Сохраняет измерения и ограничитель. F8 включает On. |
+| `--reflex-limit 120` | Задаёт минимальный интервал 8334 мкс. Допустимы 1–1000 FPS или 0 без ограничения. |
+| `--vsync off` | Запрашивает вывод без вертикальной синхронизации, по умолчанию включена. Драйвер может переопределить запрос. |
+
+Если DLL отсутствует, устройство не поддерживается или произошла ошибка, игра продолжит работу. В заголовке появится `Reflex unavailable`. Причина записывается в `reflex.reason` итогового JSON. Значение `reflex.active` отражает выбранный модулем режим. Состояние драйвера проверяйте по `reflex.driver.driverEnabled`, `gameSleep` и коду `sleepQuery`. Фактический интервал `driverIntervalUs` может превышать `minimumIntervalUs`.
+
+## Цикл C#
+
+На потоке вывода вызовите `FrameRenderer.Prepare()`, задайте сцену и передайте абсолютный путь к DLL. В процессе может работать одна сессия. Пример для заранее подготовленного рендерера и окна с ненулевым HWND.
+
+```csharp
+ReflexSession.TryEnable(renderer, Path.GetFullPath(module), ReflexMode.On, 0,
+    out var latency, out string reason);
+try
+{
+    if (latency == null) Console.Error.WriteLine(reason);
+    while (FrameDue())
+    {
+        if (latency != null && !latency.BeginFrame()) { latency.Dispose(); latency = null; }
+        PollInputAndSimulate();
+        if (latency != null && !latency.BeginRender()) { latency.Dispose(); latency = null; }
+        renderer.Submit(width, height, viewProjection);
+        renderer.Present(hwnd, sync: false);
+    }
+    if (latency != null) Console.WriteLine(latency.Report());
+}
+finally
+{
+    latency?.Dispose();
+    FrameRenderer.DetachWindow();
+    FrameRenderer.Shutdown();
+}
+```
+
+1. Вызывайте `BeginFrame()` один раз перед чтением ввода для нового кадра. Модуль вызывает `NvAPI_D3D_Sleep` и ставит метку начала симуляции даже в Off. В паузе дождитесь события без извлечения его из очереди.
+2. `BeginRender()` завершает симуляцию и начинает отправку команд. Он резервирует `NextPresentationObserver` на один показ. Между этим вызовом и показом не заменяйте наблюдатель.
+3. После `Submit` или `SubmitTracked` покажите кадр через `Present` или `PresentCanvas`. Оставшиеся три метки ставятся после последней отправки команд и вокруг показа изображения wgpu. Запуск без окна не даёт полного набора меток.
+4. Меняйте режим через `TryConfigure(mode, minimumIntervalUs)` между кадрами. При ошибке читайте `LastError` и завершите сессию. `Dispose()` отключает режим и освобождает сессию. Модуль остаётся загруженным до освобождения устройства в `FrameRenderer.Shutdown()`, потому что драйвер может сохранить адреса функций.
+
+## Проверка и границы измерений
+
+```powershell
+dotnet run --project tests/Dlss -c Release -- --policy
+python -B tests/reflex_test.py --module .work/reflex/ForgeReflex.dll --output .work/latency-test
+python -B tests/play_reconstruction.py --method taa --reflex-module .work/reflex/ForgeReflex.dll --resize --output .work/latency-player
+```
+
+Используйте новые каталоги для результатов. Первая команда проверяет параметры без GPU. Вторая открывает окно на изолированном рабочем столе Windows в 1920×1080 и 2560×1440. Тест меняет режимы в прямом и обратном порядке, пересоздаёт устройство и проверяет шесть меток на кадр, состояние режима в драйвере и временные отметки GPU. Третья команда проверяет переключение F8, ограничитель и изменение размера игрового окна.
+
+`Report()` запрашивает до 64 записей драйвера. Они могут отставать от текущего кадра. Сопоставляйте их по ID, особенно при смене режима. Отсутствующие этапы могут быть нулевыми. При неполной записи `SimulationToGpuMs` возвращает `null`. Время от начала симуляции до завершения работы GPU не включает предшествующее ожидание, задержку физического устройства ввода и вывод пикселя монитором. Измерение полной задержки требует отдельной проверки. Frame Warp и внешняя телеметрия PCL Stats в модуле отсутствуют.

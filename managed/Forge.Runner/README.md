@@ -53,6 +53,7 @@ dotnet out/runner/Forge.Runner.dll replay --project warehouse --session evening
 | R | Начать заново в новой ветке от `origin`, сохранив предыдущую |
 | F6 при `--method` | Переключить выбранный внешний метод, TAA и режим без сглаживания |
 | F7 при `--method` | Следующее качество модуля, включая родное разрешение. Для встроенных методов работает как F6 |
+| F8 при подключённом Reflex | Переключить Off и On, при запуске с Boost переключить Off и Boost |
 | F9 | Выключить или включить эффекты в текущем окне |
 | F12 | Сохранить сцену с интерфейсом из буфера окна в `screens` внутри сессии |
 | Ctrl+Q или закрытие окна | Сохранить запись и вывести в терминал отчёт с хешем, результатом и путями к снимкам |
@@ -74,6 +75,8 @@ $env:WGPU_BACKEND = 'dx12'
 dotnet out/runner/Forge.Runner.dll play --project warehouse --session window --width 1920 --height 1080 --sound off --method fsr --module .work/fsr/ForgeFsr.dll --preset quality
 ```
 
+* Параметр `--vsync off` запрашивает вывод без вертикальной синхронизации, по умолчанию используется `on`.
+* Для [NVIDIA Reflex](../../native/reflex/README.md) на Direct3D 12 добавьте `--reflex on --reflex-module .work/reflex/ForgeReflex.dll`. Режимы `off`, `on` и `boost` поддерживают отдельный ограничитель `--reflex-limit` в FPS. Без `--reflex` модуль не загружается. Итоговый JSON содержит запрошенный режим, причину отказа или ответ драйвера с временными отметками.
 * Для Intel используйте `--method xess --module .work/xess/ForgeXess.dll`.
 * Для NVIDIA укажите `--method dlss --module .work/dlss/ForgeDlss.dll --app-id $env:GAME_GUID`. Задайте постоянный GUID своего проекта. Для DLAA замените `dlss` на `dlaa` в значении метода и уберите `--preset quality`.
 * Внешние методы поддерживают `native`, `quality`, `balanced`, `performance`, `ultraperformance`. У XeSS есть также `ultraquality` и `ultraqualityplus`. Для `dlaa` подходит только `native`. F6 и F7 меняют настройки до закрытия окна.

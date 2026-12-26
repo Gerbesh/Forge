@@ -12,15 +12,17 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
     internal static void Validate(Args args)
     {
         args.Expect(1, "project", "session", "branch", "width", "height", "locale", "light", "bloom", "shading", "navigation", "sound", "slow-frames",
-            "method", "preset", "module", "app-id", "slot-wait-us");
+            "method", "preset", "module", "app-id", "slot-wait-us", "vsync", "reflex", "reflex-module", "reflex-limit");
+        DirectWindow.LatencyOptions(args);
         if (args.Has("method"))
         {
             if (!OperatingSystem.IsWindows()) throw new NotSupportedException("Direct window presentation requires Windows");
             Reconstruct.Parse(args);
+            if (args.Get("vsync") is not (null or "on" or "off")) throw new ArgumentException("Expected --vsync on or off");
             if (args.Int("slot-wait-us",0) is <0 or >8000)
                 throw new ArgumentException("Expected --slot-wait-us 0..8000");
         }
-        else if (args.Has("preset") || args.Has("module") || args.Has("app-id") || args.Has("slot-wait-us"))
+        else if (args.Has("preset") || args.Has("module") || args.Has("app-id") || args.Has("slot-wait-us") || args.Has("vsync"))
             throw new ArgumentException("Specify --method for direct window options");
         args.SlowFrameLimit();
         if (args.Get("sound") is not (null or "on" or "off"))
@@ -156,6 +158,8 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
         string pickMarker = "";
         while (!quit)
         {
+            if (direct?.Pacing==true && (redraw || !paused && elapsed+clock.Elapsed.TotalSeconds*session.Hz>=1))
+                direct.BeforeInput();
             if (!paused)
             {
                 elapsed += Math.Min(.25, clock.Elapsed.TotalSeconds) * session.Hz;
@@ -176,10 +180,12 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
                 }
                 if (Game.Tick != before) sound.Observe(Game, session.Branch, true);
             }
+            if (direct?.Sampled==true) redraw=true;
             trace?.Mark((int)Phase.Simulation);
             if (redraw && Size())
             {
                 redraw = false;
+                direct?.BeginRender();
                 bool reused = direct?.Prepare(Game,viewport,selected,angle,zoom)
                     ?? scene.Prepare(view, viewport, angle, zoom, selected, paused);
                 if (direct==null && !reused) view.Render(Game, viewport.Width, viewport.Height, selected, angle, zoom, depth:false);
@@ -241,13 +247,14 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
                 if (trace?.MarkPresented((int)Phase.Present) == true)
                     pickMarker = $"   /   [#{frames + 1}]";
                 frames++;
-                SDL_SetWindowTitle(window, $"{Game.Info.Name}   /   {session.Branch}{direct?.Title}{pickMarker}   /   {T("step")} {Game.Tick}   /  Forge");
+                SDL_SetWindowTitle(window, $"{Game.Info.Name}   /   {session.Branch}{direct?.Title}{direct?.LatencyTitle}{pickMarker}   /   {T("step")} {Game.Tick}   /  Forge");
                 if (frames == 1) host.Save();
                 trace?.Mark((int)Phase.Checkpoint);
                 trace?.Finish(Game.Tick, reused);
             }
             int ms = paused ? (redraw ? 1 : 100) : Math.Clamp((int)(1000 * ((1 - elapsed) / session.Hz - clock.Elapsed.TotalSeconds)), 1, 16);
-            bool gotEvent = SDL_WaitEventTimeout(out var ev, ms) != 0;
+            bool gotEvent = direct?.Pacing==true ? direct.WaitInput(ms,dragging,out var ev)
+                : SDL_WaitEventTimeout(out ev, ms) != 0;
             // Keep active pacing in the interval, but start a paused redraw
             // when the input arrives. Idle polls never create synthetic frames.
             if (paused) trace?.RestartInterval();
@@ -256,7 +263,11 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
             {
                 Handle(ev);
                 // Keep the frame loop responsive under sustained mouse motion.
-                for (int count = 0; count < 128 && !quit && SDL_PollEvent(out ev) != 0; count++) Handle(ev);
+                for (int count = 0; count < 128 && !quit; count++)
+                {
+                    if (direct?.Pacing==true ? !direct.PollInput(dragging,out ev) : SDL_PollEvent(out ev)==0) break;
+                    Handle(ev);
+                }
                 trace?.Mark((int)Phase.Events);
             }
         }
@@ -265,7 +276,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
         host.Save();
         return new { project = project.Id, session.Name, session.Branch, tick = Game.Tick, hash = Game.Hash(),
             score = Game.Score, frames, commands, width, height, screenshots, device = View.Device, audio = sound.Report(),
-            reconstruction=direct?.Report(),
+            reconstruction=direct?.Report(), reflex=direct?.LatencyReport(),
             timeline = frames == 0 ? null : trace?.Report() };
     }
 
@@ -342,6 +353,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
             case 21: Control("restart"); break;
             case 63 when direct!=null: direct.Toggle(); break; // F6
             case 64 when direct!=null: direct.CyclePreset(); break; // F7
+            case 65 when direct!=null: direct.ToggleLatency(); break; // F8
             case 66: sound.Toggle(Game, session.Branch); break; // F9
             case 69: capture = true; break; // F12
             case 20 or 8 when !Game.Flat: angle += scan == 20 ? -.14f : .14f; break;

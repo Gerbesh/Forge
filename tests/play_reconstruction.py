@@ -12,7 +12,7 @@ import tempfile
 from window_player_test import CLI, check_png, region, wait, windows
 
 
-def exercise(work, size, method, module, app_id, resize):
+def exercise(work, size, method, module, app_id, resize, reflex, unavailable):
     os.environ["FORGE_QA_RESOLUTION"]=size
     width, height = map(int, size.split("x"))
     project = work / "depot"
@@ -29,6 +29,10 @@ def exercise(work, size, method, module, app_id, resize):
         args.extend(["--module",str(module.resolve())])
     if app_id:
         args.extend(["--app-id",app_id])
+    if reflex or unavailable:
+        args.extend(["--vsync","off","--reflex","on","--reflex-limit","120"])
+        if reflex:
+            args.extend(["--reflex-module", str(reflex.resolve())])
     def box(*coords):
         return tuple(round(v*width/1920) for v in coords)
     # region() takes reference coordinates, send() takes physical pixels.
@@ -60,6 +64,14 @@ def exercise(work, size, method, module, app_id, resize):
         print(size,title(),flush=True)
         if module:
             assert "fallback" not in title(),title()
+        if unavailable:
+            assert "Reflex unavailable" in title(),title()
+        elif reflex:
+            assert "Reflex On" in title(),title()
+            send("F8")
+            wait(lambda:"Reflex Off" in title())
+            send("F8")
+            wait(lambda:"Reflex On" in title())
         first=shot("start")
         send("q")
         turned=shot("turned")
@@ -113,6 +125,22 @@ def exercise(work, size, method, module, app_id, resize):
         assert direct["sourceWidth"]<direct["viewportWidth"]
     elif method not in ("taa","off"):
         assert direct["reason"] and direct["active"]=="Taa"
+    assert direct["vsyncRequested"]==bool(not reflex and not unavailable)
+    if unavailable:
+        assert report["reflex"]["reason"] and report["reflex"]["driver"] is None
+    elif reflex:
+        status=report["reflex"]
+        driver=status["driver"]
+        assert status["active"]=="On" and not status["reason"]
+        assert driver["frames"]==driver["sleeps"]==report["frames"]
+        assert driver["markers"]==6*driver["frames"] and driver["stage"]==driver["error"]==0
+        assert driver["driverEnabled"] and driver["gameSleep"]
+        # The adaptive interval may increase above the configured 120 FPS limit.
+        assert driver["minimumIntervalUs"]==8334 and driver["driverIntervalUs"]>=8334
+        assert driver["timings"] and all(t["ordered"] for t in driver["timings"])
+        print(size,driver["frames"],"Reflex frames",driver["markers"],"markers",flush=True)
+    else:
+        assert report["reflex"] is None
     print(size,json.dumps(direct),flush=True)
 
 
@@ -121,6 +149,8 @@ if __name__=="__main__":
     parser.add_argument("--method",choices=["off","taa","dlss","dlaa","xess","fsr"],default="fsr")
     parser.add_argument("--app-id")
     parser.add_argument("--resize",action="store_true")
+    parser.add_argument("--reflex-module",type=Path)
+    parser.add_argument("--expect-reflex-unavailable",action="store_true")
     parser.add_argument("--module",type=Path)
     parser.add_argument("--output",type=Path)
     parser.add_argument("--size",choices=["1920x1080","2560x1440"])
@@ -132,4 +162,5 @@ if __name__=="__main__":
         a.output.mkdir(parents=True,exist_ok=False)
     with tempfile.TemporaryDirectory(prefix="Forge direct ") as d:
         for size in ([a.size] if a.size else ["1920x1080","2560x1440"]):
-            exercise(a.output.resolve() if a.output else Path(d),size,a.method,a.module,a.app_id,a.resize)
+            exercise(a.output.resolve() if a.output else Path(d),size,a.method,a.module,a.app_id,a.resize,
+                     a.reflex_module,a.expect_reflex_unavailable)

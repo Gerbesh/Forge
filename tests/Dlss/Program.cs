@@ -7,6 +7,13 @@ using System.Text.Json;
 if (args is ["--policy"])
 {
     ReconstructionPolicy.Check();
+    ReflexChecks.Policy();
+    return;
+}
+
+if (args is ["--reflex-check",var reflexPath,var samplePath,var height])
+{
+    ReflexChecks.Run(reflexPath,samplePath,int.Parse(height));
     return;
 }
 

@@ -26,13 +26,24 @@ internal sealed class DirectWindow : IDisposable
     static extern int SDL_GetWindowWMInfo(nint window,ref WindowInfo info);
     [DllImport("user32.dll")] static extern int GetClientRect(nint window,out Rect bounds);
 
+    [DllImport("SDL2",EntryPoint="SDL_WaitEventTimeout",CallingConvention=CallingConvention.Cdecl)]
+    static extern int WaitWithoutRemoval(nint ignored,int ms);
+    [DllImport("SDL2",CallingConvention=CallingConvention.Cdecl)]
+    static extern int SDL_PeepEvents(out Sdl.Event ev,int count,int action,uint first,uint last);
+
     readonly nint handle;
+    readonly bool sync;
     readonly FrameRenderer r;
     readonly ReconstructionController control;
     readonly string? module;
     readonly Guid app;
     readonly ReconstructionMethod vendor;
     ReconstructionSettings requested;
+    ReflexSession? latency;
+    ReflexMode? desired;
+    ReflexMode enabledMode;
+    string reason="";
+    bool sampling;
     int width,height;
     byte[] background=[];
     ulong revision;
@@ -51,6 +62,7 @@ internal sealed class DirectWindow : IDisposable
     {
         (requested,module,app)=Reconstruct.Parse(args);
         vendor=requested.Method;
+        sync=args.Get("vsync")!="off";
         WindowInfo info=default;
         SDL_GetVersion(ref info);
         if (SDL_GetWindowWMInfo(window,ref info)==0 || info.Subsystem!=1 || info.Window==0)
@@ -65,7 +77,91 @@ internal sealed class DirectWindow : IDisposable
         FrameRenderer.Prepare(WarmupPipelines.Temporal | (r.DeferredLighting ?
             WarmupPipelines.DeferredMotion | WarmupPipelines.Deferred : WarmupPipelines.ForwardMotion),r.Grade);
         control=new ReconstructionController(r);
+        desired=LatencyOptions(args);
+        if (desired is { } mode)
+        {
+            enabledMode=mode==ReflexMode.Boost ? mode : ReflexMode.On;
+            int fps=args.Int("reflex-limit",0);
+            uint interval=fps==0 ? 0u : (uint)((1_000_000+fps-1)/fps);
+            if (args.Get("reflex-module") is string library)
+                ReflexSession.TryEnable(r,Path.GetFullPath(library),mode,interval,out latency,out reason);
+            else reason="Reflex module missing";
+        }
     }
+
+    internal static ReflexMode? LatencyOptions(Args args)
+    {
+        if ((args.Has("reflex-module") || args.Has("reflex-limit")) && !args.Has("reflex"))
+            throw new ArgumentException("Specify --reflex for latency options");
+        if (args.Has("reflex") && !args.Has("method"))
+            throw new ArgumentException("Reflex requires direct --method");
+        if (args.Int("reflex-limit",0) is <0 or >1000)
+            throw new ArgumentException("Expected --reflex-limit 0..1000 FPS");
+        return args.Get("reflex") switch {
+            null=>null, "off"=>ReflexMode.Off, "on"=>ReflexMode.On, "boost"=>ReflexMode.Boost,
+            _=>throw new ArgumentException("Expected --reflex off|on|boost")
+        };
+    }
+
+    internal bool Pacing=>latency!=null;
+    internal void ToggleLatency()
+    {
+        if (latency!=null) desired=desired==ReflexMode.Off ? enabledMode : ReflexMode.Off;
+    }
+
+    void DisableLatency(string operation)
+    {
+        reason=$"{operation} failed ({latency!.LastError})";
+        latency.Dispose();
+        latency=null;
+        sampling=false;
+    }
+
+    internal void BeforeInput()
+    {
+        if (latency==null || sampling) return;
+        if (latency.BeginFrame()) sampling=true;
+        else DisableLatency("BeginFrame");
+    }
+
+    // SDL can wake without consuming input. Leave the first actionable event in
+    // the queue until the driver has paced the frame, then drain the fresh batch.
+    internal bool WaitInput(int ms,bool dragging,out Sdl.Event ev)
+    {
+        ev=default;
+        if (WaitWithoutRemoval(0,ms)==0) return false;
+        return PollInput(dragging,out ev);
+    }
+
+    internal bool PollInput(bool dragging,out Sdl.Event ev)
+    {
+        if (!sampling && latency!=null && SDL_PeepEvents(out var head,1,1,0,65535)>0)
+        {
+            bool redraw=head.Type switch {
+                0x200=>head.WindowEvent!=14,
+                0x300=>head.Repeat==0 && !(head.Scan==20 && (head.Modifiers & 0xC0)!=0),
+                0x400=>dragging, 0x401=>head.Button==1, 0x403=>true, _=>false
+            };
+            if (redraw) BeforeInput();
+        }
+        return Sdl.SDL_PollEvent(out ev)!=0;
+    }
+
+    internal bool Sampled=>sampling;
+
+    internal void BeginRender()
+    {
+        BeforeInput();
+        if (latency!=null && !latency.BeginRender()) DisableLatency("BeginRender");
+        sampling=false;
+    }
+
+    internal string LatencyTitle=>latency!=null ? $"   /   Reflex {latency.Mode}" :
+        desired!=null ? "   /   Reflex unavailable" : "";
+
+    internal object? LatencyReport()=>desired==null ? null : new {
+        requested=desired.ToString(), active=latency?.Mode.ToString(), reason, driver=latency?.Report()
+    };
 
     internal void GetSize(out int w,out int h)
     {
@@ -201,7 +297,9 @@ internal sealed class DirectWindow : IDisposable
     internal void Present(UiRect view)
     {
         r.PresentCanvas(width,height,background,view.X,view.Y,view.Width,view.Height,handle,
-            sync:true,revision:revision);
+            sync:sync,revision:revision);
+        if (latency!=null && desired is { } next && next!=latency.Mode &&
+            !latency.TryConfigure(next,latency.MinimumIntervalUs)) DisableLatency("Configure");
         var result=control.LastFrame!.Value;
         if (result.Actual!=requested.Method) fallback++;
         if (result.Status==NativePassStatus.Busy) busy++;
@@ -229,7 +327,7 @@ internal sealed class DirectWindow : IDisposable
     }
 
     internal object Report()=>new {
-        requested=requested.Method.ToString(), preset=requested.Preset.ToString(),
+        requested=requested.Method.ToString(), preset=requested.Preset.ToString(), vsyncRequested=sync,
         active=control.Active.ToString(), actual=control.LastFrame?.Actual.ToString(), label=Title.Trim(' ','/'),
         modulePresent=control.ModulePresent,
         reason=control.Reason, providerVersion=control.ProviderVersion, sourceWidth=control.RenderWidth,
@@ -239,6 +337,7 @@ internal sealed class DirectWindow : IDisposable
 
     public void Dispose()
     {
+        latency?.Dispose();
         control.Dispose();
         FrameRenderer.DetachWindow();
     }
