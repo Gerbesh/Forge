@@ -7,11 +7,21 @@ namespace Forge;
 
 // A local window over Runner's regular, exclusively locked recording. The game
 // still owns the world; the GPU ID buffer belongs to the last presented view.
-internal sealed class WindowPlayer(Project project, Session session, Host host, nint window, nint renderer, WindowAudio sound)
+internal sealed class WindowPlayer(Project project, Session session, Host host, nint window, nint renderer, WindowAudio sound, DirectWindow? direct = null)
 {
     internal static void Validate(Args args)
     {
-        args.Expect(1, "project", "session", "branch", "width", "height", "locale", "light", "bloom", "shading", "navigation", "sound", "slow-frames");
+        args.Expect(1, "project", "session", "branch", "width", "height", "locale", "light", "bloom", "shading", "navigation", "sound", "slow-frames",
+            "method", "preset", "module", "app-id", "slot-wait-us");
+        if (args.Has("method"))
+        {
+            if (!OperatingSystem.IsWindows()) throw new NotSupportedException("Direct window presentation requires Windows");
+            Reconstruct.Parse(args);
+            if (args.Int("slot-wait-us",0) is <0 or >8000)
+                throw new ArgumentException("Expected --slot-wait-us 0..8000");
+        }
+        else if (args.Has("preset") || args.Has("module") || args.Has("app-id") || args.Has("slot-wait-us"))
+            throw new ArgumentException("Specify --method for direct window options");
         args.SlowFrameLimit();
         if (args.Get("sound") is not (null or "on" or "off"))
             throw new ArgumentException("Expected --sound on or off");
@@ -22,6 +32,10 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
     internal static object Run(Project project, Session session, Host host, Args args)
     {
         if (args.Get("branch") is string branch) session.Switch(branch);
+        bool useDirect=args.Has("method");
+        if (useDirect && session.Game.Flat) throw new NotSupportedException("Direct presentation requires a 3D project");
+        if (useDirect && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WGPU_BACKEND")))
+            Environment.SetEnvironmentVariable("WGPU_BACKEND","dx12");
         Resolve();
         try
         {
@@ -38,6 +52,15 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
                     {
                         SDL_SetWindowMinimumSize(window, 960, 540);
                         using var sound = new WindowAudio(args.Get("sound") != "off");
+                        if (useDirect)
+                        {
+                            try
+                            {
+                                using var output=new DirectWindow(window,args,project.Design);
+                                return new WindowPlayer(project,session,host,window,0,sound,output).Loop(args.SlowFrameLimit());
+                            }
+                            finally { FrameRenderer.Shutdown(); }
+                        }
                         var renderer = Require(SDL_CreateRenderer(window, -1, 0));
                         try { return new WindowPlayer(project, session, host, window, renderer, sound).Loop(args.SlowFrameLimit()); }
                         finally { SDL_DestroyRenderer(renderer); }
@@ -126,7 +149,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
         using var card = new StreamingLayer(renderer);
         using var top = new StreamingLayer(renderer);
         using var bottom = new StreamingLayer(renderer);
-        Check(SDL_SetRenderDrawColor(renderer, 6, 13, 18, 255));
+        if (direct==null) Check(SDL_SetRenderDrawColor(renderer, 6, 13, 18, 255));
         sound.Observe(Game, session.Branch, false);
         trace = keep == 0 ? null : new FrameTimeline(Enum.GetNames<Phase>(), keep).TrackWork((int)Phase.Wait);
         trace?.Start();
@@ -157,10 +180,11 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
             if (redraw && Size())
             {
                 redraw = false;
-                bool reused = scene.Prepare(view, viewport, angle, zoom, selected, paused);
-                if (!reused) view.Render(Game, viewport.Width, viewport.Height, selected, angle, zoom, depth:false);
+                bool reused = direct?.Prepare(Game,viewport,selected,angle,zoom)
+                    ?? scene.Prepare(view, viewport, angle, zoom, selected, paused);
+                if (direct==null && !reused) view.Render(Game, viewport.Width, viewport.Height, selected, angle, zoom, depth:false);
                 trace?.Mark((int)Phase.World);
-                if (!reused) scene.Upload(view);
+                if (direct==null && !reused) scene.Upload(view);
                 trace?.Mark((int)Phase.Upload);
                 var state = PanelState.From(Game, Design, selected, false, default);
                 if (notice != null) state = state with { Hint = notice };
@@ -169,7 +193,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
                 {
                     order = ui.Order(Design, state, scale, actions);
                     if (focused != null && !order.Focus.Contains(focused)) focused = null;
-                    ui.Paint(card, order, focused);
+                    ui.Paint(card, order, focused, direct, panel);
                     (previous, previousFocus, previousActions) = (state, focused, actions.ToArray());
                 }
                 if (bar != (session.Branch, paused))
@@ -186,32 +210,43 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
                         Button("restart", T("restart") + "    R", 174),
                         Button("toggle", T(paused ? "play" : "pause") + "    Space", 206)
                     ]);
-                    ui.Paint(top, title);
-                    ui.Paint(bottom, controls);
+                    ui.Paint(top, title, null, direct, header);
+                    ui.Paint(bottom, controls, null, direct, footer);
                     bar = (session.Branch, paused);
                 }
                 trace?.Mark((int)Phase.Interface);
-                Check(SDL_RenderClear(renderer));
-                scene.Draw(viewport);
-                top.Draw(header);
-                card.Draw(panel);
-                bottom.Draw(footer);
+                if (direct!=null)
+                {
+                    direct.Submit();
+                    reused = FrameRenderer.LastSceneReused;
+                    trace?.Mark((int)Phase.World);
+                    direct.Present(viewport);
+                    if (paused && direct.Settling) redraw=true;
+                }
+                else
+                {
+                    Check(SDL_RenderClear(renderer));
+                    scene.Draw(viewport);
+                    top.Draw(header);
+                    card.Draw(panel);
+                    bottom.Draw(footer);
+                }
                 trace?.Mark((int)Phase.Composite);
                 if (capture)
                 {
                     Screenshot();
                     trace?.Mark((int)Phase.Screenshot);
                 }
-                SDL_RenderPresent(renderer);
+                if (direct==null) SDL_RenderPresent(renderer);
                 if (trace?.MarkPresented((int)Phase.Present) == true)
                     pickMarker = $"   /   [#{frames + 1}]";
                 frames++;
-                SDL_SetWindowTitle(window, $"{Game.Info.Name}   /   {session.Branch}{pickMarker}   /   {T("step")} {Game.Tick}   /  Forge");
+                SDL_SetWindowTitle(window, $"{Game.Info.Name}   /   {session.Branch}{direct?.Title}{pickMarker}   /   {T("step")} {Game.Tick}   /  Forge");
                 if (frames == 1) host.Save();
                 trace?.Mark((int)Phase.Checkpoint);
                 trace?.Finish(Game.Tick, reused);
             }
-            int ms = paused ? 100 : Math.Clamp((int)(1000 * ((1 - elapsed) / session.Hz - clock.Elapsed.TotalSeconds)), 1, 16);
+            int ms = paused ? (redraw ? 1 : 100) : Math.Clamp((int)(1000 * ((1 - elapsed) / session.Hz - clock.Elapsed.TotalSeconds)), 1, 16);
             bool gotEvent = SDL_WaitEventTimeout(out var ev, ms) != 0;
             // Keep active pacing in the interval, but start a paused redraw
             // when the input arrives. Idle polls never create synthetic frames.
@@ -230,16 +265,20 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
         host.Save();
         return new { project = project.Id, session.Name, session.Branch, tick = Game.Tick, hash = Game.Hash(),
             score = Game.Score, frames, commands, width, height, screenshots, device = View.Device, audio = sound.Report(),
+            reconstruction=direct?.Report(),
             timeline = frames == 0 ? null : trace?.Report() };
     }
 
     bool Size()
     {
         SDL_GetWindowSize(window, out windowWidth, out windowHeight);
-        Check(SDL_GetRendererOutputSize(renderer, out int w, out int h));
+        int w,h;
+        if (direct!=null) direct.GetSize(out w,out h);
+        else Check(SDL_GetRendererOutputSize(renderer, out w, out h));
         if (windowWidth <= 0 || windowHeight <= 0 || w < 320 || h < 180) return false;
         if (w == width && h == height) return true;
         (width, height) = (w, h);
+        direct?.Resize(w,h);
         scale = Math.Min(3840 / 1440f, Math.Min(w / 1440f, h / 810f));
         int P(int n) => (int)Math.Round(n * scale);
         int x = (w - P(1440)) / 2, y = (h - P(810)) / 2;
@@ -258,7 +297,8 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
         capture = false;
         if (width > 4096 || height > 4096 || (long)width * height > 12_000_000) return;
         byte[] pixels = new byte[width * height * 4];
-        fixed (byte* p = pixels) Check(SDL_RenderReadPixels(renderer, 0, Argb8888, (nint)p, width * 4));
+        if (direct!=null) direct.Screenshot(pixels);
+        else fixed (byte* p = pixels) Check(SDL_RenderReadPixels(renderer, 0, Argb8888, (nint)p, width * 4));
         string directory = Path.Combine(host.State, "screens");
         Directory.CreateDirectory(directory);
         string file = Path.Combine(directory, $"{session.Branch}-{Game.Tick}-{Guid.NewGuid():N}.png");
@@ -300,6 +340,8 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
             case 44: Control("toggle"); break;
             case 74: Control("reset"); break;
             case 21: Control("restart"); break;
+            case 63 when direct!=null: direct.Toggle(); break; // F6
+            case 64 when direct!=null: direct.CyclePreset(); break; // F7
             case 66: sound.Toggle(Game, session.Branch); break; // F9
             case 69: capture = true; break; // F12
             case 20 or 8 when !Game.Flat: angle += scan == 20 ? -.14f : .14f; break;
@@ -326,7 +368,12 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
         // from the higher-resolution lookup and presentation intervals.
         int age = trace != null && timestamp != 0 ? unchecked((int)(SDL_GetTicks() - timestamp)) : -1;
         long start = trace == null ? 0 : Stopwatch.GetTimestamp();
-        uint id = view.Pick(x - viewport.X, y - viewport.Y);
+        uint id;
+        if (direct!=null)
+        {
+            if (!direct.Pick(x-viewport.X,y-viewport.Y,out id)) { redraw=true; return; }
+        }
+        else id = view.Pick(x - viewport.X, y - viewport.Y);
         trace?.RecordPick(start, Stopwatch.GetTimestamp(), id != 0, age < 0 ? null : age);
         if (Game.PickAction(id) is Input immediate) { Issue(immediate); return; }
         redraw = true;
@@ -350,6 +397,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
                 int n = 1;
                 while (taken.Contains("run" + n)) n++;
                 views.Invalidate();
+                direct?.Invalidate();
                 session.Fork("run" + n, point:"origin");
                 sound.Observe(Game, session.Branch, false);
                 selected = Game.Info.Actor;
@@ -366,6 +414,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
     {
         if (!Game.CanApply(input.Action)) return;
         views.Invalidate();
+        direct?.Invalidate();
         try { session.Submit(input); }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
         {

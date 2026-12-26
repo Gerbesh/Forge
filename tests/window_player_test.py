@@ -51,7 +51,25 @@ def windows(args, resolution, *, audio_file=None):
             require(desktop.post(hwnd, message, key, value))
 
         def send(key):
-            if isinstance(key, tuple):
+            if isinstance(key, tuple) and key[0] == 'size':
+                from isolated_player import api, w
+                user = ctypes.WinDLL("user32", use_last_error=True)
+                outer = api(user, "GetWindowRect", w.BOOL, w.HWND, ctypes.POINTER(w.RECT))
+                resize = api(user, "SetWindowPos", w.BOOL, w.HWND, w.HWND,
+                             ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, w.UINT)
+                assert window() == hwnd
+                rect = w.RECT()
+                require(outer(hwnd, ctypes.byref(rect)))
+                cw, ch = desktop.size(hwnd)
+                # Keep position, Z order and focus unchanged. Skip the desktop's
+                # WM_GETMINMAXINFO clamp for a QHD client plus title and borders.
+                require(resize(hwnd, None, 0, 0, key[1]+rect.right-rect.left-cw,
+                               key[2]+rect.bottom-rect.top-ch, 0x4416))
+                try:
+                    wait(lambda: window() == hwnd and desktop.size(hwnd) == key[1:], timeout=10)
+                except TimeoutError:
+                    raise AssertionError((key, desktop.size(hwnd))) from None
+            elif isinstance(key, tuple):
                 xy = key[0] | key[1] << 16
                 # SDL2 reads the position from the last motion. Queue the three
                 # messages together before the private desktop can signal leave.
@@ -62,7 +80,8 @@ def windows(args, resolution, *, audio_file=None):
             else:
                 vk, scan = {'d': (68, 0x20), 'g': (71, 0x22), 'x': (88, 0x2d),
                             'z': (90, 0x2c), 'c': (67, 0x2e), 'r': (82, 0x13),
-                            'q': (81, 0x10), 'Tab': (9, 15), 'Return': (13, 28), 'F9': (120, 67), 'F12': (123, 88)}[key]
+                            'q': (81, 0x10), 'Tab': (9, 15), 'Return': (13, 28), 'F6': (117, 64), 'F7': (118, 65),
+                            'F9': (120, 67), 'F12': (123, 88)}[key]
                 post(0x100, vk, 1 | (scan << 16))
                 post(0x101, vk, 0xc0000001 | (scan << 16))
 

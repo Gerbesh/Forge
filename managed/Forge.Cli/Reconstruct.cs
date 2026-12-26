@@ -7,12 +7,8 @@ internal static class Reconstruct
 {
     internal const string Usage="reconstruct --method off|taa|dlaa|dlss|xess|fsr [--preset native|quality|balanced|performance|ultraperformance|ultraquality|ultraqualityplus] [--module PATH] [--app-id GUID] [--output FILE]";
 
-#if !PLAYER
-    internal static object Run(Args a,IGame game,StudioDesign design)
+    internal static (ReconstructionSettings Settings,string? Module,Guid Project) Parse(Args a)
     {
-        a.Expect(1,"project","session","locale","light","bloom","method","preset","module","app-id",
-            "output","width","height","frames","angle","shading");
-        if (game.Flat) throw new NotSupportedException("Reconstruction requires a 3D project");
         string? algorithm=a.Get("method");
         var method=algorithm switch
         {
@@ -29,14 +25,35 @@ internal static class Reconstruct
             "ultraqualityplus"=>ReconstructionPreset.UltraQualityPlus, _=>throw new ArgumentException(Usage)
         };
         if (algorithm=="dlaa" && preset!=ReconstructionPreset.Native) throw new ArgumentException("DLAA requires native size");
+        string? module=a.Get("module") is string dll ? Path.GetFullPath(dll) : null;
+        Guid id=a.Get("app-id") is string text && Guid.TryParse(text,out var guid) && guid!=Guid.Empty
+            ? guid : a.Has("app-id") ? throw new ArgumentException("Expected a non-empty app GUID") : Guid.Empty;
+        if (method==ReconstructionMethod.Dlss && module!=null && id==Guid.Empty)
+            throw new ArgumentException("Expected a stable --app-id GUID for DLSS");
+        if (method!=ReconstructionMethod.Dlss && id!=Guid.Empty)
+            throw new ArgumentException("--app-id applies to DLSS only");
+        if (method is ReconstructionMethod.Taa or ReconstructionMethod.Off &&
+            (module!=null || preset!=ReconstructionPreset.Native))
+            throw new ArgumentException("Built-in methods require native size and no module");
+        if (method!=ReconstructionMethod.Xess && preset is ReconstructionPreset.UltraQuality or ReconstructionPreset.UltraQualityPlus)
+            throw new ArgumentException("Ultra Quality presets require XeSS");
+        return (new(method,preset),module,id);
+    }
+
+#if !PLAYER
+    internal static object Run(Args a,IGame game,StudioDesign design)
+    {
+        a.Expect(1,"project","session","locale","light","bloom","method","preset","module","app-id",
+            "output","width","height","frames","angle","shading");
+        if (game.Flat) throw new NotSupportedException("Reconstruction requires a 3D project");
+        string? algorithm=a.Get("method");
+        var (settings,module,id)=Parse(a);
+        var (method,preset)=settings;
         int w=a.Int("width",1920), h=a.Int("height",1080);
         if (w is <16 or >8192 || h is <16 or >8192 || w*h>16_777_216)
             throw new ArgumentException("Frame size out of range");
         int count=a.Int("frames",0);
         if (a.Has("frames") && count is <1 or >256) throw new ArgumentException("Expected 1..256 frames");
-        string? module=a.Get("module") is string dll ? Path.GetFullPath(dll) : null;
-        Guid id=a.Get("app-id") is string text && Guid.TryParse(text,out var guid) && guid!=Guid.Empty
-            ? guid : a.Has("app-id") ? throw new ArgumentException("Expected a non-empty app GUID") : Guid.Empty;
         string? output=a.Get("output") is string file ? Path.GetFullPath(file) : null;
         if (output!=null && (!output.EndsWith(".png",StringComparison.OrdinalIgnoreCase) || File.Exists(output) ||
             !Directory.Exists(Path.GetDirectoryName(output)))) throw new IOException("Expected a new PNG in an existing directory");
@@ -63,7 +80,7 @@ internal static class Reconstruct
             var passes=r.DeferredLighting ? WarmupPipelines.DeferredMotion | WarmupPipelines.Deferred : WarmupPipelines.ForwardMotion;
             FrameRenderer.Prepare(passes | WarmupPipelines.Temporal,r.Grade);
             using var control=new ReconstructionController(r);
-            bool enabled=control.Select(new(method,preset),w,h,module,id);
+            bool enabled=control.Select(settings,w,h,module,id);
             if (count==0) count=control.JitterPhases+8;
             var frames=new List<object>(count);
             var pixels=new byte[4*w*h];

@@ -1,0 +1,231 @@
+using System.Diagnostics;
+using System.Numerics;
+using System.Runtime.InteropServices;
+using System.Text;
+using Forge.UI;
+
+namespace Forge;
+
+// SDL owns the Win32 window and input. Only Forge owns the swap chain.
+// Never create an SDL renderer for this HWND.
+internal sealed class DirectWindow : IDisposable
+{
+    // SDL2 SDL_SysWMinfo: 3-byte version, aligned subsystem, 64-byte union.
+    [StructLayout(LayoutKind.Explicit,Size=72)]
+    struct WindowInfo
+    {
+        [FieldOffset(4)] public int Subsystem;
+        [FieldOffset(8)] public nint Window;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct Rect { public int Left,Top,Right,Bottom; }
+
+    [DllImport("SDL2",CallingConvention=CallingConvention.Cdecl)]
+    static extern void SDL_GetVersion(ref WindowInfo info);
+    [DllImport("SDL2",CallingConvention=CallingConvention.Cdecl)]
+    static extern int SDL_GetWindowWMInfo(nint window,ref WindowInfo info);
+    [DllImport("user32.dll")] static extern int GetClientRect(nint window,out Rect bounds);
+
+    readonly nint handle;
+    readonly FrameRenderer r;
+    readonly ReconstructionController control;
+    readonly string? module;
+    readonly Guid app;
+    readonly ReconstructionMethod vendor;
+    ReconstructionSettings requested;
+    int width,height;
+    byte[] background=[];
+    ulong revision;
+    static long nextRevision;
+    long lastTime;
+    int outstanding, fallback, applied, busy, changes, picks, hits;
+    bool configured, dirty=true;
+    (long Tick,uint Selected,float Angle,float Zoom,Shot Shot) prior;
+    Matrix4x4 projection;
+    FsrCamera camera;
+
+    internal DirectWindow(nint window,Args args,StudioDesign design)
+    {
+        (requested,module,app)=Reconstruct.Parse(args);
+        vendor=requested.Method;
+        WindowInfo info=default;
+        SDL_GetVersion(ref info);
+        if (SDL_GetWindowWMInfo(window,ref info)==0 || info.Subsystem!=1 || info.Window==0)
+            throw new InvalidOperationException("Expected an SDL2 Win32 window for direct presentation");
+        handle=info.Window;
+        r=new FrameRenderer {
+            MotionVectors=true, Grade=Encoding.UTF8.GetString(design.Grade), Bloom=design.Bloom,
+            DeferredLighting=design.Overrides.Shading=="deferred",
+            Dx12SlotWaitMicros=(uint)args.Int("slot-wait-us",0)
+        };
+        design.Lighting.CopyTo(r.Lighting,0);
+        FrameRenderer.Prepare(WarmupPipelines.Temporal | (r.DeferredLighting ?
+            WarmupPipelines.DeferredMotion | WarmupPipelines.Deferred : WarmupPipelines.ForwardMotion),r.Grade);
+        control=new ReconstructionController(r);
+    }
+
+    internal void GetSize(out int w,out int h)
+    {
+        if (GetClientRect(handle,out var bounds)==0) throw new InvalidOperationException("Lost Win32 window");
+        w=bounds.Right-bounds.Left;
+        h=bounds.Bottom-bounds.Top;
+    }
+
+    internal void Resize(int w,int h)
+    {
+        if (w>8192 || h>8192 || (long)w*h>16_777_216) throw new InvalidOperationException("Canvas exceeds renderer limits");
+        width=w;
+        height=h;
+        background=new byte[4*w*h];
+        MemoryMarshal.Cast<byte,uint>(background.AsSpan()).Fill(0xff060d12u);
+        Changed();
+        Invalidate();
+    }
+
+    void Changed()=>revision=(ulong)Interlocked.Increment(ref nextRevision);
+
+    internal void Paint(UiRect region,ReadOnlySpan<byte> pixels,int w,int h)
+    {
+        if (region.Width!=w || region.Height!=h || pixels.Length!=w*h*4 || region.X<0 || region.Y<0 ||
+            region.X+w>width || region.Y+h>height) throw new InvalidOperationException("Panel outside window");
+        for (int line=0;line<h;line++)
+            pixels.Slice(line*w*4,w*4).CopyTo(background.AsSpan(((line+region.Y)*width+region.X)*4,w*4));
+        Changed();
+    }
+
+    internal void Invalidate()
+    {
+        dirty=true;
+        r.ResetMotionHistory();
+    }
+
+    // Only switch between built-ins and the explicitly supplied library.
+    internal void Toggle()
+    {
+        requested=requested.Method switch {
+            ReconstructionMethod.Off when vendor is ReconstructionMethod.Taa or ReconstructionMethod.Off =>
+                new(ReconstructionMethod.Taa),
+            ReconstructionMethod.Off=>new(vendor,vendorPreset),
+            ReconstructionMethod.Taa=>new(ReconstructionMethod.Off),
+            _=>new(ReconstructionMethod.Taa)
+        };
+        configured=false;
+    }
+
+    ReconstructionPreset vendorPreset;
+    internal void CyclePreset()
+    {
+        if (vendor is ReconstructionMethod.Taa or ReconstructionMethod.Off) { Toggle(); return; }
+        var preset=vendorPreset switch {
+            ReconstructionPreset.Native=>ReconstructionPreset.Quality,
+            ReconstructionPreset.Quality=>ReconstructionPreset.Balanced,
+            ReconstructionPreset.Balanced=>ReconstructionPreset.Performance,
+            ReconstructionPreset.Performance=>ReconstructionPreset.UltraPerformance,
+            ReconstructionPreset.UltraPerformance when vendor==ReconstructionMethod.Xess=>ReconstructionPreset.UltraQuality,
+            ReconstructionPreset.UltraQuality=>ReconstructionPreset.UltraQualityPlus,
+            _=>ReconstructionPreset.Native
+        };
+        requested=new(vendor,preset);
+        configured=false;
+    }
+
+    void Configure(UiRect view)
+    {
+        if (configured && control.OutputWidth==view.Width && control.OutputHeight==view.Height) return;
+        bool external=requested.Method is not (ReconstructionMethod.Off or ReconstructionMethod.Taa);
+        if (external) vendorPreset=requested.Preset;
+        control.Select(requested,view.Width,view.Height,external?module:null,external?app:default);
+        changes++;
+        configured=true;
+        lastTime=0;
+        Invalidate();
+    }
+
+    internal bool Prepare(IGame game,UiRect view,uint selected,float angle,float zoom)
+    {
+        Configure(view);
+        var shot=game.Info.Camera;
+        var key=(game.Tick,selected,angle,zoom,shot);
+        if (!dirty && prior==key) return true;
+        bool geometry=dirty || prior.Tick!=game.Tick || prior.Selected!=selected || prior.Zoom!=zoom || prior.Shot!=shot;
+        float span=shot.Span*Math.Max(1f,(float)view.Width/view.Height/1.82f)/zoom;
+        if (geometry)
+        {
+            int lod=zoom<.82f?1:0;
+            float scale=Math.Min(1,10/shot.Span);
+            if (game is IStreamedScene stream)
+            {
+                var scene=stream.BuildFrame(selected,lod,span);
+                r.SetScene(scene.Buffer.AsSpan(0,scene.Count),shot.Focus,scale);
+            }
+            else r.SetScene(game.Triangles(selected,lod),shot.Focus,scale);
+        }
+        float extent=span*view.Height/view.Width;
+        var offset=Vector3.Transform(shot.Offset,Matrix4x4.CreateRotationY(angle));
+        projection=Matrix4x4.CreateLookAt(shot.Focus+offset,shot.Focus,Vector3.UnitY)
+            * Matrix4x4.CreateOrthographic(span,extent,.1f,150);
+        camera=FsrCamera.Orthographic(.1f,150,extent,offset.Length());
+        if (!dirty && (Math.Abs(angle-prior.Angle)>.4f || Math.Abs(zoom-prior.Zoom)>.3f))
+            r.ResetMotionHistory();
+        dirty=false;
+        prior=key;
+        outstanding=control.JitterPhases;
+        return false;
+    }
+
+    internal void Submit()
+    {
+        long now=Stopwatch.GetTimestamp();
+        float ms=lastTime==0?1000f/60:(float)Stopwatch.GetElapsedTime(lastTime,now).TotalMilliseconds;
+        lastTime=now;
+        control.SetFrame(camera,Math.Max(ms,.001f));
+        r.Submit(control.RenderWidth,control.RenderHeight,projection);
+    }
+
+    internal bool Settling=>outstanding>0;
+    internal string Title { get; private set; }="";
+    internal void Present(UiRect view)
+    {
+        r.PresentCanvas(width,height,background,view.X,view.Y,view.Width,view.Height,handle,
+            sync:true,revision:revision);
+        var result=control.LastFrame!.Value;
+        if (result.Actual!=requested.Method) fallback++;
+        if (result.Status==NativePassStatus.Busy) busy++;
+        if (result.Status==NativePassStatus.Applied) applied++;
+        if (outstanding>0) outstanding--;
+        string label=result.Actual switch {
+            ReconstructionMethod.Dlss when requested.Preset==ReconstructionPreset.Native=>"DLAA",
+            ReconstructionMethod.Dlss=>"DLSS "+requested.Preset,
+            ReconstructionMethod.Xess=>"XeSS "+requested.Preset,
+            ReconstructionMethod.Fsr=>"FSR "+requested.Preset,
+            ReconstructionMethod.Taa=>"TAA",
+            _=>"Off"
+        };
+        Title="   /   "+label+(result.Actual==requested.Method?"":" (fallback)");
+    }
+
+    internal void Screenshot(Span<byte> pixels)=>r.CaptureCanvas(pixels);
+
+    internal bool Pick(int x,int y,out uint id)
+    {
+        if (!r.TryPickPresented(x,y,out id)) return false;
+        picks++;
+        if (id!=0) hits++;
+        return true;
+    }
+
+    internal object Report()=>new {
+        requested=requested.Method.ToString(), preset=requested.Preset.ToString(),
+        active=control.Active.ToString(), actual=control.LastFrame?.Actual.ToString(), label=Title.Trim(' ','/'),
+        modulePresent=control.ModulePresent,
+        reason=control.Reason, providerVersion=control.ProviderVersion, sourceWidth=control.RenderWidth,
+        sourceHeight=control.RenderHeight, viewportWidth=control.OutputWidth, viewportHeight=control.OutputHeight,
+        applied, fallback, busy, changes, picks, hits, slotWaitMicros=r.Dx12SlotWaitMicros
+    };
+
+    public void Dispose()
+    {
+        control.Dispose();
+        FrameRenderer.DetachWindow();
+    }
+}

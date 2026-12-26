@@ -43,7 +43,8 @@ internal sealed class WindowUi : IDisposable
         new(id, "button") { Length = length, Action = id, Text = caption, Size = 16, PadX = 8, Align = "center",
                             Bold = true, Fill = "#1D3442", Color = "#EAF3F6", Radius = 7 };
 
-    internal void Paint(StreamingLayer layer, UiLayout layout, string? focus = null)
+    internal void Paint(StreamingLayer layer, UiLayout layout, string? focus = null,
+        DirectWindow? direct = null, UiRect region = default)
     {
         // Upload copies into the layer before the next panel is painted.
         // Share scratch buffers across the card, header and footer.
@@ -69,7 +70,8 @@ internal sealed class WindowUi : IDisposable
             pixels[i + 2] += (byte)(6 * inverse / 255);
             pixels[i + 3] = 255;
         }
-        layer.Upload(pixels, layout.Width, layout.Height);
+        if (direct!=null) direct.Paint(region,pixels,layout.Width,layout.Height);
+        else layer.Upload(pixels, layout.Width, layout.Height);
     }
 
     unsafe void Glyphs(UiLayout layout, UiElement e, Span<byte> coverage)

@@ -1,0 +1,134 @@
+"""Drive the DX12/Vulkan Runner window on a private Win32 desktop, never the active desktop."""
+import argparse
+import ctypes
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+
+from window_player_test import CLI, check_png, region, wait, windows
+
+
+def exercise(work, size, method, module, app_id, resize):
+    os.environ["FORGE_QA_RESOLUTION"]=size
+    width, height = map(int, size.split("x"))
+    project = work / "depot"
+    def cli(*args):
+        return json.loads(subprocess.check_output([*CLI, *map(str,args)], cwd=work, timeout=120))
+    if not project.exists():
+        cli("create",project,"--sample","depot")
+    session="direct"+str(height)
+    options=["--project",str(project),"--session",session]
+    images=project/".forge"/"runner"/cli("doctor")["platform"]/session/"screens"
+    args=[*CLI,"play",*options,"--width",str(width),"--height",str(height),"--sound","off",
+          "--method",method,"--locale","en","--slow-frames","256"]
+    if module:
+        args.extend(["--module",str(module.resolve())])
+    if app_id:
+        args.extend(["--app-id",app_id])
+    def box(*coords):
+        return tuple(round(v*width/1920) for v in coords)
+    # region() takes reference coordinates, send() takes physical pixels.
+    panel=(1440,118,1885,930)
+    viewport=(100,160,1380,900)
+    entity=(1468,320,1862,370)
+    with windows(args,size) as (send,title,finish):
+        def at(tick):
+            wait(lambda: f" {tick}   /  Forge" in title())
+        def shot(name,w=width,h=height):
+            prior=set(images.glob("*.png"))
+            send("F12")
+            def complete():
+                title()
+                for path in set(images.glob("*.png"))-prior:
+                    try:
+                        if path.read_bytes().endswith(b"IEND\xaeB`\x82"):
+                            return path
+                    except PermissionError:
+                        continue
+            path=wait(complete)
+            check_png(path,w,h)
+            return Path(shutil.copyfile(path,work/f"{height}-{name}.png"))
+        def pick(x,y):
+            old=re.search(r"\[#(\d+)\]",title())
+            send(box(x,y))
+            wait(lambda:(m:=re.search(r"\[#(\d+)\]",title())) and (not old or int(m[1])>int(old[1])))
+        at(0)
+        print(size,title(),flush=True)
+        if module:
+            assert "fallback" not in title(),title()
+        first=shot("start")
+        send("q")
+        turned=shot("turned")
+        assert region(first,width,panel)==region(turned,width,panel)
+        assert region(first,width,viewport)!=region(turned,width,viewport)
+        send("d")
+        at(40)
+        blocked=shot("blocked")
+        pick(100,160)
+        pick(717,513)
+        crate=shot("crate")
+        assert region(blocked,width,entity)!=region(crate,width,entity),"Missed crate"
+        pick(653,477)
+        courier=shot("courier")
+        assert region(blocked,width,entity)==region(courier,width,entity),"Missed courier"
+        if module:
+            send("F6")
+            wait(lambda:"/   TAA   /" in title())
+            send("F6")
+            wait(lambda:"/   Off   /" in title())
+            send("F6")
+            wait(lambda:"/   TAA" not in title() and "/   Off" not in title())
+            send("F7")
+            wait(lambda:("Quality" if method=="dlaa" else "Balanced") in title())
+            changed=shot("quality")
+            assert region(changed,width,panel)==region(courier,width,panel)
+            pick(717,513)
+            pick(653,477)
+        send((round(width*1250/1440),round(height*605/810)))
+        at(96)
+        delivered=shot("delivered")
+        if resize:
+            nw,nh=(2560,1440) if height==1080 else (1920,1080)
+            send(("size",nw,nh))
+            shot("resized",nw,nh)
+            send(("size",width,height))
+            restored=shot("restored")
+            assert region(delivered,width,panel)==region(restored,width,panel)
+        report=finish()
+    (work/f"{height}.json").write_text(json.dumps(report,indent=2),encoding="utf-8")
+    direct=report["reconstruction"]
+    assert report["width"]==width and report["height"]==height and report["tick"]==96
+    assert report["score"]==1 and report["commands"]==2
+    assert cli("replay",*options)["matchesHead"]
+    assert direct["picks"]==(5 if module else 3) and direct["hits"]>=direct["picks"]-1
+    assert direct["changes"]==(5 if module else 1)+(2 if resize else 0),direct
+    if module:
+        assert direct["applied"]>0 and not direct["reason"],direct
+        assert direct["actual"].lower()==("dlss" if method=="dlaa" else method),direct
+        assert direct["sourceWidth"]<direct["viewportWidth"]
+    elif method not in ("taa","off"):
+        assert direct["reason"] and direct["active"]=="Taa"
+    print(size,json.dumps(direct),flush=True)
+
+
+if __name__=="__main__":
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--method",choices=["off","taa","dlss","dlaa","xess","fsr"],default="fsr")
+    parser.add_argument("--app-id")
+    parser.add_argument("--resize",action="store_true")
+    parser.add_argument("--module",type=Path)
+    parser.add_argument("--output",type=Path)
+    parser.add_argument("--size",choices=["1920x1080","2560x1440"])
+    a=parser.parse_args()
+    if not __debug__ or os.name!="nt":
+        raise RuntimeError("Requires Windows and enabled assertions")
+    ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    if a.output:
+        a.output.mkdir(parents=True,exist_ok=False)
+    with tempfile.TemporaryDirectory(prefix="Forge direct ") as d:
+        for size in ([a.size] if a.size else ["1920x1080","2560x1440"]):
+            exercise(a.output.resolve() if a.output else Path(d),size,a.method,a.module,a.app_id,a.resize)
