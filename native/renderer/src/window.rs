@@ -427,7 +427,7 @@ impl Gpu {
         hud_revision: u64,
         source_size: Option<(u32, u32)>,
         temporal: Option<&temporal::Frame>,
-        native: Option<(Backend, &mut NativeEffect)>,
+        native: Option<(Backend, u32, &mut NativeEffect)>,
     ) -> Result<(), String> {
         let src = self
             .surface
@@ -577,13 +577,13 @@ impl Gpu {
         let colour = resolved.map_or(&screen.view, |r| &r.0.view);
         #[cfg(not(any(windows, target_os = "linux")))]
         let external: Option<&TextureView> = {
-            if let Some((_, effect)) = native {
+            if let Some((_, _, effect)) = native {
                 effect.status = 1;
             }
             None
         };
         #[cfg(any(windows, target_os = "linux"))]
-        let external = if let Some((backend, effect)) = native {
+        let external = if let Some((backend, wait_us, effect)) = native {
             if matches!(resolved, Some((_, Some(_)))) {
                 effect.status = 0;
                 None
@@ -600,7 +600,7 @@ impl Gpu {
                     self.native = Some(NativePass::new(&self.device, backend)?);
                 }
                 let pass = self.native.as_mut().unwrap();
-                if pass.available()? {
+                if pass.available(wait_us)? {
                     // A non-retained TAA pass may already have consumed the
                     // first timestamp. Do not send an empty query descriptor.
                     let start = writes.as_mut().and_then(|w| {
@@ -998,6 +998,7 @@ pub unsafe extern "C" fn forge_renderer_present_dx12(
             temporal,
             effect,
             Backend::Dx12,
+            0,
         )
     }
 }
@@ -1024,6 +1025,39 @@ pub unsafe extern "C" fn forge_renderer_present_vulkan(
     effect: *mut NativeEffect,
 ) -> i32 {
     unsafe {
+        forge_renderer_present_vulkan_wait(
+            frame,
+            source_width,
+            source_height,
+            revision,
+            code,
+            code_len,
+            front,
+            params,
+            temporal,
+            effect,
+            0,
+        )
+    }
+}
+
+/// # Safety
+/// Same descriptor and pointer requirements as forge_renderer_present_vulkan.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn forge_renderer_present_vulkan_wait(
+    frame: *const Frame,
+    source_width: u32,
+    source_height: u32,
+    revision: u64,
+    code: *const u8,
+    code_len: u32,
+    front: *const u8,
+    params: *const f32,
+    temporal: *const temporal::Frame,
+    effect: *mut NativeEffect,
+    wait_us: u32,
+) -> i32 {
+    unsafe {
         present_native(
             frame,
             source_width,
@@ -1036,6 +1070,7 @@ pub unsafe extern "C" fn forge_renderer_present_vulkan(
             temporal,
             effect,
             Backend::Vulkan,
+            wait_us,
         )
     }
 }
@@ -1058,6 +1093,7 @@ unsafe fn present_native(
     temporal: *const temporal::Frame,
     effect: *mut NativeEffect,
     backend: Backend,
+    wait_us: u32,
 ) -> i32 {
     call(|gpu| unsafe {
         let native = effect.as_mut();
@@ -1068,7 +1104,10 @@ unsafe fn present_native(
         {
             return Err("Invalid native effect descriptor".into());
         }
-        let native = native.map(|e| (backend, e));
+        if wait_us > 8000 {
+            return Err("Native slot wait exceeds 8000 microseconds".into());
+        }
+        let native = native.map(|e| (backend, wait_us, e));
         let f = frame.as_ref().ok_or("Missing frame")?;
         let temporal = temporal.as_ref();
         let source_size = Some((source_width, source_height));

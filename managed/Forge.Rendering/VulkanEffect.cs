@@ -14,6 +14,9 @@ public sealed partial class FrameRenderer
     /// <summary>Optional post-TAA world pass before the HUD. Mutually exclusive
     /// with Dx12Effect. A successful pass must also handle spatial scaling.</summary>
     public VulkanEffect VulkanEffect { get; set; }
+    /// <summary>Maximum requested fence wait for a busy Vulkan slot, in
+    /// microseconds (0..8000). Zero keeps nonblocking fallback.</summary>
+    public uint VulkanSlotWaitMicros { get; set; }
     /// <summary>Status of the last Present call for either native API.</summary>
     public NativePassStatus LastNativeStatus { get; private set; }
 
@@ -25,4 +28,7 @@ public sealed partial class FrameRenderer
     [DllImport("forge_renderer")] static extern unsafe int forge_renderer_present_vulkan(
         WindowFrame* frame, int width, int height, ulong revision, byte* filter, int length,
         byte* foreground, Vector4* parameters, TemporalFrame* temporal, NativePass* pass);
+    [DllImport("forge_renderer")] static extern unsafe int forge_renderer_present_vulkan_wait(
+        WindowFrame* frame, int width, int height, ulong revision, byte* filter, int length,
+        byte* foreground, Vector4* parameters, TemporalFrame* temporal, NativePass* pass,uint waitMicros);
 }

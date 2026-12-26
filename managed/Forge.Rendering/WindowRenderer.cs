@@ -143,7 +143,11 @@ public sealed partial class FrameRenderer
                 Record=vk?VulkanEffect.Record:Dx12Effect.Record,Context=vk?VulkanEffect.Context:Dx12Effect.Context };
             LastDx12Status=Dx12Status.Disabled;
             LastNativeStatus=NativePassStatus.Disabled;
-            CheckWindow(vk
+            CheckWindow(vk && VulkanSlotWaitMicros!=0
+                ? forge_renderer_present_vulkan_wait(&frame,Width,Height,filtered?0:hudRevision,
+                    filtered?filter:null,filtered?filterBytes.Length:0,filtered?front:null,filtered?args:null,
+                    sample.Current!=0?&sample:null,&native,VulkanSlotWaitMicros)
+                : vk
                 ? forge_renderer_present_vulkan(&frame,Width,Height,filtered?0:hudRevision,
                     filtered?filter:null,filtered?filterBytes.Length:0,filtered?front:null,filtered?args:null,
                     sample.Current!=0?&sample:null,&native)

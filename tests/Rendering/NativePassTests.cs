@@ -125,6 +125,14 @@ internal static class NativePassTests
                 Require(Status()==NativePassStatus.Disabled,"not disabled");
                 Attach(true);
                 int prior=calls;
+                if(vk && !taa && scale==67)
+                {
+                    r.VulkanSlotWaitMicros=8001;
+                    try{Render();throw new Exception("Unbounded slot wait accepted");}
+                    catch(InvalidOperationException ex) when(ex.Message.Contains("8000")){}
+                    Require(calls==prior,"invalid wait reached the recorder");
+                }
+                r.VulkanSlotWaitMicros=vk && scale==67?4000u:0u;
                 discard=true;
                 Render(pixels);
                 Require(original.AsSpan().SequenceEqual(pixels),"declined commands affected colour");

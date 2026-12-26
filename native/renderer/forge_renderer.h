@@ -326,6 +326,12 @@ int32_t forge_renderer_present_vulkan(const ForgeWindowFrame *frame,
         uint32_t world_width, uint32_t world_height, uint64_t hud_revision,
         const uint8_t *code, uint32_t length, const uint8_t *foreground, const float params[16],
         const ForgeTemporal *temporal, ForgeVulkanEffect *effect);
+/* Same ABI. Allow up to 8000 microseconds of fence wait on a busy slot.
+   Zero polls only. Timeout still means BUSY and ordinary composition. */
+int32_t forge_renderer_present_vulkan_wait(const ForgeWindowFrame *frame,
+        uint32_t world_width, uint32_t world_height, uint64_t hud_revision,
+        const uint8_t *code, uint32_t length, const uint8_t *foreground, const float params[16],
+        const ForgeTemporal *temporal, ForgeVulkanEffect *effect, uint32_t wait_us);
 int32_t forge_renderer_drain_vulkan(void);
 int32_t forge_renderer_capture(uint8_t *bgra, uint32_t width, uint32_t height);
 void forge_renderer_detach(void);

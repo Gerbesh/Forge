@@ -92,12 +92,25 @@ impl NativePass {
         }
         Ok(pass)
     }
-    pub(super) fn available(&self) -> Result<bool, String> {
+    pub(super) fn available(&self, wait_us: u32) -> Result<bool, String> {
         let slot = &self.slots[self.next];
         if !slot.pending {
             return Ok(true);
         }
-        unsafe { self.device.get_fence_status(slot.fence) }.map_err(err)
+        let ready = unsafe { self.device.get_fence_status(slot.fence) }.map_err(err)?;
+        if ready || wait_us == 0 {
+            return Ok(ready);
+        }
+        // Wait only on the oldest slot, never the entire queue. A missed
+        // budget skips the effect without resetting a live descriptor set.
+        match unsafe {
+            self.device
+                .wait_for_fences(&[slot.fence], true, u64::from(wait_us) * 1000)
+        } {
+            Ok(()) => Ok(true),
+            Err(vk::Result::TIMEOUT) => Ok(false),
+            Err(e) => Err(err(e)),
+        }
     }
     pub(super) fn drain(&mut self) -> Result<(), String> {
         for slot in &mut self.slots {
