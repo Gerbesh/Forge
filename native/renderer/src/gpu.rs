@@ -445,8 +445,8 @@ struct Timing {
 }
 
 pub struct Gpu {
-    #[cfg(windows)]
-    dx12: Option<window::NativePass>,
+    #[cfg(any(windows, target_os = "linux"))]
+    native: Option<window::NativePass>,
     motion: Option<motion::Motion>,
     motion_token: u64,
     retained: retained::RetainedWorld,
@@ -649,8 +649,8 @@ impl Gpu {
             ..Default::default()
         });
         Ok(Self {
-            #[cfg(windows)]
-            dx12: None,
+            #[cfg(any(windows, target_os = "linux"))]
+            native: None,
             motion: None,
             motion_token: 0,
             screen: None,

@@ -286,6 +286,47 @@ int32_t forge_renderer_present_dx12(const ForgeWindowFrame *frame,
         const uint8_t *code, uint32_t length, const uint8_t *foreground, const float params[16],
         const ForgeTemporal *temporal, ForgeDx12Effect *effect);
 int32_t forge_renderer_drain_dx12(void);
+
+/* Trusted Vulkan world pass, ABI v1. The same lifetime, synchronous
+   recording and decline contract as DX12 applies. The command buffer is
+   primary, recording outside a render pass on the graphics queue. Never
+   reset/end/submit it, call back into Forge, or retain any frame pointers.
+   The device is borrowed. Keep plugin objects alive until their slot is
+   reused or forge_renderer_drain_vulkan succeeds. Drain before unload. */
+#define FORGE_VULKAN_SLOTS 4
+#define FORGE_VULKAN_TEMPORAL 1u
+#define FORGE_VULKAN_REVERSED 2u
+typedef struct {
+    uint32_t size, version, slot, flags;
+    void *device, *commands; /* VkDevice, VkCommandBuffer */
+    /* VkImageView handles as 64-bit bits. Colour B8G8R8A8_UNORM and optional
+       motion R16G16B16A16_SFLOAT in SHADER_READ_ONLY_OPTIMAL, depth D32_SFLOAT
+       in DEPTH_STENCIL_READ_ONLY_OPTIMAL. Output R8G8B8A8_UNORM is a storage
+       image in GENERAL. Preserve all layouts and write the entire output. */
+    uint64_t colour, depth, motion, output;
+    uint32_t width, height; /* input colour, after optional temporal pass */
+    uint32_t output_width, output_height, scene_width, scene_height;
+    float offset[2]; /* subpixel offsets in scene pixels, right/down */
+    uint64_t current, previous;
+    void *instance, *physical, *get_device_proc_addr; /* PFN_vkGetDeviceProcAddr */
+    uint64_t colour_image, depth_image, motion_image, output_image; /* VkImage */
+} ForgeVulkanFrame;
+typedef int32_t (*ForgeVulkanRecord)(void *context, const ForgeVulkanFrame *frame);
+enum ForgeVulkanStatus {
+    FORGE_VULKAN_DISABLED, FORGE_VULKAN_UNSUPPORTED, FORGE_VULKAN_BUSY,
+    FORGE_VULKAN_DECLINED, FORGE_VULKAN_APPLIED
+};
+typedef struct {
+    uint32_t size, version; /* sizeof(ForgeVulkanEffect), 1 */
+    ForgeVulkanRecord record;
+    void *context;
+    uint32_t status;
+} ForgeVulkanEffect;
+int32_t forge_renderer_present_vulkan(const ForgeWindowFrame *frame,
+        uint32_t world_width, uint32_t world_height, uint64_t hud_revision,
+        const uint8_t *code, uint32_t length, const uint8_t *foreground, const float params[16],
+        const ForgeTemporal *temporal, ForgeVulkanEffect *effect);
+int32_t forge_renderer_drain_vulkan(void);
 int32_t forge_renderer_capture(uint8_t *bgra, uint32_t width, uint32_t height);
 void forge_renderer_detach(void);
 /* One outstanding RGBA8 preview per device. A newer request supersedes it.

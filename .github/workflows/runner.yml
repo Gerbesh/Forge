@@ -49,14 +49,25 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers
+          sudo apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers vulkan-validationlayers
           echo "XDG_RUNTIME_DIR=$RUNNER_TEMP/xdg" >> "$GITHUB_ENV"
           mkdir -m 700 "$RUNNER_TEMP/xdg"
       - name: Build native libraries and portable C# host
         run: python -B tools/build_runner.py
-      - name: Check renderer binding and fallback on software Vulkan
+      - name: Compile HLSL to SPIR-V and run the native pass on software Vulkan
         if: runner.os == 'Linux'
-        run: dotnet run --project tests/Rendering -c Release -- --native-only
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/dxc"
+          curl --fail --location --retry 3 https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.10.2611/linux_dxc_2026_11_25.x86_x64.tar.gz -o "$RUNNER_TEMP/dxc.tar.gz"
+          echo "71ee050836a94a9086dd8dfae37c7aa82e7bec55743f4601c3c38d6fb648f005  $RUNNER_TEMP/dxc.tar.gz" | sha256sum --check
+          tar xzf "$RUNNER_TEMP/dxc.tar.gz" -C "$RUNNER_TEMP/dxc"
+          export FORGE_DXC="$RUNNER_TEMP/dxc/bin/dxc"
+          cargo build --manifest-path samples/vulkan-sharpen/Cargo.toml --release --locked
+          export WGPU_BACKEND=vulkan VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation
+          dotnet run --project tests/Rendering -c Release -- --native-only --vulkan-module "$PWD/samples/vulkan-sharpen/target/release/libforge_vulkan_sharpen.so" 2>&1 | tee "$RUNNER_TEMP/native.log"
+          grep -q 'Vulkan 2560x1440 100% TAA=True changed' "$RUNNER_TEMP/native.log"
+          if grep -E 'Validation Error|VUID-' "$RUNNER_TEMP/native.log"; then exit 1; fi
       - name: Build the external HLSL sample and check pixels on WARP
         if: runner.os == 'Windows'
         shell: pwsh

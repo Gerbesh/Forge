@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 
 // The optional sample is loaded only with an explicit absolute path. A
 // managed recorder can also inspect the borrowed ABI and decline the pass.
-internal static class Dx12Tests
+internal static class NativePassTests
 {
     [StructLayout(LayoutKind.Sequential)]
     struct Frame
@@ -17,12 +17,27 @@ internal static class Dx12Tests
     }
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate nint Create(float strength);
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int Record(nint context, in Frame frame);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int Record(nint context, nint frame);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void Destroy(nint context);
 
-    public static void Check(int w,int h,string library)
+    [StructLayout(LayoutKind.Sequential)]
+    struct VulkanFields
     {
-        var dx=FrameRenderer.Device.Contains("/ Dx12 /");
+        public nint Instance, Physical, GetProc;
+        public ulong Colour, Depth, Motion, Output;
+    }
+
+    public static void Check(int w,int h,string dxLibrary,string vkLibrary)
+    {
+        Exercise(w,h,dxLibrary,false);
+        Exercise(w,h,vkLibrary,true);
+    }
+
+    static void Exercise(int w,int h,string library,bool vk)
+    {
+        var api=vk?"Vulkan":"Dx12";
+        bool supported=FrameRenderer.Device.Contains("/ "+api+" /") &&
+            (OperatingSystem.IsWindows() || vk && OperatingSystem.IsLinux());
         var r=new FrameRenderer {
             Grade="""
                 let q=uv.x*900.+uv.y*310.;
@@ -46,19 +61,35 @@ internal static class Dx12Tests
         Frame seen=default;
         bool discard=true;
         int result=0;
-        Record recorder=(nint context,in Frame frame)=>
+        VulkanFields fields=default;
+        Record recorder=(context,address)=>
         {
-            seen=frame;
+            seen=Marshal.PtrToStructure<Frame>(address);
+            if(vk && seen.Size==Marshal.SizeOf<Frame>()+Marshal.SizeOf<VulkanFields>())
+                fields=Marshal.PtrToStructure<VulkanFields>(address+Marshal.SizeOf<Frame>());
             calls++;
-            slots|=1u<<(int)frame.Slot;
-            result=draw==null ? 0 : draw(context,in frame);
+            slots|=1u<<(int)seen.Slot;
+            result=draw==null ? 0 : draw(context,address);
             return discard ? 0 : result;
         };
         T Export<T>(string name) where T:Delegate =>
-            Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(module,"forge_sharpen_"+name));
+            Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(module,(vk?"forge_vulkan_sharpen_":"forge_sharpen_")+name));
+        NativePassStatus Status()
+        {
+            if(!vk && (NativePassStatus)r.LastDx12Status!=r.LastNativeStatus ||
+               vk && r.LastDx12Status!=Dx12Status.Disabled)
+                throw new Exception("Stale status on the other backend");
+            return r.LastNativeStatus;
+        }
+        void Attach(bool enabled)
+        {
+            var fn=enabled?Marshal.GetFunctionPointerForDelegate(recorder):0;
+            if(vk)r.VulkanEffect=new VulkanEffect(fn,ctx);
+            else r.Dx12Effect=new Dx12Effect(fn,ctx);
+        }
         void Require(bool ok,string detail)
         {
-            if(!ok)throw new Exception($"Native {FrameRenderer.Device} {w}x{h} {detail}, status={r.LastDx12Status}");
+            if(!ok)throw new Exception($"Native {FrameRenderer.Device} {w}x{h} {detail}, status={Status()}");
         }
         try
         {
@@ -70,13 +101,13 @@ internal static class Dx12Tests
                 ctx=Export<Create>("create")(1);
                 Require(ctx!=0,"sample initialization failed");
             }
-            var pass=new Dx12Effect(Marshal.GetFunctionPointerForDelegate(recorder),ctx);
+
             foreach(bool taa in new[]{false,true})
             foreach(int scale in new[]{67,100})
             {
                 int sw=w*scale/100,sh=h*scale/100;
                 r.TemporalReconstruction=taa;
-                r.Dx12Effect=default;
+                Attach(false);
                 void Render(byte[] target=null,bool measure=false)
                 {
                     r.Submit(sw,sh,camera);
@@ -91,25 +122,28 @@ internal static class Dx12Tests
                 }
                 if(taa)for(int n=0;n<11;n++)Render();
                 Render(original);
-                Require(r.LastDx12Status==Dx12Status.Disabled,"not disabled");
-                r.Dx12Effect=pass;
+                Require(Status()==NativePassStatus.Disabled,"not disabled");
+                Attach(true);
                 int prior=calls;
                 discard=true;
                 Render(pixels);
                 Require(original.AsSpan().SequenceEqual(pixels),"declined commands affected colour");
-                if(!dx)
+                if(!supported)
                 {
-                    Require(prior==calls && r.LastDx12Status==Dx12Status.Unsupported,"backend fallback");
+                    Require(prior==calls && Status()==NativePassStatus.Unsupported,"backend fallback");
                     continue;
                 }
-                Require(r.LastDx12Status==Dx12Status.Declined && calls==prior+1 &&
-                    seen.Size==Marshal.SizeOf<Frame>() && seen.Version==1 && seen.Slot<4 &&
+                Require(Status()==NativePassStatus.Declined && calls==prior+1 &&
+                    seen.Size==Marshal.SizeOf<Frame>()+(vk?Marshal.SizeOf<VulkanFields>():0) && seen.Version==1 && seen.Slot<4 &&
                     seen.Device!=0 && seen.Commands!=0 && seen.Depth!=0 && seen.Colour!=0 &&
                     seen.Output!=0 && seen.Colour!=seen.Output && (seen.Motion!=0)==taa &&
                     seen.Width==(taa?w:sw) && seen.Height==(taa?h:sh) && seen.SceneWidth==sw &&
                     seen.SceneHeight==sh && seen.OutputWidth==w && seen.OutputHeight==h &&
                     seen.Flags==(taa?1:0) && seen.Offset==r.SampleOffset &&
                     (seen.Current!=0)==taa && (seen.Previous!=0)==taa,"metadata or fallback mismatch");
+                if(vk)Require(fields.Instance!=0 && fields.Physical!=0 && fields.GetProc!=0 &&
+                    fields.Colour!=0 && fields.Depth!=0 && (fields.Motion!=0)==taa &&
+                    fields.Output!=0 && fields.Colour!=fields.Output,"missing Vulkan handles");
                 if(draw==null)continue;
                 Require(result==1,"provider declined the frame");
                 discard=false;
@@ -117,7 +151,7 @@ internal static class Dx12Tests
                 // Wait on a normal capture, not a drain, before asserting a free slot.
                 Render(pixels);
                 Render(pixels,true);
-                Require(r.LastDx12Status==Dx12Status.Applied,"provider not applied");
+                Require(Status()==NativePassStatus.Applied,"provider not applied");
                 Require(original.AsSpan(i,4).SequenceEqual(pixels.AsSpan(i,4)) &&
                     pixels[i]==255 && pixels[i+1]==0 && pixels[i+2]==255,"HUD moved or filtered");
                 int changed=0;
@@ -128,8 +162,8 @@ internal static class Dx12Tests
                     if(Math.Abs(pixels[p]-original[p])>=1)changed++;
                 }
                 Require(changed>w*h/50,$"effect did not change world pixels ({changed})");
-                Console.WriteLine($"DX12 {w}x{h} {scale}% TAA={taa} changed {changed} pixels, clean HUD");
-                r.Dx12Effect=default;
+                Console.WriteLine($"{api} {w}x{h} {scale}% TAA={taa} changed {changed} pixels, clean HUD");
+                Attach(false);
                 Render(pixels);
                 Require(original.AsSpan().SequenceEqual(pixels),"native pass contaminated history");
                 r.ReadPicking();
@@ -137,34 +171,34 @@ internal static class Dx12Tests
                 if(taa)
                 {
                     r.ResetMotionHistory();
-                    r.Dx12Effect=pass;
+                    Attach(true);
                     Render(pixels,true);
-                    Require(seen.Previous==0 && seen.Current!=0 && r.LastDx12Status==Dx12Status.Applied,
+                    Require(seen.Previous==0 && seen.Current!=0 && Status()==NativePassStatus.Applied,
                         "fresh TAA composition with native timing");
-                    r.DebugTemporal=true;r.Dx12Effect=pass;
+                    r.DebugTemporal=true;Attach(true);
                     prior=calls;
                     Render(pixels);
-                    Require(calls==prior && r.LastDx12Status==Dx12Status.Disabled,"debug override");
+                    Require(calls==prior && Status()==NativePassStatus.Disabled,"debug override");
                     r.DebugTemporal=false;
                 }
             }
-            if(dx && draw!=null)
+            if(supported && draw!=null)
             {
                 Require(slots==15,"not all four slots executed");
                 // Last frame deliberately has no Capture. Drain protects unload.
-                r.Dx12Effect=pass;
+                Attach(true);
                 r.Submit(w,h,camera);
                 r.Present(0);
             }
         }
         finally
         {
-            r.Dx12Effect=default;
-            FrameRenderer.DrainDx12();
+            Attach(false);
+            if(vk)FrameRenderer.DrainVulkan();else FrameRenderer.DrainDx12();
             if(ctx!=0)Export<Destroy>("destroy")(ctx);
             if(module!=0)NativeLibrary.Free(module);
             GC.KeepAlive(recorder);
         }
-        Console.WriteLine($"{w}x{h} native recording and fallback checks passed, {calls} callbacks");
+        Console.WriteLine($"{api} {w}x{h} native recording and fallback checks passed, {calls} callbacks");
     }
 }

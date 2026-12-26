@@ -2,8 +2,14 @@ use super::*;
 #[cfg(windows)]
 #[path = "dx12.rs"]
 mod dx12;
-#[cfg(windows)]
-pub(crate) use dx12::NativePass;
+#[cfg(any(windows, target_os = "linux"))]
+#[path = "native.rs"]
+mod native;
+#[cfg(any(windows, target_os = "linux"))]
+#[path = "vulkan.rs"]
+mod vulkan;
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) use native::NativePass;
 #[path = "temporal.rs"]
 mod temporal;
 #[path = "window_filter.rs"]
@@ -421,7 +427,7 @@ impl Gpu {
         hud_revision: u64,
         source_size: Option<(u32, u32)>,
         temporal: Option<&temporal::Frame>,
-        native: Option<&mut NativeEffect>,
+        native: Option<(Backend, &mut NativeEffect)>,
     ) -> Result<(), String> {
         let src = self
             .surface
@@ -569,27 +575,32 @@ impl Gpu {
             None
         };
         let colour = resolved.map_or(&screen.view, |r| &r.0.view);
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         let external: Option<&TextureView> = {
-            if let Some(effect) = native {
+            if let Some((_, effect)) = native {
                 effect.status = 1;
             }
             None
         };
-        #[cfg(windows)]
-        let external = if let Some(effect) = native {
+        #[cfg(any(windows, target_os = "linux"))]
+        let external = if let Some((backend, effect)) = native {
             if matches!(resolved, Some((_, Some(_)))) {
                 effect.status = 0;
                 None
-            } else if self.dx12.is_none() && self.adapter.get_info().backend != Backend::Dx12 {
+            } else if self
+                .native
+                .as_ref()
+                .map_or_else(|| self.adapter.get_info().backend, |p| p.backend)
+                != backend
+            {
                 effect.status = 1;
                 None
             } else {
-                if self.dx12.is_none() {
-                    self.dx12 = Some(NativePass::new(&self.device)?);
+                if self.native.is_none() {
+                    self.native = Some(NativePass::new(&self.device, backend)?);
                 }
-                let pass = self.dx12.as_mut().unwrap();
-                if pass.available() {
+                let pass = self.native.as_mut().unwrap();
+                if pass.available()? {
                     // A non-retained TAA pass may already have consumed the
                     // first timestamp. Do not send an empty query descriptor.
                     let start = writes.as_mut().and_then(|w| {
@@ -601,7 +612,7 @@ impl Gpu {
                         })
                     });
                     pass.run(
-                        dx12::Inputs {
+                        native::Inputs {
                             device: &self.device,
                             queue: &self.queue,
                             encoder: &mut encoder,
@@ -974,6 +985,80 @@ pub unsafe extern "C" fn forge_renderer_present_dx12(
     temporal: *const temporal::Frame,
     effect: *mut NativeEffect,
 ) -> i32 {
+    unsafe {
+        present_native(
+            frame,
+            source_width,
+            source_height,
+            revision,
+            code,
+            code_len,
+            front,
+            params,
+            temporal,
+            effect,
+            Backend::Dx12,
+        )
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn forge_renderer_drain_dx12() -> i32 {
+    drain_native(Backend::Dx12)
+}
+
+/// # Safety
+/// Same as present_temporal. effect must be null or a valid, writable v1
+/// descriptor. The trusted callback must obey forge_renderer.h.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn forge_renderer_present_vulkan(
+    frame: *const Frame,
+    source_width: u32,
+    source_height: u32,
+    revision: u64,
+    code: *const u8,
+    code_len: u32,
+    front: *const u8,
+    params: *const f32,
+    temporal: *const temporal::Frame,
+    effect: *mut NativeEffect,
+) -> i32 {
+    unsafe {
+        present_native(
+            frame,
+            source_width,
+            source_height,
+            revision,
+            code,
+            code_len,
+            front,
+            params,
+            temporal,
+            effect,
+            Backend::Vulkan,
+        )
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn forge_renderer_drain_vulkan() -> i32 {
+    drain_native(Backend::Vulkan)
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn present_native(
+    frame: *const Frame,
+    source_width: u32,
+    source_height: u32,
+    revision: u64,
+    code: *const u8,
+    code_len: u32,
+    front: *const u8,
+    params: *const f32,
+    temporal: *const temporal::Frame,
+    effect: *mut NativeEffect,
+    backend: Backend,
+) -> i32 {
     call(|gpu| unsafe {
         let native = effect.as_mut();
         if let Some(e) = native.as_deref()
@@ -981,8 +1066,9 @@ pub unsafe extern "C" fn forge_renderer_present_dx12(
                 || e.version != 1
                 || e.record.is_none())
         {
-            return Err("Invalid DX12 effect descriptor".into());
+            return Err("Invalid native effect descriptor".into());
         }
+        let native = native.map(|e| (backend, e));
         let f = frame.as_ref().ok_or("Missing frame")?;
         let temporal = temporal.as_ref();
         let source_size = Some((source_width, source_height));
@@ -1021,12 +1107,14 @@ pub unsafe extern "C" fn forge_renderer_present_dx12(
     })
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn forge_renderer_drain_dx12() -> i32 {
-    #[cfg(windows)]
+fn drain_native(_backend: Backend) -> i32 {
+    #[cfg(any(windows, target_os = "linux"))]
     {
         let mut gpu = crate::GPU.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(pass) = gpu.as_mut().and_then(|g| g.dx12.as_mut())
+        if let Some(pass) = gpu
+            .as_mut()
+            .and_then(|g| g.native.as_mut())
+            .filter(|p| p.backend == _backend)
             && let Err(e) = pass.drain()
         {
             crate::ERROR.set(crate::message(&e));
