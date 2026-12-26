@@ -19,7 +19,7 @@ EXPECTED={
 }
 
 
-def check_png(path,w,h):
+def check_png(path,w,h,min_values=31):
     data=Path(path).read_bytes()
     assert data[:8]==b'\x89PNG\r\n\x1a\n'
     pos=8
@@ -32,7 +32,7 @@ def check_png(path,w,h):
         elif name==b'IDAT':
             raw=zlib.decompress(chunk[4:])
             assert len(raw)==h*(w*4+1) and not any(raw[::w*4+1])
-            assert len(set(raw[1::101]))>30
+            assert len(set(raw[1::101]))>=min_values,path
         pos+=size+12
     assert pos==len(data)
 
@@ -84,6 +84,9 @@ def exercise(root,render):
     captures=[]
     assert '--shading' in call('design','--shading','unknown',*dest,ok=False)['error']
     assert '3D' in call('design','--shading','deferred','--project','orbit',ok=False)['error']
+    assert '--layers' in call('capture','--layers','bad',*dest,ok=False)['error']
+    assert '3D' in call('capture','--layers','all','--project','orbit',ok=False)['error']
+    assert 'color' in call('capture','--layers','all','--view','normals',*dest,ok=False)['error']
     if render:
         diagnostic,normal=[item['structuredContent'] for item in frames]
         assert diagnostic['design']['shading']=='deferred' and diagnostic['design']['view']=='light'
@@ -99,13 +102,17 @@ def exercise(root,render):
             assert pixel['id']==71 and pixel['tick']==300 and 0<pixel['depth']<1
             assert shot['design']['bloom'] and shot['streaming']['resident']<=7
             assert shot['design']['shading']=='forward' and shot['passesMs']['lighting']==-1
-            alt=call('capture','--width',w,'--height',h,'--light','dusk','--shading','deferred',*dest)
+            alt=call('capture','--width',w,'--height',h,'--light','dusk','--shading','deferred','--layers','all',*dest)
             check_png(alt['png'],w,h)
             assert alt['design']['shading']=='deferred' and alt['design']['bloom']
             assert (alt['passesMs']['lighting']>=0)==(alt['gpuMs']>=0)
             assert alt['worldHash']==shot['worldHash'] and alt['pixels']==shot['pixels']
             again=call('inspect','pixel',xy['x'],xy['y'],'--frame',alt['frame'],*dest)
             assert again['id']==pixel['id'] and again['depth']==pixel['depth']
+            assert again['position']==pixel['position'] and len(again['position'])==3
+            assert not pixel['surface'] and 0 <= again['surface']['peak']
+            for key in ('objects','depth','light','normals','sun','peak'):
+                check_png(alt['layers'][key],w,h,4)
             captures.append(dict(device=shot['device'],width=w,height=h,triangles=shot['triangles'],
                                  forward=shot['passesMs'],deferred=alt['passesMs']))
     return dict(platform=doctor['platform'],worlds=cases,branches=[26,19],tools=len(names),captures=captures)

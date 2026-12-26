@@ -10,7 +10,11 @@ namespace Forge;
 
 internal sealed partial class View
 {
-    [DllImport("forge_renderer")] static extern unsafe int forge_render_frame(uint w, uint h, Vertex* v, uint count, float* camera, byte* pixels, uint* ids, float* depth, float* light,uint flags,byte* grade,uint gradeLength);
+    [DllImport("forge_renderer")] static extern unsafe int forge_render_layers(uint w, uint h, Vertex* v, uint count,
+        float* camera, byte* pixels, uint* ids, float* depth, float* light, uint flags, byte* grade, uint gradeLength,
+        float* originScale, float* sun, float* points, uint pointCount, uint fixedCount, ulong revision, float* parameters,
+        uint texWidth, uint texHeight, byte* rgba, ulong textureRevision, void* transforms, uint transformCount,
+        float* lens, void* ranges, uint rangeCount, NormalVisibility* normals, DiffusePeak* lightMap);
     static readonly float[] Neutral = [1, 1, 1, 1, 1, 1, 1, 1];
     internal StudioDesign? Design { get; set; }
     public int Lod { get; private set; }
@@ -26,14 +30,20 @@ internal sealed partial class View
         focus = forge_gpu_pass_ms(6), lighting = forge_gpu_pass_ms(7) };
     public object? Streaming { get; private set; }
     public byte[] Bgra = []; public uint[] Ids = []; public float[] Depth = [];
+    internal NormalVisibility[] Normals = [];
+    internal DiffusePeak[] LightMap = [];
     public int Width, Height, Triangles;
     public Matrix4x4 Matrix;
-    public unsafe void Render(IGame game, int width, int height, uint selected = 0, float angle = 0, float zoom = 1, bool ids = true, bool depth = true, float elevation = 0)
+    public unsafe void Render(IGame game, int width, int height, uint selected = 0, float angle = 0, float zoom = 1, bool ids = true, bool depth = true, float elevation = 0, bool layers = false)
     {
         if (width is < 16 or > 4096 || height is < 16 or > 4096 || width * height > 12_000_000) throw new ArgumentOutOfRangeException(nameof(width));
         if (game.Flat && Design?.Overrides.Shading=="deferred")
             throw new InvalidDataException("Deferred lighting requires a 3D project");
         var n = width * height;
+        if (layers && (game.Flat || Design?.Mode != 0 || !ids || !depth))
+            throw new InvalidDataException("--layers all requires a 3D color capture");
+        Normals = layers ? new NormalVisibility[n] : [];
+        LightMap = layers ? new DiffusePeak[n] : [];
         if (Bgra.Length != n * 4) Bgra = new byte[n * 4];
         if (ids && Ids.Length != n) Ids = new uint[n];
         if (depth && Depth.Length != n) Depth = new float[n];
@@ -70,7 +80,10 @@ internal sealed partial class View
             uint flags=(uint)(Design?.Mode??0) | (game.Flat?256u:0u) | (Design?.Bloom==true?512u:0u) |
                 (Design?.Overrides.Shading=="deferred" ? 32768u : 0u);
             fixed (float* light = Design?.Lighting ?? Neutral) fixed(byte* effect=grade)
-                if (forge_render_frame((uint)width, (uint)height, v, (uint)count, (float*)&mat, px, ids ? map : null, depth ? z : null, light,flags,effect,(uint)grade.Length) != 0)
+            fixed (NormalVisibility* normals = Normals) fixed (DiffusePeak* hdr = LightMap)
+                if (forge_render_layers((uint)width, (uint)height, v, (uint)count, (float*)&mat, px,
+                    ids ? map : null, depth ? z : null, light, flags, effect, (uint)grade.Length,
+                    null, null, null, 0, 0, 0, null, 0, 0, null, 0, null, 0, null, null, 0, normals, hdr) != 0)
                     throw new InvalidOperationException(Marshal.PtrToStringUTF8(forge_renderer_error()));
         }
     }
@@ -101,10 +114,10 @@ internal record Layout(string Name, int X, int Y, int Width, int Height);
 internal record FrameOverlay(int Width, int Height, Action<string> Save);
 internal static class Frames
 {
-    public static object Capture(Session s, string root, int w, int h, StudioDesign design, float angle = 0, float zoom = 1, uint selected = 0)
+    public static object Capture(Session s, string root, int w, int h, StudioDesign design, float angle = 0, float zoom = 1, uint selected = 0, bool layers = false)
     {
         View view = new() { Design = design };
-        view.Render(s.Game, w, h, selected, angle, zoom);
+        view.Render(s.Game, w, h, selected, angle, zoom, layers: layers);
         return Store(s, root, s.Game, view, angle, zoom, selected, null, new(0, 0, w, h), []);
     }
     internal static object Store(Session s, string root, IGame game, View view, float angle, float zoom, uint selected,
@@ -124,7 +137,11 @@ internal static class Frames
         {
             var covered = Rectangle.Intersect(viewport, new Rectangle(b.X, b.Y, b.Width, b.Height));
             for (int y = covered.Top; y < covered.Bottom; y++)
-                Array.Clear(visible, (y - viewport.Top) * w + covered.Left - viewport.Left, covered.Width);
+            {
+                int start = (y - viewport.Top) * w + covered.Left - viewport.Left;
+                Array.Clear(visible, start, covered.Width);
+                if (view.Normals.Length != 0) Array.Clear(view.Normals, start, covered.Width);
+            }
         }
         var objects = new Dictionary<uint, object>(); var counts = new Dictionary<uint, (int n, long x, long y)>();
         for (int i = 0; i < visible.Length; i++)
@@ -148,6 +165,7 @@ internal static class Frames
             stream.Write(MemoryMarshal.AsBytes(visible.AsSpan()));
             stream.Write(MemoryMarshal.AsBytes(view.Depth.AsSpan()));
         }
+        var layers = view.Normals.Length == 0 ? null : FrameLayers.Write(path, view, visible);
         var common = new
         {
             frame = id,
@@ -168,6 +186,7 @@ internal static class Frames
             renderer = game.Flat?"2d":"3d",
             lod = view.Lod,
             png,
+            layers,
             device = View.Device,
             gpuMs = View.GPU,
             passesMs = View.Passes,
@@ -188,6 +207,10 @@ internal static class Frames
         int w = meta.GetProperty("width").GetInt32(), h = meta.GetProperty("height").GetInt32();
         if (x < 0 || y < 0 || x >= w || y >= h || w > 4096 || h > 4096) throw new ArgumentOutOfRangeException("pixel");
         var viewport = meta.TryGetProperty("viewport", out var vp) ? vp.Deserialize<Layout>(Wire.Json)! : new Layout("scene", 0, 0, w, h);
+        if (viewport.Width is < 1 or > 4096 || viewport.Height is < 1 or > 4096 ||
+            viewport.Width * viewport.Height > 12_000_000 || viewport.X < 0 || viewport.Y < 0 ||
+            viewport.X > w - viewport.Width || viewport.Y > h - viewport.Height)
+            throw new InvalidDataException("Invalid frame viewport");
         if (meta.TryGetProperty("ui", out var ui))
         {
             foreach (var item in ui.EnumerateArray())
@@ -200,12 +223,32 @@ internal static class Frames
         int u = x - viewport.X, v = y - viewport.Y;
         if (u < 0 || u >= viewport.Width || v < 0 || v >= viewport.Height)
             return new { frame, branch = meta.GetProperty("branch"), tick = meta.GetProperty("tick"), x, y, id = 0, observation = new { kind = "background" } };
-        using var stream = new BrotliStream(File.OpenRead(Path.Combine(path, "maps.br")), CompressionMode.Decompress);
-        int at = v * viewport.Width + u; var bytes = new byte[checked(viewport.Width * viewport.Height * 4)];
-        stream.ReadExactly(bytes);
-        uint key = BitConverter.ToUInt32(bytes, at * 4);
-        stream.ReadExactly(bytes);
-        float depth = BitConverter.ToSingle(bytes, at * 4);
+        uint key;
+        float depth;
+        object? surface = null;
+        if (meta.TryGetProperty("layers", out var layers) && layers.ValueKind == JsonValueKind.Object)
+        {
+            if (layers.GetProperty("version").GetInt32() != 1) throw new InvalidDataException("Unknown frame layer version");
+            (key, depth, surface) = FrameLayers.Read(path, viewport, u, v);
+        }
+        else
+        {
+            using var stream = new BrotliStream(File.OpenRead(Path.Combine(path, "maps.br")), CompressionMode.Decompress);
+            int at = v * viewport.Width + u; var bytes = new byte[checked(viewport.Width * viewport.Height * 4)];
+            stream.ReadExactly(bytes);
+            key = BitConverter.ToUInt32(bytes, at * 4);
+            stream.ReadExactly(bytes);
+            depth = BitConverter.ToSingle(bytes, at * 4);
+        }
+        float[]? position = null;
+        if ((key != 0 || surface != null) && doc.TryGetProperty("matrix", out var matrix))
+        {
+            if (!Matrix4x4.Invert(matrix.Deserialize<Matrix4x4>(Wire.Json), out var inverse))
+                throw new InvalidDataException("Captured camera is singular");
+            var p = Vector4.Transform(new Vector4(2 * (u + .5f) / viewport.Width - 1,
+                1 - 2 * (v + .5f) / viewport.Height, depth, 1), inverse);
+            position = [p.X / p.W, p.Y / p.W, p.Z / p.W];
+        }
         return new
         {
             frame,
@@ -215,7 +258,9 @@ internal static class Frames
             y,
             id = key,
             depth,
-            observation = key == 0 ? (object)new { kind = "background" } : doc.GetProperty("objects").GetProperty(key.ToString())
+            position,
+            surface,
+            observation = key == 0 ? (object)new { kind = surface == null ? "background" : "unassigned" } : doc.GetProperty("objects").GetProperty(key.ToString())
         };
     }
 }

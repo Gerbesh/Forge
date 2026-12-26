@@ -12,7 +12,8 @@ import uuid
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "out" / "cli" / "forge.exe"
 DEPOT = ROOT / "samples" / "depot"
-SIZE = (1920, 1080)
+SIZE = tuple(map(int, os.getenv("FORGE_QA_RESOLUTION","1920x1080").split("x")))
+assert SIZE in ((1920,1080),(2560,1440))
 
 
 def call(tool, **arguments):
@@ -94,6 +95,7 @@ def main():
         "invalid shading": call("capture", shading="other"),
         "invalid view": call("capture", view="unknown"),
         "invalid bloom": call("capture", bloom=True),
+        "invalid layers": call("capture", layers="off"),
         "ambiguous": call("fork", name="test", point="p", tick=1),
     }
     send = call("command", action="dispatch", expected=0, id="first")
@@ -108,7 +110,7 @@ def main():
         "save": call("snapshot", name="blocked"),
         "normals": call("capture", width=SIZE[0], height=SIZE[1],
                         shading="deferred", view="normals", bloom="on"),
-        "frame": call("capture", width=SIZE[0], height=SIZE[1]),
+        "frame": call("capture", width=SIZE[0], height=SIZE[1], layers="all"),
     })
     catalog = {tool["name"] for tool in first["catalog"]["result"]["tools"]}
     assert catalog == {"forge_" + name for name in (
@@ -137,6 +139,12 @@ def main():
     assert frame["worldHash"] == blocked["hash"] and frame["branch"] == "A"
     assert (frame["width"], frame["height"]) == SIZE and frame["triangles"] > 0
     png = Path(frame["png"])
+    layers = frame["layers"]
+    assert not normals["layers"] and layers["version"] == 1
+    assert Path(layers["archive"]).is_file() and layers["near"] < layers["far"]
+    for name in ("objects", "depth", "normals", "light", "sun", "peak"):
+        with Path(layers[name]).open("rb") as stream:
+            assert struct.unpack(">II", stream.read(24)[16:]) == SIZE
     assert png.resolve().is_relative_to(state.resolve())
     with png.open("rb") as stream:
         header = stream.read(24)
@@ -155,7 +163,7 @@ def main():
         "finish": call("simulate", ticks=56),
         "pair": call("compare",left="A",right="B"),
         "design": call("design"),
-        "board": call("capture_ui",width=1920,height=1080),
+        "board": call("capture_ui",width=SIZE[0],height=SIZE[1], layers="all"),
         "old courier": pixel(7), "old crate": pixel(18),
         "outside frame": call("inspect_pixel", frame=frame["frame"], x=SIZE[0], y=0),
         "unknown": call("inspect_pixel", frame="expired", x=1, y=1),
@@ -178,10 +186,24 @@ def main():
     assert pair["left"]["score"]==0 and pair["right"]["score"]==1 and pair["commonInputs"]==1
     assert value(second,"design")["hash"]==finished["hash"]
     assert len(value(second,"board")["ui"])>=10
+    board = value(second, "board")
+    assert board["layers"]["width"] == board["viewport"]["width"] < SIZE[0]
+    toolbar = board["ui"][0]
+    actor = board["pixels"]["7"]
+    def on_board(point):
+        return call("inspect_pixel", frame=board["frame"], x=point["x"], y=point["y"])
+    ui = exchange(session, {"toolbar": on_board(toolbar), "actor": on_board(actor)})
+    assert value(ui,"toolbar")["observation"]["kind"] == "ui" and "surface" not in value(ui,"toolbar")
+    board_actor = value(ui,"actor")
+    assert board_actor["id"] == 7 and board_actor["surface"] and board_actor["tick"] == 96
     for name, entity in (("old courier", 7), ("old crate", 18)):
         hit = value(second, name)
         assert hit["branch"] == "A" and hit["tick"] == 40 and hit["id"] == entity
         assert 0 < hit["depth"] < 1 and hit["frame"] == frame["frame"]
+        surface = hit["surface"]
+        assert abs(sum(v*v for v in surface["normal"]) - 1) < .02
+        assert len(surface["rgb"]) == len(surface["diffuse"]) == 3 and surface["peak"] >= 0
+        assert all(abs(a-b) < 2.5 for a,b in zip(hit["position"],hit["observation"]["position"],strict=True))
     assert value(second, "old courier")["observation"] == courier
     assert value(second, "old crate")["observation"]["blocking"] == 7
     assert value(second, "original")["hash"] == blocked["hash"]

@@ -151,11 +151,14 @@ python tools/build.py --player
 .\forge.cmd capture --ui --pose --zoom 198 --project samples/depot --session pose
 .\forge.cmd capture --view normals --project samples/depot --session pose
 .\forge.cmd capture --shading deferred --view light --project samples/depot --session pose
+.\forge.cmd capture --layers all --project samples/depot --session pose
 ```
 
 Для 3D доступны `--shading forward` (по умолчанию) и `--shading deferred`. В последнем режиме движок сначала выбирает видимую поверхность, затем рассчитывает свет. [Замеры GPU](native/renderer/README.md#отложенное-освещение) показывают, как результат зависит от числа перекрытий и ламп.
 
 В MCP запрос `forge_capture` принимает дополнительные параметры `shading` (`forward`, `deferred`), `view` (`color`, `normals`, `depth`, `ao`, `light`) и `bloom` (`on`, `off`). Они меняют только запрошенный кадр. В ответе `design` содержит выбранный режим, а `passesMs.lighting` показывает затраты на отдельный проход освещения, если доступны метки GPU.
+
+Для разбора пересвета запросите `--layers all` у цветного кадра 3D или передайте `{"layers":"all"}` в `forge_capture` либо `forge_capture_ui`. [Слои кадра](managed/Forge.Runner/README.md#слои-кадра) показывают объекты, глубину, нормали, видимость солнца, рассеянное освещение и превышение яркости. В Studio итоговый PNG с `--ui` включает панели, а размеры и начало координат карт сцены указаны в `viewport`. Для `inspect pixel` всегда используйте координаты итогового кадра.
 
 В обычном цветовом режиме Studio клавиша **F4** переключает свечение ярких поверхностей. Параметр `bloom` в `ui/order.json` включает его для проекта, для отдельного запуска можно передать `--bloom on` или `--bloom off`. Эффект включён у трамвая. Диагностические виды пропускают его вычисление.
 

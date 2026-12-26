@@ -23,6 +23,10 @@ internal sealed class Args
     }
     public string? Get(string s) => flags.GetValueOrDefault("--" + s);
     public bool Has(string s) => flags.ContainsKey("--" + s);
+    public bool Layers => Get("layers") switch
+    {
+        null => false, "all" => true, _ => throw new ArgumentException("Expected --layers all")
+    };
     public int Int(string s, int fallback) => Get(s) is string v ? int.Parse(v, CultureInfo.InvariantCulture) : fallback;
     public long? Number(string s) => Get(s) is string v ? long.Parse(v, CultureInfo.InvariantCulture) : null;
 }
@@ -53,7 +57,7 @@ internal static class Program
             Console.OutputEncoding = new UTF8Encoding(false);
             Console.InputEncoding = new UTF8Encoding(false);
             var cfg = new Args(args);
-            if (cfg.Op == "help") return Print(new { engine = "Forge", commands = Commands.Concat(["ui-check", "video [--ui] [--from N --to N]", "support preview | save | replay FILE [--inputs]", "support review | export --confirm DIGEST [--inputs] [--edition-step N] | verify FILE", "design", "reload --live [--undo]", "compare A B", "capture --ui [--route] [--compare]"]), options = new[] { "--project PATH", "--session NAME", "--locale ru|en", "--light day|dusk|night", "--view color|normals|depth|ao|light", "--bloom on|off", "--shading forward|deferred", "--navigation bfs|astar" } });
+            if (cfg.Op == "help") return Print(new { engine = "Forge", commands = Commands.Concat(["ui-check", "video [--ui] [--from N --to N]", "support preview | save | replay FILE [--inputs]", "support review | export --confirm DIGEST [--inputs] [--edition-step N] | verify FILE", "design", "reload --live [--undo]", "compare A B", "capture --ui [--route] [--compare]"]), options = new[] { "--project PATH", "--session NAME", "--locale ru|en", "--light day|dusk|night", "--view color|normals|depth|ao|light", "--layers all", "--bloom on|off", "--shading forward|deferred", "--navigation bfs|astar" } });
             if (cfg.Op == "doctor") return Print(new
             {
                 engine = "0.4.0",
@@ -188,7 +192,7 @@ internal sealed partial class Host(Project p, Session s, string state, string fi
 #else
                 if (a.Has("ui")) throw new NotSupportedException("UI captures require Forge Studio on Windows");
 #endif
-                return Frames.Capture(s, state, w, h, p.Design.ForCapture(a), a.Int("angle", 0) * MathF.PI / 180, Math.Clamp(a.Int("zoom", 100), 30, 400) / 100f);
+                return Frames.Capture(s, state, w, h, p.Design.ForCapture(a), a.Int("angle", 0) * MathF.PI / 180, Math.Clamp(a.Int("zoom", 100), 30, 400) / 100f, layers: a.Layers);
             case "context": return ProjectGraph.Context(p.Root, s.Game, s.Branch, a[1]);
             case "validate": return ProjectGraph.Validate(p.Root);
             case "profile": case "benchmark": return Profile.Run(p, s, a);

@@ -9,7 +9,7 @@ internal sealed partial class Player
     const int Ink = 0xEAF3F6, Quiet = 0xA7BEC9, Sun = 0xFFB05D, Deep = 0x0C1922, Line = 0x28414E, Slate = 0x1D3442;
     static Color Rgb(int n) => Color.FromArgb(n >> 16, n >> 8 & 255, n & 255);
     readonly List<Layout> elements = [];
-    void PaintBoard(Graphics g, int w, int h, bool readDepth = false)
+    void PaintBoard(Graphics g, int w, int h, bool readDepth = false, bool layers = false)
     {
         int accent = Design.Accent;
         bool dev = host != null;
@@ -21,7 +21,7 @@ internal sealed partial class Player
         if (refresh || dest != viewport || readDepth)
         {
             viewport = dest;
-            view.Render(World, dest.Width, dest.Height, selected, angle, zoom, true, readDepth);
+            view.Render(World, dest.Width, dest.Height, selected, angle, zoom, true, readDepth, layers: layers);
             refresh = false;
         }
         view.Draw(g, dest);

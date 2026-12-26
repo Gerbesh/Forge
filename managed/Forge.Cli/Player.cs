@@ -70,9 +70,9 @@ internal sealed partial class Player : Form
             }
             if (a.Op == "capture" && a.Get("branch") is null && !a.Has("camera") && !a.Has("width") && !a.Has("height"))
             {
-                if (a.Has("ui")) return CaptureBoard(host, ClientSize.Width, ClientSize.Height);
+                if (a.Has("ui")) return CaptureBoard(host, ClientSize.Width, ClientSize.Height, a.Layers);
                 var current = new View() { Design = Design.ForCapture(a) };
-                current.Render(World, 1920, 1080, selected, angle, zoom);
+                current.Render(World, 1920, 1080, selected, angle, zoom, layers: a.Layers);
                 return Frames.Store(session, host.State, World, current, angle, zoom, selected, null, new(0, 0, 1920, 1080), []);
             }
             var r = host.Execute(a); if (a.Op is "command" or "simulate" or "fork" or "switch") { ToLive(); paused = true; Changed(); }
@@ -274,13 +274,13 @@ internal sealed partial class Player : Form
             showPose = a.Has("pose"),
             showComparison = a.Has("compare")
         };
-        return player.CaptureBoard(h, w, height);
+        return player.CaptureBoard(h, w, height, a.Layers);
     }
-    object CaptureBoard(Host h, int w, int height)
+    object CaptureBoard(Host h, int w, int height, bool layers)
     {
         using var bmp = new Bitmap(w, height);
         using var g = Graphics.FromImage(bmp);
-        PaintBoard(g, w, height, true);
+        PaintBoard(g, w, height, true, layers);
         var overlay = new FrameOverlay(bmp.Width,bmp.Height,path => bmp.Save(path,System.Drawing.Imaging.ImageFormat.Png));
         return Frames.Store(session, h.State, World, view, angle, zoom, selected, overlay, viewport, elements.ToArray());
     }
