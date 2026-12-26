@@ -47,6 +47,8 @@ def pack(directory, destination):
         if not re.fullmatch(r"[a-zA-Z0-9_-]+", meta[key]):
             raise ValueError(f"Invalid {key} identifier")
     result = {k: meta[k] for k in ("frame", "tick", "session", "branch", "width", "height", "pixels")}
+    if isinstance(meta.get("context"), dict):
+        result["sourceVersion"] = meta["context"].get("sourceVersion")
     result.update(objects=doc["objects"], inverse=inverse(doc["matrix"]), ui=meta.get("ui", []),
                   viewport=vp, mask=bool(layers.get("hasHud")), strips=[], images={})
     for name in LAYERS:
@@ -71,14 +73,40 @@ def pack(directory, destination):
     return result
 
 
-def build(directories, output, entity=None):
+def sources(paths, frames):
+    """Only import compact context rows from the same indexed build as every frame."""
+    result = {}
+    for path in paths:
+        doc = json.loads(Path(path).read_bytes())
+        reports = [doc] if doc.get("mode") == "--context" else doc.get("context", {}).values()
+        before = len(result)
+        for report in reports:
+            if report.get("mode") != "--context":
+                continue
+            version = report["version"]
+            if not re.fullmatch(r"[A-F0-9]{64}", version) or any(f.get("sourceVersion") != version for f in frames):
+                raise ValueError("Source version does not match all frames")
+            key = report["query"]
+            row, = report["entities"]
+            if not key or key != row["key"] or key in result:
+                raise ValueError("Invalid or duplicate source key")
+            result[key] = dict(definition=row["definition"], links=row["links"], traces=row["traces"],
+                               locations=row["locations"], count=row["dependencyCount"],
+                               gaps=report["gapCount"], selection=report["testSelection"])
+        if len(result) == before:
+            raise ValueError("No compact source context")
+    return result
+
+
+def build(directories, output, entity=None, contexts=()):
     if not directories or output.suffix.lower() != ".html":
         raise ValueError("Expected at least one frame and an HTML output path")
     if output.exists():
         raise FileExistsError(output)
     frames = [pack(Path(d).resolve(), output.parent) for d in directories]
     template = Path(__file__).with_suffix(".html").read_text(encoding="utf-8")
-    data = json.dumps(dict(frames=frames, entity=entity, rows=ROWS), allow_nan=False, separators=(",", ":"))
+    data = json.dumps(dict(frames=frames, entity=entity, rows=ROWS, sources=sources(contexts, frames)),
+                      allow_nan=False, separators=(",", ":"))
     # Frame data is not markup. Escape even a literal closing script tag in game state.
     output.parent.mkdir(exist_ok=True, parents=True)
     with output.open("x", encoding="utf-8") as file:
@@ -90,6 +118,7 @@ if __name__ == "__main__":
     parser.add_argument("frames", type=Path, nargs="+", help="Directories containing frame.json and layers.zip")
     parser.add_argument("--output", type=Path, required=True, help="New local .html file")
     parser.add_argument("--entity", help="Initially select the observation with this entity key")
+    parser.add_argument("--context", type=Path, action="append", default=[], help="Versioned impact --context report")
     args = parser.parse_args()
-    build(args.frames, args.output.resolve(), args.entity)
+    build(args.frames, args.output.resolve(), args.entity, args.context)
     print(args.output.resolve())

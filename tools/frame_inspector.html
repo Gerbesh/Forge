@@ -18,7 +18,7 @@ small{font-size:13px}#scene{position:relative;background:#080e15;cursor:crosshai
 img{position:absolute;display:block;user-select:none}#marker{position:absolute;pointer-events:none;width:24px;height:24px;border:2px solid white;box-shadow:0 0 0 2px #071016,0 1px 5px 3px #10182266;border-radius:50%;transform:translate(-50%,-50%)}
 #marker:after{position:absolute;content:"";background:white;border:1px solid black;border-radius:50%;width:4px;height:4px;left:7px;top:7px}
 footer{margin-top:12px;justify-content:space-between;font-size:14px}
-aside{border-radius:11px;background:#19212b;border:1px solid #334053;padding:18px;min-width:0;align-self:start;max-height:calc(100vh - 106px);overflow:auto}
+aside{border-radius:11px;background:#19212b;border:1px solid #334053;padding:18px;min-width:0;align-self:start;max-height:calc(100vh - 122px);overflow:auto;scrollbar-color:#506477 #19212b;scrollbar-width:thin}
 aside select{width:100%;margin:12px 0 15px}h2{font-weight:600;overflow-wrap:anywhere}
 dl{display:grid;grid-template-columns:fit-content(45%) minmax(0,1fr);gap:8px 14px;margin:12px 0}
 dt,dd{margin:0;overflow-wrap:anywhere}dd{text-align:right;font-variant-numeric:tabular-nums}
@@ -26,6 +26,10 @@ dt,dd{margin:0;overflow-wrap:anywhere}dd{text-align:right;font-variant-numeric:t
 details,section+section{border-top:1px solid #344051;margin-top:13px;padding-top:10px}
 pre,code{overflow-wrap:anywhere;white-space:pre-wrap;font:13px/1.45 Consolas,monospace;color:#c7e4f2}
 code{display:block;background:#10151c;padding:11px;border-radius:6px;user-select:all;margin-top:14px}
+#source small{display:block;margin:6px 0;overflow-wrap:anywhere}
+#source details{margin:5px 0;padding:0;border:0}
+#source summary{color:#8ce5c5;overflow-wrap:anywhere;padding:4px 0}
+#source pre{margin:4px 0 10px;padding:8px 10px;border-left:2px solid #588f89;background:#10151c}
 #swatch{display:inline-block;width:13px;height:13px;border-radius:3px;vertical-align:-1px;margin-right:6px;border:1px solid #ecf0f544}
 @media(max-width:950px){main{grid-template-columns:1fr}aside{max-height:none}#views{margin-left:0}}
 </style>
@@ -47,6 +51,7 @@ code{display:block;background:#10151c;padding:11px;border-radius:6px;user-select
   <select id="entities"></select>
   <div role="status" id="notice"></div>
   <section><h2 id="title"></h2><dl id="actor"></dl></section>
+  <section hidden id="source"></section>
   <section><h2>Поверхность</h2><dl id="surface"></dl></section>
   <details><summary>Наблюдение игры</summary><pre id="observation"></pre></details>
   <code id="command" title="Запустите из корня проекта"></code>
@@ -56,7 +61,7 @@ code{display:block;background:#10151c;padding:11px;border-radius:6px;user-select
 <script>
 "use strict";
 const $=id=>document.getElementById(id);
-const {frames,entity,rows}=JSON.parse($("payload").textContent);
+const {frames,entity,rows,sources}=JSON.parse($("payload").textContent);
 $("payload").remove();
 const layers={color:"Кадр",objects:"Объекты",depth:"Глубина",normals:"Нормали",light:"Свет",sun:"Солнце",peak:"Яркость"};
 let frame, layer="color", selected, x=0,y=0, request=0, cached;
@@ -91,9 +96,37 @@ function showLayer(name){
   width:100*r.width/frame.width+"%",height:100*r.height/frame.height+"%"});
  img.src=frame.images[name];img.alt=layers[name];
 }
+function sourceContext(obs){
+ const key=obs.sourceKey??obs.role??obs.entity;
+ if(typeof key!=="string"||!Object.hasOwn(sources,key))return;
+ const info=sources[key], box=$("source");
+ const append=(parent,tag,text)=>{
+  const el=document.createElement(tag);el.textContent=text;parent.append(el);return el;
+ };
+ const group=(title,body,expanded=false)=>{
+  const section=append(box,"details","");section.open=expanded;
+  append(section,"summary",title);append(section,"pre",body);
+ };
+ box.hidden=false;
+ append(box,"h2","Связи в исходниках");
+ append(box,"small",info.definition+" · "+info.count+" файлов · "+frame.sourceVersion.slice(0,10));
+ for(const [path,route] of Object.entries(info.traces)){
+  const body=route.map(p=>p.symbol?p.symbol+" · "+p.file+":"+p.line:p.file).join("\n↓ ");
+  group(path,body);
+ }
+ const names=new Map(Object.entries({systems:"Логика",model:"Модель",animation:"Анимация",saves:"Сохранения",
+  ui:"Интерфейс",localization:"Переводы",tests:"Проверки",screen:"Экраны"}));
+ for(const [kind,refs] of Object.entries(info.links)){
+  const body=refs.map(ref=>ref+(Object.hasOwn(info.locations,ref)?" · "+info.locations[ref].join(", "):"")).join("\n");
+  if(body)group(names.get(kind)||kind,body);
+ }
+ const note=info.selection==="runFullSuite"?"Нужен полный прогон":"Подобраны первичные проверки";
+ append(box,"small",note+" · Неполных связей в индексе — "+info.gaps);
+}
 function clearPoint(){
  ++request;
  $("marker").hidden=true;
+ $("source").hidden=true;$("source").replaceChildren();
  for(const name of ["pixel","title","notice","actor","surface","observation","command"])$(name).replaceChildren();
 }
 function choose(i){
@@ -180,6 +213,7 @@ async function pick(px,py){
   if(typeof obs.reason==="string")add("actor","Причина",obs.reason);
   if(obs.bounds)add("actor","Размер",obs.bounds.width+" × "+obs.bounds.height);
   add("actor","Источник",obs.source);
+  sourceContext(obs);
   if(!$("surface").children.length)add("surface","Слой",obs.kind==="ui"?"Интерфейс":"Фон");
  }catch(error){if(token===request)$("notice").textContent=error.message;}
 }

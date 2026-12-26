@@ -56,6 +56,31 @@ class InspectorTests(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             viewer.build([self.frame], self.out)
 
+    def test_context_requires_matching_versions_and_escapes_text(self):
+        path = self.out.parent / "source.json"
+        row = dict(key=self.actor, definition="catalog/actor.json", traces={}, locations={},
+                   links={"tests": [self.actor]}, dependencyCount=3)
+        doc = dict(version="A"*64, mode="--context", query=self.actor, entities=[row],
+                   gapCount=1, testSelection="runFullSuite", extra="do not embed")
+        path.write_text(json.dumps(doc))
+        for context in ({}, {"sourceVersion": "B"*64}):
+            self.meta["context"] = context
+            self.write_frame()
+            with self.assertRaisesRegex(ValueError, "Source version"):
+                viewer.build([self.frame], self.out, contexts=[path])
+            self.assertFalse(self.out.exists())
+        self.meta["context"] = {"sourceVersion": doc["version"]}
+        self.write_frame()
+        with self.assertRaisesRegex(ValueError, "duplicate source"):
+            viewer.build([self.frame], self.out, contexts=[path, path])
+        path.write_text(json.dumps({"context": {self.actor: doc, "file": {"mode": "--file"}}}))
+        viewer.build([self.frame], self.out, contexts=[path])
+        text = self.out.read_text(encoding="utf-8")
+        self.assertNotIn(self.actor, text)
+        self.assertNotIn("do not embed", text)
+        data = json.loads(text.split('id="payload">')[1].split("</script>")[0])
+        self.assertEqual(data["sources"][self.actor]["links"]["tests"], [self.actor])
+
     def test_no_hud(self):
         self.meta["layers"]["hasHud"] = False
         self.write_frame()
