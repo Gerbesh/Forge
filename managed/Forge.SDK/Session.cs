@@ -62,21 +62,26 @@ public sealed class Kernel : SafeHandleZeroOrMinusOneIsInvalid
 }
 
 // One session has one writer. All calls, including UI actions, run on the same thread.
-public sealed class Session : IDisposable
+public sealed class Session(Func<IGame> create, string contract, string name, int hz, int seed, string? file = null)
+    : Timeline<IGame>(create, contract, name, hz, seed, file);
+
+/// <summary>Native command log and branch history over a game-owned simulation.
+/// A headless host does not need to implement scene geometry, picking or UI.</summary>
+public class Timeline<T> : IDisposable where T : class, ISimulation
 {
     readonly Kernel core = new();
-    Func<IGame> create;
+    Func<T> create;
     string contract;
     public string Contract => contract;
     public string Name { get; }
     public string Branch { get; private set; } = "A";
-    public IGame Game { get; private set; }
+    public T Game { get; private set; }
     public int Hz { get; }
     public long Revision { get; private set; }
     public int Seed { get; }
     public bool Dirty { get; private set; }
     public string? Rejection { get; private set; }
-    public Session(Func<IGame> create, string contract, string name, int hz, int seed, string? file = null)
+    public Timeline(Func<T> create, string contract, string name, int hz, int seed, string? file = null)
     {
         this.create = create; this.contract = contract; Name = name; Hz = hz; Seed = seed;
         Game = create();
@@ -110,9 +115,9 @@ public sealed class Session : IDisposable
     public JsonElement Head()=>core.Call(new {op="head",branch=Branch});
     // Replace a module only after both restore paths and every saved point agree.
     // The existing timeline stays authoritative, including its pending command queue.
-    public void Rebind(Func<IGame> factory,string version,Action<IGame> verify,string? file=null)
+    public void Rebind(Func<T> factory,string version,Action<T> verify,string? file=null)
     {
-        using var candidate=new Session(factory,version,Name,Hz,Seed);
+        using var candidate=new Timeline<T>(factory,version,Name,Hz,Seed);
         candidate.core.Call(new{op="load",value=Dump()});
         foreach (var b in List().EnumerateArray())
         {
@@ -150,7 +155,7 @@ public sealed class Session : IDisposable
         Revision=result.GetProperty("revision").GetInt64(); Dirty=true;
         return result;
     }
-    static string? Run(IGame game,JsonElement plan)
+    static string? Run(T game,JsonElement plan)
     {
         string? rejection=null;
         foreach(var cmd in plan.GetProperty("commands").EnumerateArray())
@@ -191,7 +196,7 @@ public sealed class Session : IDisposable
     {
         var result=core.Call(new {op="snapshot",branch=Branch,name,data=Game.Save(),rejection=Rejection});Dirty=true;return result;
     }
-    IGame Restore(JsonElement plan,out string? rejection)
+    T Restore(JsonElement plan,out string? rejection)
     {
         var b=plan.GetProperty("base");
         var game=create();game.Restore(b.GetProperty("data").GetBytesFromBase64());
@@ -199,7 +204,7 @@ public sealed class Session : IDisposable
         rejection=Run(game,plan)??b.GetProperty("rejection").GetString();
         return game;
     }
-    public IGame Read(string branch,long? tick=null,string? point=null,bool cold=false) =>
+    public T Read(string branch,long? tick=null,string? point=null,bool cold=false) =>
         Restore(core.Call(new {op="plan",branch,tick,point,cold}),out _);
     public void Switch(string branch)
     {

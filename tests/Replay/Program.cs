@@ -27,6 +27,7 @@ internal static partial class Program
         object navigation;
         try
         {
+            SimulationOnly(scratch.FullName);
             Persistence(scratch.FullName, expected);
             Branches(scratch.FullName, expected);
             navigation = NavigationChecks(scratch.FullName);
