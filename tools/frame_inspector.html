@@ -16,6 +16,19 @@ button:hover,select:hover{border-color:#9bb2cb}button[aria-pressed=true]{color:#
 #views{margin-left:auto}#views button{min-width:40px}#step,footer,dt,small,summary{color:#a7bacd}
 small{font-size:13px}#scene{position:relative;background:#080e15;cursor:crosshair;outline-offset:3px;overflow:hidden;border-radius:8px}
 img{position:absolute;display:block;user-select:none}#marker{position:absolute;pointer-events:none;width:24px;height:24px;border:2px solid white;box-shadow:0 0 0 2px #071016,0 1px 5px 3px #10182266;border-radius:50%;transform:translate(-50%,-50%)}
+#scene{touch-action:none;user-select:none}
+#outline{position:absolute;pointer-events:none;border:1px solid #a2ffde;outline:1px solid #073c37;box-shadow:0 0 0 100vmax #03112155}
+#dimensions{position:absolute;right:12px;bottom:12px;background:#082a32;color:#a2ffde;padding:5px 10px;border-radius:4px;font-variant-numeric:tabular-nums;pointer-events:none}
+#area{padding-bottom:14px;border-bottom:1px solid #344051;margin-bottom:16px}
+#area .row{justify-content:space-between}
+#area-title{color:#8ce5c5}
+#clear{font-size:13px;padding:4px 10px}
+#counts{color:#b9cddd;display:block;margin:4px 0 10px}
+#area details{margin:4px 0 0;padding:0;border:0}
+#hits{display:grid;gap:4px;max-height:168px;overflow:auto;scrollbar-width:thin}
+#hits button{display:flex;align-items:center;text-align:left;justify-content:space-between;gap:8px;padding:6px 10px;font-size:14px}
+#hits button[aria-pressed=true] small{color:#154d43}
+#hits span{overflow-wrap:anywhere;min-width:0}#hits small{white-space:nowrap;font-variant-numeric:tabular-nums}
 #marker:after{position:absolute;content:"";background:white;border:1px solid black;border-radius:50%;width:4px;height:4px;left:7px;top:7px}
 footer{margin-top:12px;justify-content:space-between;font-size:14px}
 aside{border-radius:11px;background:#19212b;border:1px solid #334053;padding:18px;min-width:0;align-self:start;max-height:calc(100vh - 122px);overflow:auto;scrollbar-color:#506477 #19212b;scrollbar-width:thin}
@@ -41,12 +54,19 @@ code{display:block;background:#10151c;padding:11px;border-radius:6px;user-select
 <main>
  <article>
   <nav id="layers" aria-label="Слои кадра"></nav>
-  <div id="scene" tabindex="0" aria-label="Выбор пикселя мышью или стрелками">
-    <img alt="Кадр игры" draggable="false" id="picture"><div id="marker" hidden></div>
+  <div id="scene" tabindex="0" aria-label="Выбор пикселя и области" aria-describedby="hint">
+    <img alt="Кадр игры" draggable="false" id="picture">
+    <div id="outline" hidden></div><span id="dimensions" hidden></span><div id="marker" hidden></div>
   </div>
-  <footer><span>Выберите точку мышью. Стрелки сдвигают её на пиксель.</span><span id="pixel"></span></footer>
+  <footer><span id="hint">Клик или стрелки — точка. Протяните рамку мышью или нажмите Shift + стрелки. Esc снимает выделение.</span><span id="pixel"></span></footer>
  </article>
  <aside>
+  <section id="area" hidden>
+   <div class="row"><h2 id="area-title"></h2><button id="clear" title="Esc">Сбросить</button></div>
+   <small role="status" id="counts"></small>
+   <div id="hits" role="group" aria-label="Перейти к видимому пикселю"></div>
+   <details><summary>Пиксели и команда</summary><dl id="stats"></dl><code id="area-command"></code></details>
+  </section>
   <label for="entities">Объект в кадре</label>
   <select id="entities"></select>
   <div role="status" id="notice"></div>
@@ -61,7 +81,8 @@ code{display:block;background:#10151c;padding:11px;border-radius:6px;user-select
 <script>
 "use strict";
 const $=id=>document.getElementById(id);
-const {frames,entity,rows,sources}=JSON.parse($("payload").textContent);
+__FORGE_REGION__
+const {frames,entity,rows,sources,region}=JSON.parse($("payload").textContent);
 $("payload").remove();
 const layers={color:"Кадр",objects:"Объекты",depth:"Глубина",normals:"Нормали",light:"Свет",sun:"Солнце",peak:"Яркость"};
 let frame, layer="color", selected, x=0,y=0, request=0, cached;
@@ -83,7 +104,7 @@ function related(label,key){
  if(!point)return;
  const b=document.createElement("button");
  b.textContent=(frame.objects[key]?.entity||"Объект")+" · #"+key;
- b.onclick=()=>{scene.focus();pick(point.x,point.y);};
+ b.onclick=()=>{resetRegion();scene.focus();pick(point.x,point.y);};
  cell.replaceChildren(b);
 }
 function mark(parent,index){
@@ -130,6 +151,9 @@ function clearPoint(){
  for(const name of ["pixel","title","notice","actor","surface","observation","command"])$(name).replaceChildren();
 }
 function choose(i){
+ const same=frame?.width===frames[i].width && frame.height===frames[i].height;
+ const next=same?box:(!frame?region:null);
+ resetRegion();clearPoint();
  mark("views",i);frame=frames[i];cached=null;
  scene.style.aspectRatio=frame.width+"/"+frame.height;
  $("step").textContent=frame.session+"  /  "+frame.branch+"    ·    Шаг "+frame.tick+"    ·    "+frame.width+" × "+frame.height;
@@ -140,6 +164,7 @@ function choose(i){
   const obj=frame.objects[key]||{};
   controls.add(new Option((obj.entity||obj.kind||"Объект")+"  ·  #"+key,key));
  }
+ if(next){x=next.x;y=next.y;selectBox(next);return;}
  // Only a game-supplied identity can follow an actor into another view.
  const match=selected==null?null:keys.find(k=>frame.objects[k]?.entity===selected);
  if(selected!=null && !match){
@@ -201,6 +226,9 @@ async function pick(px,py){
     add("surface","Свет",vec(light.slice(0,3)));add("surface","Пик",number(light[3]));
    }
   }
+  const uiIndex=obs.kind==="ui"?f.ui.indexOf(obs.bounds):null;
+  for(const b of $("hits").children)
+   b.setAttribute("aria-pressed",b.dataset.hit===(uiIndex!=null?"ui"+uiIndex:"id"+key));
   controls.value=key?String(key):"";selected=obs.entity||null;
   $("title").textContent=obs.entity||obs.bounds?.name||obs.kind||"#"+key;
   $("observation").textContent=JSON.stringify(obs,null,2);
@@ -217,15 +245,108 @@ async function pick(px,py){
   if(!$("surface").children.length)add("surface","Слой",obs.kind==="ui"?"Интерфейс":"Фон");
  }catch(error){if(token===request)$("notice").textContent=error.message;}
 }
-scene.onclick=e=>{
+let gesture=null,box=null,regionToken=0,selection=null,anchor=null,end=null;
+const outline=$("outline");
+function drawBox(b){
+ outline.hidden=false;
+ Object.assign(outline.style,{left:100*b.x/frame.width+"%",top:100*b.y/frame.height+"%",
+  width:100*b.width/frame.width+"%",height:100*b.height/frame.height+"%"});
+ $("dimensions").textContent=b.width+" × "+b.height;
+ $("dimensions").hidden=false;
+}
+function resetRegion(){
+ ++regionToken;
+ if(gesture&&scene.hasPointerCapture(gesture.id))scene.releasePointerCapture(gesture.id);
+ box=gesture=selection=anchor=end=null;
+ outline.hidden=$("dimensions").hidden=$("area").hidden=true;
+ $("hits").replaceChildren();
+}
+function rectangle(a,b){
+ return {x:Math.min(a.x,b.x),y:Math.min(a.y,b.y),width:Math.abs(b.x-a.x)+1,height:Math.abs(b.y-a.y)+1};
+}
+function at(e){
  const r=scene.getBoundingClientRect();
- pick(Math.floor((e.clientX-r.left)*frame.width/r.width),Math.floor((e.clientY-r.top)*frame.height/r.height));
+ return {x:Math.min(frame.width-1,Math.max(0,Math.floor((e.clientX-r.left)*frame.width/r.width))),
+         y:Math.min(frame.height-1,Math.max(0,Math.floor((e.clientY-r.top)*frame.height/r.height)))};
+}
+async function selectBox(b){
+ const token=++regionToken,f=frame;
+ drawBox(b);box=b;selection=null;
+ $("area").hidden=false;
+ $("area-title").textContent="Область "+b.width+" × "+b.height;
+ $("counts").textContent="Считаем видимые пиксели…";
+ $("hits").replaceChildren();$("stats").replaceChildren();
+ $("area-command").textContent="forge inspect region "+[b.x,b.y,b.width,b.height].join(" ")+
+   " --project . --session "+f.session+" --frame "+f.frame;
+ $("area").parentElement.scrollTop=0;
+ try{
+  const s=await inspectRegion(f,b,rows,strip,()=>token===regionToken);
+  if(token!==regionToken||!s)return;
+  selection=s;
+  $("counts").textContent="Объектов "+s.totalObjects+"   ·   Элементов UI "+s.totalControls;
+  const fmt=n=>n.toLocaleString("ru-RU");
+  add("stats","Начало",b.x+"  ·  "+b.y);
+  add("stats","Объекты",fmt(s.objectPixels)+" пикс.");
+  add("stats","Интерфейс",fmt(s.uiPixels)+" пикс.");
+  add("stats","Фон",fmt(s.background)+" пикс.");
+  if(s.unassigned)add("stats","Без ID",fmt(s.unassigned)+" пикс.");
+  const hits=[...s.objects,...s.controls];
+  for(const hit of hits){
+   const label=hit.id?"#"+hit.id+"  "+(hit.entity||hit.kind||"Объект"):"UI  "+hit.name;
+   const btn=document.createElement("button"),title=document.createElement("span"),count=document.createElement("small");
+   title.textContent=label;count.textContent=fmt(hit.point.count)+" пикс.";
+   btn.dataset.hit=hit.id?"id"+hit.id:"ui"+hit.index;
+   btn.append(title,count);$("hits").append(btn);
+   const v=hit.visible;
+   btn.title="X "+v.x+"  Y "+v.y+"  ·  "+v.width+" × "+v.height;
+   btn.onclick=()=>{
+    $("area").parentElement.scrollTop=0;
+    pick(hit.point.x,hit.point.y);
+   };
+  }
+  if(hits.length<s.totalObjects+s.totalControls)$("counts").textContent+="   ·   Показано "+hits.length;
+  const target=s.objects.find(h=>selected!=null&&h.entity===selected)||hits[0];
+  const p=target?.point??{x:b.x+Math.floor(b.width/2),y:b.y+Math.floor(b.height/2)};
+  pick(p.x,p.y);
+ }catch(error){if(token===regionToken)$("counts").textContent=error.message;}
+}
+$("clear").onclick=()=>{resetRegion();scene.focus();};
+scene.onpointerdown=e=>{
+ if(!e.isPrimary||e.button!==0||gesture)return;
+ scene.focus();scene.setPointerCapture(e.pointerId);
+ gesture={id:e.pointerId,start:at(e),x:e.clientX,y:e.clientY,moved:false};
 };
+scene.onpointermove=e=>{
+ if(e.pointerId!==gesture?.id)return;
+ if(Math.max(Math.abs(e.clientX-gesture.x),Math.abs(e.clientY-gesture.y))>=3)gesture.moved=true;
+ if(gesture.moved)drawBox(rectangle(gesture.start,at(e)));
+};
+scene.onpointerup=e=>{
+ if(e.pointerId!==gesture?.id)return;
+ scene.onpointermove(e);
+ const {start,moved}=gesture,p=at(e);
+ gesture=null;resetRegion();
+ if(!moved){pick(p.x,p.y);return;}
+ anchor=start;end=p;
+ selectBox(rectangle(start,p));
+};
+scene.onpointercancel=scene.onlostpointercapture=e=>{
+ if(e.pointerId===gesture?.id)resetRegion();
+};
+document.addEventListener("keydown",e=>{
+ if(e.key==="Escape"&&(gesture||box)){resetRegion();scene.focus();}
+});
 scene.onkeydown=e=>{
  const d={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[e.key];
- if(d){e.preventDefault();pick(x+d[0],y+d[1]);}
+ if(!d||gesture)return;
+ e.preventDefault();
+ if(!e.shiftKey){resetRegion();pick(x+d[0],y+d[1]);return;}
+ anchor??={x:box?.x??x,y:box?.y??y};
+ end??=box?{x:box.x+box.width-1,y:box.y+box.height-1}:{x,y};
+ end={x:Math.max(0,Math.min(frame.width-1,end.x+d[0])),y:Math.max(0,Math.min(frame.height-1,end.y+d[1]))};
+ selectBox(rectangle(anchor,end));
 };
-controls.onchange=()=>{const p=frame.pixels[controls.value];if(p)pick(p.x,p.y);};
+controls.onchange=()=>{const p=frame.pixels[controls.value];if(p){resetRegion();pick(p.x,p.y);}};
 frames.forEach((f,i)=>button("views","Кадр "+(i+1),()=>choose(i)));
 for(const [id,title] of Object.entries(layers))button("layers",title,()=>showLayer(id));
 selected=entity;choose(0);

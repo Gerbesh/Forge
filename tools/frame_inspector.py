@@ -98,14 +98,22 @@ def sources(paths, frames):
     return result
 
 
-def build(directories, output, entity=None, contexts=()):
+def build(directories, output, entity=None, contexts=(), region=None):
     if not directories or output.suffix.lower() != ".html":
         raise ValueError("Expected at least one frame and an HTML output path")
     if output.exists():
         raise FileExistsError(output)
     frames = [pack(Path(d).resolve(), output.parent) for d in directories]
+    if region is not None:
+        x, y, w, h = region
+        if not (x >= 0 and y >= 0 and w > 0 and h > 0 and
+                x+w <= frames[0]["width"] and y+h <= frames[0]["height"]):
+            raise ValueError("Region must fit inside the initial frame")
+        region = dict(x=x, y=y, width=w, height=h)
     template = Path(__file__).with_suffix(".html").read_text(encoding="utf-8")
-    data = json.dumps(dict(frames=frames, entity=entity, rows=ROWS, sources=sources(contexts, frames)),
+    script = Path(__file__).with_suffix(".region.js").read_text(encoding="utf-8")
+    template = template.replace("__FORGE_REGION__", script)
+    data = json.dumps(dict(frames=frames, entity=entity, rows=ROWS, region=region, sources=sources(contexts, frames)),
                       allow_nan=False, separators=(",", ":"))
     # Frame data is not markup. Escape even a literal closing script tag in game state.
     output.parent.mkdir(exist_ok=True, parents=True)
@@ -119,6 +127,8 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, required=True, help="New local .html file")
     parser.add_argument("--entity", help="Initially select the observation with this entity key")
     parser.add_argument("--context", type=Path, action="append", default=[], help="Versioned impact --context report")
+    parser.add_argument("--region", type=int, nargs=4, metavar=("X", "Y", "WIDTH", "HEIGHT"),
+                        help="Initial selection in output pixels")
     args = parser.parse_args()
-    build(args.frames, args.output.resolve(), args.entity, args.context)
+    build(args.frames, args.output.resolve(), args.entity, args.context, args.region)
     print(args.output.resolve())

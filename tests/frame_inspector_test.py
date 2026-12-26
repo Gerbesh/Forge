@@ -2,7 +2,9 @@
 import base64
 import json
 from pathlib import Path
+import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -80,6 +82,52 @@ class InspectorTests(unittest.TestCase):
         self.assertNotIn("do not embed", text)
         data = json.loads(text.split('id="payload">')[1].split("</script>")[0])
         self.assertEqual(data["sources"][self.actor]["links"]["tests"], [self.actor])
+
+    def test_initial_region_must_fit_the_first_output(self):
+        for bounds in ((-1, 0, 1, 1), (0, 0, 0, 1), (1, 0, 6, 1), (0, 19, 1, 2)):
+            with self.assertRaisesRegex(ValueError, "Region"):
+                viewer.build([self.frame], self.out, region=bounds)
+            self.assertFalse(self.out.exists())
+        viewer.build([self.frame], self.out, region=(1, 18, 5, 2))
+        text = self.out.read_text(encoding="utf-8")
+        self.assertNotIn("__FORGE_REGION__", text)
+        data = json.loads(text.split('id="payload">')[1].split("</script>")[0])
+        self.assertEqual(data["region"], dict(x=1, y=18, width=5, height=2))
+
+    @unittest.skipUnless(shutil.which("node"), "JavaScript runtime not available")
+    def test_visible_hits_in_browser(self):
+        self.meta["ui"] = [dict(x=1, y=18, width=2, height=1, name=name) for name in ("front", "back")]
+        self.write_frame()
+        frame = viewer.pack(self.frame, self.out.parent)
+        # Run the same offline algorithm on the last, partial strip. No browser or network.
+        script = Path(viewer.__file__).with_suffix(".region.js").read_text(encoding="utf-8")
+        js = """
+const assert=require("node:assert/strict"), f=JSON.parse(require("fs").readFileSync(0,"utf8"));
+const read=async (f,n)=>{
+ assert.equal(n,1);
+ const b=require("zlib").inflateSync(Buffer.from(f.strips[n],"base64"));
+ return new DataView(b.buffer,b.byteOffset,b.byteLength);
+};
+(async()=>{
+ const b={x:0,y:18,width:6,height:2};
+ const s=await inspectRegion(f,b,16,read);
+ assert.deepEqual([s.objectPixels,s.uiPixels,s.background,s.unassigned],[1,1,10,0]);
+ assert.deepEqual(s.objects[0].point,{x:1,y:18,count:1});
+ assert.deepEqual(s.objects[0].visible,{x:1,y:18,width:1,height:1});
+ assert.equal(s.objects[0].entity,f.objects[7].entity);
+ assert.equal(s.controls[0].name,"front");
+ assert.equal(await inspectRegion(f,b,16,read,()=>false),null);
+ f.ui=[];
+ assert.equal((await inspectRegion(f,b,16,read)).controls[0].index,-1);
+ f.mask=false;
+ f.ui=[{x:0,y:18,width:2,height:1,name:"UI"},{x:1,y:18,width:3,height:1,name:"UI"}];
+ const t=await inspectRegion(f,b,16,read,()=>true,1);
+ assert.deepEqual([t.objectPixels,t.uiPixels,t.totalControls,t.controls.length],[0,4,2,1]);
+ assert.equal(t.controls[0].index,0);
+ assert.deepEqual(t.controls[0].point,{x:1,y:18,count:2});
+})().catch(err=>{console.error(err);process.exitCode=1;});
+"""
+        subprocess.run(["node", "-e", script + js], input=json.dumps(frame), text=True, check=True)
 
     def test_no_hud(self):
         self.meta["layers"]["hasHud"] = False
