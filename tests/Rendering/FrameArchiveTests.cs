@@ -41,6 +41,31 @@ internal static class FrameArchiveTests
                Pixel(b,x,y).GetProperty("observation").GetProperty("kind").GetString()!="ui" ||
                Pixel(b,x+1,y).GetProperty("observation").GetProperty("state").GetString()!="reused")
                 throw new Exception("Historical projection, HUD mask or game observation changed");
+            var region=FrameArchive.InspectRegion(project,"side",a.Frame,new(x,y,3,1),"main");
+            var sel=region.Selection;
+            if (region.Tick!=17 || region.Branch!="main" || sel.ObjectPixels!=2 || sel.UiPixels!=1 ||
+                sel.Background+sel.Unassigned!=0 || sel.Objects.Single() is not { Id:77, State:"arriving" } actorHit ||
+                actorHit.Point!=new FramePoint(x,y,2) || actorHit.Visible!=new FrameBox(x,y,3,1) ||
+                sel.Controls.Single() is not { Index:0,Name:"front" } button ||
+                button.Point!=new FramePoint(x+1,y,1))
+                throw new Exception("HUD hole, stacking order or representative pixel lost");
+            var full=FrameArchive.InspectRegion(project,"side",a.Frame,new(0,0,w,h)).Selection;
+            if (full.TotalObjects!=a.Pixels.Count || full.ObjectPixels!=a.Pixels.Values.Sum(p=>p.Count) ||
+                full.Objects.Any(o=>Pixel(a,o.Point.X,o.Point.Y).GetProperty("id").GetUInt32()!=o.Id))
+                throw new Exception("Area disagrees with visible pixel observations");
+            var partial=FrameArchive.InspectRegion(project,"side",a.Frame,new(0,0,w,h),limit:1).Selection;
+            if (partial.Objects.Length!=1 || partial.TotalObjects!=full.TotalObjects ||
+                partial.ObjectPixels!=full.ObjectPixels || partial.Objects[0]!=full.Objects[0])
+                throw new Exception("Hit limit changed totals");
+            var live=FrameArchive.Select(w,h,new("scene",13,1,6,1),[3,7,9,7,3,0],
+                [new("same",15,1,1,1),new("same",18,1,3,1)],new(13,1,9,1));
+            if (live.ObjectPixels!=4 || live.UiPixels!=4 || live.Background!=1 ||
+                live.Objects.Length!=2 || live.Objects[0].Id!=3 || live.Controls[0].Index!=1 ||
+                live.Objects[0].Point!=new FramePoint(17,1,2))
+                throw new Exception("Live screen offset, equal-area sorting or duplicate captions");
+            foreach (var box in new[]{new FrameBox(x,y,int.MaxValue,1),new(-1,y,2,2),new(w,0,1,1),new(0,0,1,0)})
+                try { FrameArchive.InspectRegion(project,"side",a.Frame,box); throw new Exception("Invalid region"); }
+                catch(ArgumentOutOfRangeException) { }
             foreach(var (id,point) in a.Pixels)
                 if(Pixel(a,point.X,point.Y).GetProperty("id").GetUInt32()!=id)throw new Exception("Sample hidden");
             try { FrameArchive.Inspect(project,"side",a.Frame,x,y,"wrong"); throw new Exception("Wrong branch accepted"); }

@@ -106,6 +106,11 @@ internal sealed class Mcp(IReadOnlyList<ActionSpec> actions)
             Number("id", 1, uint.MaxValue, true, true), Branch),
         new("forge_inspect_pixel", "Inspect a captured frame in top-left pixel coordinates.", ["inspect", "pixel"],
             Number("x", 0, 4095, true, true), Number("y", 0, 4095, true, true), Token("frame", true, false, 160), Branch),
+        new("forge_inspect_region", "Count visible object and control pixels inside a captured rectangle. " +
+            "Coordinates start at top left. Use point.x and point.y with forge_inspect_pixel. Limit is per list.",
+            ["inspect", "region"], Number("x", 0, 4095, true, true), Number("y", 0, 4095, true, true),
+            Number("width", 1, 4096, true, true), Number("height", 1, 4096, true, true),
+            Token("frame", true, false, 160), Number("limit", 1, 256), Branch),
         new("forge_capture", "Capture a frame for pixel inspection. Use layers=all on 3D color for exact normals and HDR lighting.", ["capture"],
             new Field("layers", false, false, null, 3, ["all"]),
             Number("width", 16, 4096), Number("height", 16, 4096),

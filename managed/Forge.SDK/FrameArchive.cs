@@ -129,7 +129,10 @@ public static partial class FrameArchive
     public static object Inspect(string project, string session, string frame, int x, int y, string? branch = null) =>
         InspectSession(SessionRoot(project, session), frame, x, y, branch);
 
-    public static object InspectSession(string root, string frame, int x, int y, string? branch = null)
+    sealed record Capture(string Path, JsonElement Doc, JsonElement Metadata, int Width, int Height,
+        FrameControl Viewport, bool Layered, bool HasHud);
+
+    static Capture OpenFrame(string root, string frame, string? branch)
     {
         string path = Path.Combine(root, "frames", Id(frame, 160));
         if (!File.Exists(Path.Combine(path, "frame.json"))) throw new FileNotFoundException("Frame unavailable in this session");
@@ -140,14 +143,25 @@ public static partial class FrameArchive
             (branch != null && meta.GetProperty("branch").GetString() != Id(branch)))
             throw new InvalidDataException("Frame does not belong to the requested session or branch");
         int w = meta.GetProperty("width").GetInt32(), h = meta.GetProperty("height").GetInt32();
-        if (x < 0 || y < 0 || x >= w || y >= h || w > 4096 || h > 4096) throw new ArgumentOutOfRangeException("pixel");
+        if (w is < 1 or > 4096 || h is < 1 or > 4096) throw new InvalidDataException("Invalid frame dimensions");
         var viewport = meta.TryGetProperty("viewport", out var vp) ? vp.Deserialize<FrameControl>(Wire.Json)! : new FrameControl("scene", 0, 0, w, h);
         if (viewport.Width is < 1 or > 4096 || viewport.Height is < 1 or > 4096 ||
             viewport.Width * viewport.Height > 12_000_000 || viewport.X < 0 || viewport.Y < 0 ||
             viewport.X > w - viewport.Width || viewport.Y > h - viewport.Height)
             throw new InvalidDataException("Invalid frame viewport");
-        bool hasHud = meta.TryGetProperty("layers", out var layers) && layers.ValueKind == JsonValueKind.Object &&
-            layers.TryGetProperty("hasHud", out var hudFlag) && hudFlag.GetBoolean();
+        bool layered = meta.TryGetProperty("layers", out var layers) && layers.ValueKind == JsonValueKind.Object;
+        if (layered && (layers.GetProperty("version").GetInt32() != 1 ||
+            layers.GetProperty("width").GetInt32() != viewport.Width ||
+            layers.GetProperty("height").GetInt32() != viewport.Height))
+            throw new InvalidDataException("Unknown frame layer version or dimensions");
+        bool hasHud = layered && layers.TryGetProperty("hasHud", out var hudFlag) && hudFlag.GetBoolean();
+        return new(path, doc, meta, w, h, viewport, layered, hasHud);
+    }
+
+    public static object InspectSession(string root, string frame, int x, int y, string? branch = null)
+    {
+        var (path, doc, meta, w, h, viewport, layered, hasHud) = OpenFrame(root, frame, branch);
+        if (x < 0 || y < 0 || x >= w || y >= h) throw new ArgumentOutOfRangeException("pixel");
         if (!hasHud && ControlAt(meta, x, y) is { } control)
             return Ui(control);
         object Ui(FrameControl bounds) => new { frame, branch = meta.GetProperty("branch"), tick = meta.GetProperty("tick"), x, y, id = 0, observation = new { kind = "ui", bounds } };
@@ -157,9 +171,8 @@ public static partial class FrameArchive
         uint key;
         float depth;
         object? surface = null;
-        if (layers.ValueKind == JsonValueKind.Object)
+        if (layered)
         {
-            if (layers.GetProperty("version").GetInt32() != 1) throw new InvalidDataException("Unknown frame layer version");
             bool hud;
             (key, depth, surface, hud) = Read(path, viewport, u, v, hasHud);
             if (hud) return Ui(ControlAt(meta, x, y) ?? new FrameControl("hud", x, y, 1, 1));

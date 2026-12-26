@@ -198,7 +198,13 @@ internal static class Frames
         Wire.Atomic(Path.Combine(path, "frame.json"), JsonSerializer.SerializeToUtf8Bytes(new { metadata = common, view.Matrix, objects }, Wire.Json));
         return common;
     }
-    public static object Pixel(string root, Args request) =>
-        FrameArchive.InspectSession(root, request.Get("frame") ?? throw new ArgumentException("Missing --frame"),
-            int.Parse(request[2]), int.Parse(request[3]), request.Get("branch"));
+    public static object Inspect(string root, Args request)
+    {
+        string frame=request.Get("frame") ?? throw new ArgumentException("Missing --frame");
+        int x=int.Parse(request[2]), y=int.Parse(request[3]);
+        if (request[1]=="region")
+            return FrameArchive.InspectRegionSession(root,frame,
+                new(x,y,int.Parse(request[4]),int.Parse(request[5])),request.Get("branch"),request.Int("limit",32));
+        return FrameArchive.InspectSession(root,frame,x,y,request.Get("branch"));
+    }
 }

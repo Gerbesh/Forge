@@ -10,7 +10,7 @@ internal sealed class Args
     readonly List<string> args = new();
     public string this[int n] => args.Count > n ? args[n] : throw new ArgumentException("Missing argument " + n);
     public string Op => args.Count == 0 ? "help" : args[0];
-    public bool InspectPixel => Op == "inspect" && this[1] == "pixel";
+    public bool InspectFrame => Op == "inspect" && this[1] is "pixel" or "region";
     public Args(params string[] input)
     {
         for (int i = 0; i < input.Length; i++)
@@ -34,7 +34,7 @@ internal sealed class Args
 #if WINDOWS
 internal static class Program
 {
-    internal static readonly string[] Commands = ["doctor", "create NAME [--2d|--3d] [--sample depot|cleanup|orbit|line]", "validate", "run", "actions", "inspect world", "inspect entity ID", "command ACTION [--x X --z Z] [--expected REV] [--id KEY] [--at TICK]", "simulate --ticks N | --days N", "capture [--ui]", "inspect pixel X Y --frame ID", "snapshot NAME", "fork NAME [--point POINT | --tick N]", "switch NAME", "branches", "replay", "context ID", "profile --duration N", "benchmark --render --frames N", "mcp", "build windows --release | --dev"];
+    internal static readonly string[] Commands = ["doctor", "create NAME [--2d|--3d] [--sample depot|cleanup|orbit|line]", "validate", "run", "actions", "inspect world", "inspect entity ID", "command ACTION [--x X --z Z] [--expected REV] [--id KEY] [--at TICK]", "simulate --ticks N | --days N", "capture [--ui]", "inspect pixel X Y --frame ID", "inspect region X Y WIDTH HEIGHT --frame ID [--limit N]", "snapshot NAME", "fork NAME [--point POINT | --tick N]", "switch NAME", "branches", "replay", "context ID", "profile --duration N", "benchmark --render --frames N", "mcp", "build windows --release | --dev"];
     [STAThread]
     static int Main(string[] args)
     {
@@ -81,7 +81,7 @@ internal static class Program
             if (cfg.Op=="ui-preview") return Print(OrderPanel.Preview(root,cfg));
             if (cfg.Has("live")) return Bridge.Client(root, name, args, cfg.Op == "mcp");
             string state = Path.Combine(root, ".forge", "sessions", name);
-            if (cfg.InspectPixel) return Print(Frames.Pixel(state, cfg));
+            if (cfg.InspectFrame) return Print(Frames.Inspect(state, cfg));
             var p = new Project(root, Preferences.From(cfg));
             if (cfg.Op=="support" && cfg[1]=="verify") return Print(Diagnostics.Verify(p,cfg[2]));
             if (cfg.Op == "validate")
@@ -142,8 +142,8 @@ internal sealed partial class Host(Project p, Session s, string state, string fi
     internal string State => state;
     public object Execute(Args a)
     {
-        // Pixel queries are immutable reads, including through an already open MCP session.
-        if (a.InspectPixel) return Frames.Pixel(state, a);
+        // Frame queries are immutable reads, including through an already open MCP session.
+        if (a.InspectFrame) return Frames.Inspect(state, a);
         string start = s.Branch;
         bool temporary = a.Get("branch") is string requested && requested != start;
         try
@@ -168,7 +168,7 @@ internal sealed partial class Host(Project p, Session s, string state, string fi
                 {
                     "world" => s.Report(),
                     "entity" => s.Game.Inspect(uint.Parse(a[2])),
-                    _ => throw new ArgumentException("Expected world, entity or pixel")
+                    _ => throw new ArgumentException("Expected world, entity, pixel or region")
                 };
 #if !PLAYER
 #if WINDOWS

@@ -80,7 +80,7 @@ def exercise(root,render):
     replies=subprocess.run([*cli,'mcp',*dest],input=lines.encode(),capture_output=True,check=True,cwd=root,timeout=60)
     _,catalog,state,context,*frames=[json.loads(line)['result'] for line in replies.stdout.splitlines()]
     names={t['name'] for t in catalog['tools']}
-    assert len(names)==14 and 'forge_capture' in names and 'forge_capture_ui' not in names
+    assert len(names)==15 and {'forge_capture','forge_inspect_region'}<=names and 'forge_capture_ui' not in names
     assert state['structuredContent']['branch']=='market'
     coverage=context['structuredContent']['coverage']
     assert coverage['workspace']=='current' and len(coverage['contract'])==64
@@ -127,11 +127,19 @@ def exercise(root,render):
             shutil.copytree(path,copy)
             args=['inspect','pixel',xy['x'],xy['y'],'--frame',item['frame'],'--session','ferry','--project',archive]
             assert call(*args)==expected
+            query=['inspect','region',0,0,item['width'],item['height'],*args[4:]]
+            area=call(*query)['selection']
+            assert area['objectPixels']==sum(p['count'] for p in item['pixels'].values())
+            assert area['totalObjects']==len(item['pixels'])
+            assert call('inspect','region',xy['x'],xy['y'],1,1,*args[4:])['selection']['objects'][0]['id']==71
+            assert 'branch' in call(*query,'--branch','A',ok=False)['error']
+            call(*query,'--limit',0,ok=False)
             assert 'branch' in call(*args,'--branch','A',ok=False)['error']
             assert not (copy.parent.parent/'writer.lock').exists()
             if item['layers']:
                 (copy/'layers.zip').write_bytes(b'truncated')
                 call(*args,ok=False)
+                call(*query,ok=False)
         call('inspect','world','--project',archive,'--session','ferry',ok=False)
     return dict(platform=doctor['platform'],worlds=cases,branches=[26,19],tools=len(names),captures=captures)
 

@@ -113,16 +113,20 @@ public static partial class FrameArchive
         return file;
     }
 
+    static void ReadStrip(ZipArchive zip, int index, string extension, Span<byte> data)
+    {
+        var entry = zip.GetEntry($"{index}.{extension}") ?? throw new InvalidDataException("Missing layer strip");
+        if (entry.Length != data.Length) throw new InvalidDataException("Invalid layer strip size");
+        using var stream = entry.Open();
+        stream.ReadExactly(data);
+    }
+
     static (uint, float, object?, bool) Read(string path, FrameControl viewport, int x, int y, bool hasHud)
     {
         using var zip = ZipFile.OpenRead(Path.Combine(path, "layers.zip"));
-        var entry = zip.GetEntry($"{y / Rows}.bin") ?? throw new InvalidDataException("Missing layer strip");
         int count = viewport.Width * Math.Min(Rows, viewport.Height - y / Rows * Rows);
         var samples = new Sample[count];
-        var bytes = MemoryMarshal.AsBytes(samples.AsSpan());
-        if (entry.Length != bytes.Length) throw new InvalidDataException("Invalid layer strip size");
-        using var input = entry.Open();
-        input.ReadExactly(bytes);
+        ReadStrip(zip, y / Rows, "bin", MemoryMarshal.AsBytes(samples.AsSpan()));
         int index = y % Rows * viewport.Width + x;
         var s = samples[index];
         if (!s.N.Covered)
@@ -130,11 +134,8 @@ public static partial class FrameArchive
             bool hud = false;
             if (hasHud)
             {
-                var mask = zip.GetEntry($"{y / Rows}.hud") ?? throw new InvalidDataException("Missing HUD strip");
-                if (mask.Length != count) throw new InvalidDataException("Invalid HUD strip size");
-                using var buffer = mask.Open();
                 byte[] coverage = new byte[count];
-                buffer.ReadExactly(coverage);
+                ReadStrip(zip, y / Rows, "hud", coverage);
                 hud = coverage[index] != 0;
             }
             return (0, s.Depth, null, hud);

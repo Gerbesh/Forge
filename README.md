@@ -200,6 +200,7 @@ $frame = & $forge @opts capture --ui --width 1920 --height 1080 | ConvertFrom-Js
 & $forge @opts replay
 $point = $frame.pixels.'7'
 & $forge @opts inspect pixel $point.x $point.y --frame $frame.frame
+& $forge @opts inspect region ($point.x - 80) ($point.y - 60) 160 120 --frame $frame.frame
 & $forge @opts context depot.courier
 & $forge @opts branches
 & $forge @opts switch A

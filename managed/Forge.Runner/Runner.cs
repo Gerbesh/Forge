@@ -46,8 +46,8 @@ internal static class Runner
                 throw new ArgumentException("Sample and dimension do not match");
             return Project.Scaffold(a[1],sample);
         }
-        if (a.InspectPixel)
-            return Frames.Pixel(SessionRoot(Path.GetFullPath(a.Get("project") ?? Project.Default), a), a);
+        if (a.InspectFrame)
+            return Frames.Inspect(SessionRoot(Path.GetFullPath(a.Get("project") ?? Project.Default), a), a);
         using var project = Open(a);
         if (a.Op=="support" && a[1]=="verify") return Diagnostics.Verify(project,a[2]);
         if (a.Op=="support" && a[1]=="batch") return Diagnostics.Batch(project,Console.OpenStandardInput());

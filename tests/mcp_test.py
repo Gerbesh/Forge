@@ -114,7 +114,7 @@ def main():
     })
     catalog = {tool["name"] for tool in first["catalog"]["result"]["tools"]}
     assert catalog == {"forge_" + name for name in (
-        "inspect_world", "inspect_entity", "inspect_pixel", "capture", "simulate", "command",
+        "inspect_world", "inspect_entity", "inspect_pixel", "inspect_region", "capture", "simulate", "command",
         "snapshot", "fork", "branches", "switch", "replay", "context", "capture_ui", "design", "compare",
     )}, catalog
     assert value(first, "start")["session"] == session
@@ -165,6 +165,9 @@ def main():
         "design": call("design"),
         "board": call("capture_ui",width=SIZE[0],height=SIZE[1], layers="all"),
         "old courier": pixel(7), "old crate": pixel(18),
+        "area": call("inspect_region",x=0,y=0,width=SIZE[0],height=SIZE[1],
+                     frame=frame["frame"],branch="A",limit=256),
+        "bad area": call("inspect_region",x=1,y=1,width=SIZE[0],height=SIZE[1],frame=frame["frame"]),
         "outside frame": call("inspect_pixel", frame=frame["frame"], x=SIZE[0], y=0),
         "unknown": call("inspect_pixel", frame="expired", x=1, y=1),
         "original": call("inspect_world", branch="A"),
@@ -174,7 +177,13 @@ def main():
         "restore": call("switch", name="B"),
         "list": call("branches"),
     }, modern=True)
-    for key in ("stale", "outside frame", "unknown"):
+    area=value(second, "area")
+    assert area["branch"]=="A" and area["tick"]==40
+    selection=area["selection"]
+    assert selection["totalObjects"]==len(frame["pixels"])
+    assert selection["objectPixels"]==sum(p["count"] for p in frame["pixels"].values())
+    assert next(row for row in selection["objects"] if row["id"]==7)["state"]=="Blocked"
+    for key in ("stale", "outside frame", "unknown", "bad area"):
         assert second[key]["result"]["isError"] is True, key
     assert value(second, "fork")["branch"] == "B"
     assert value(second, "before")["hash"] == blocked["hash"]
@@ -193,8 +202,13 @@ def main():
     def on_board(point):
         return call("inspect_pixel", frame=board["frame"], x=point["x"], y=point["y"])
     ui = exchange(session, {"toolbar": on_board(toolbar), "actor": on_board(actor),
+                            "box": call("inspect_region",frame=board["frame"],
+                                        **{k:toolbar[k] for k in ("x","y","width","height")}),
                             "wrong branch": call("inspect_pixel", frame=board["frame"],
                                                  x=actor["x"], y=actor["y"], branch="A")})
+    target=value(ui,"box")["selection"]
+    assert target["uiPixels"]==toolbar["width"]*toolbar["height"] and target["objectPixels"]==0
+    assert target["controls"][0]["name"]==toolbar["name"]
     assert ui["wrong branch"]["result"]["isError"]
     assert value(ui,"toolbar")["observation"]["kind"] == "ui" and "surface" not in value(ui,"toolbar")
     board_actor = value(ui,"actor")
