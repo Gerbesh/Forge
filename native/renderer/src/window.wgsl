@@ -10,6 +10,15 @@ struct Quad {
 @group(0) @binding(1) var<storage, read> instances: array<Quad>;
 @group(0) @binding(2) var sheet: texture_2d<f32>;
 @group(0) @binding(3) var linear_sampler: sampler;
+// Same view as opaque geometry, including the scene-local origin and scale.
+struct View {
+    clip: mat4x4f, light_clip: mat4x4f, world: mat4x4f,
+    sun: vec4f, eye: vec4f, sun_rgb_intensity: vec4f, ambient_rgb_exposure: vec4f,
+    origin_scale: vec4f, lamps: array<vec4f, 256>, options: vec4u,
+    grade_parameters: vec4f, lens: vec4f, disk: vec4f,
+};
+@group(0) @binding(4) var<uniform> view: View;
+@group(0) @binding(5) var world_depth: texture_depth_2d;
 
 struct Corner {
     @builtin(position) pos: vec4f,
@@ -30,6 +39,10 @@ struct Corner {
     let q=instances[index];
     let uv=vec2f(f32(ix&1u),f32(ix>>1u));
     let p=q.centre.xyz+(uv.x-.5)*q.across.xyz+(uv.y-.5)*q.down.xyz;
+    if(q.centre.w<0.) {
+        let local=(p-view.origin_scale.xyz)*view.origin_scale.w;
+        return Corner(view.clip*vec4f(local,1.),index,uv,q.across.w);
+    }
     return Corner(vec4f(p.xy,0.,1.),index,uv,p.z);
 }
 fn pixel(kind:u32,uv:vec2f,a:vec4f,b:vec4f,c:vec4f,d:vec4f,atlas:texture_2d<f32>,filter_linear:sampler)->vec4f {
@@ -37,6 +50,21 @@ fn pixel(kind:u32,uv:vec2f,a:vec4f,b:vec4f,c:vec4f,d:vec4f,atlas:texture_2d<f32>
 }
 @fragment fn decal(input: Corner) -> @location(0) vec4f {
     let q=instances[input.index];
+    if(q.centre.w<0.) {
+        if(q.across.w>=0.) {
+            let z=textureLoad(world_depth,vec2i(input.pos.xy),0);
+            if(select(z<input.pos.z,z>input.pos.z,view.disk.z>0.)) {
+                if(q.across.w==0.) {discard;}
+                // A fixed tolerance in scene units works for both Z conventions
+                // and stays constant when the lens or distance changes.
+                let xy=input.pos.xy/vec2f(textureDimensions(world_depth))*vec2f(2.,-2.)+vec2f(-1.,1.);
+                let a=view.world*vec4f(xy,input.pos.z,1.);
+                let b=a+view.world[2]*(z-input.pos.z);
+                if(distance(a.xyz/a.w,b.xyz/b.w)>q.across.w*view.origin_scale.w) {discard;}
+            }
+        }
+        return pixel(u32(-q.centre.w-1.),input.uv,q.a,q.b,q.c,q.d,sheet,linear_sampler);
+    }
     let depth=textureLoad(world_color,vec2i(input.pos.xy),0).a;
     if (depth>input.limit) {discard;}
     return pixel(u32(q.centre.w),input.uv,q.a,q.b,q.c,q.d,sheet,linear_sampler);

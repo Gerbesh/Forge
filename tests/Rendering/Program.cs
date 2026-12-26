@@ -302,6 +302,33 @@ try
                 Math.Abs(layer.Y-.005f)>.0005f || layers.GroundAt(w/2,h/2) is not Vector3 plane ||
                 Vector3.Distance(plane,center)>.002f)throw new Exception("Reverse depth order, picking or grade mask failed");
         }
+        // A tilted decal must stay registered to the floor at both ends.
+        // Constant grade alpha cannot serve as a substitute for opaque depth.
+        renderer.Grade="grade_alpha=1.; return vec3f(0.);";
+        const string pattern="if(kind==7u){return vec4f(uv,0.,1.);} return vec4f(0.,0.,1.,1.);";
+        var planeView=Matrix4x4.CreateLookAt(center+new Vector3(3,10,8),center,Vector3.UnitY);
+        foreach (var (matrix, reversed) in new[] {
+            (camera,false), (planeView*reverse,true),
+            (planeView*Matrix4x4.CreateOrthographic(24,16,.5f,60),false) })
+        {
+            renderer.ReversedZ=reversed;
+            renderer.Submit(w,h,matrix);
+            Vector3 front=center+new Vector3(1,.003f,-1);
+            renderer.Present(0,quads:[
+                OverlayQuad.World(7,front,new(6,0,0),new(0,0,6),default,depthBias:.001f),
+                OverlayQuad.World(0,front-Vector3.UnitY*.009f,new(6,0,0),new(0,0,6),default,depthBias:.001f)
+            ],pixelShader:pattern);
+            renderer.Capture(captured);
+            for(int j=1;j<100;j++)
+            for(int i=1;i<100;i+=3)
+            {
+                var sample=renderer.Project(front+new Vector3(6*(i*.01f-.5f),0,6*(j*.01f-.5f)));
+                int at=((int)sample.Y*w+(int)sample.X)*4;
+                if(captured[at]!=0 || Math.Abs(captured[at+2]-2.55f*i)>2 || Math.Abs(captured[at+1]-2.55f*j)>2)
+                    throw new Exception($"World overlay registration or occlusion at {sample}, reversed={reversed}");
+            }
+        }
+        renderer.ReversedZ=false;
         FrameRenderer.DetachWindow();
         DeferredTests.Compare(w,h);
         if(args.Contains("--profile")) DeferredTests.Profile(w,h);

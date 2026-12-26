@@ -461,6 +461,8 @@ impl Gpu {
                 screen.quads.as_entire_binding(),
                 BindingResource::TextureView(&screen.atlas.view),
                 BindingResource::Sampler(&s.filter),
+                self.uniform.as_entire_binding(),
+                BindingResource::TextureView(&s.depth.view),
             ],
         );
         let output = if filter.is_some() {

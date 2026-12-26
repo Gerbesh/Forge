@@ -7,7 +7,18 @@ namespace Forge;
 /// in grade_alpha units. Centre.W selects the application's pixel function.</summary>
 [StructLayout(LayoutKind.Sequential)]
 public readonly record struct OverlayQuad(Vector4 Centre, Vector4 Across, Vector4 Down,
-    Vector4 A, Vector4 B = default, Vector4 C = default, Vector4 D = default);
+    Vector4 A, Vector4 B = default, Vector4 C = default, Vector4 D = default)
+{
+    /// <summary>World-space plane with full edge vectors. The renderer clips and
+    /// interpolates UVs in perspective and tests the opaque scene depth.
+    /// Depth bias is a distance in world units. A negative value skips the test.</summary>
+    public static OverlayQuad World(uint kind, Vector3 centre, Vector3 across, Vector3 down,
+        Vector4 a, Vector4 b = default, Vector4 c = default, Vector4 d = default, float depthBias = 0)
+    {
+        if (kind >= 1u << 24) throw new ArgumentOutOfRangeException(nameof(kind));
+        return new(new(centre, -(kind + 1f)), new(across, depthBias), new(down, 0), a, b, c, d);
+    }
+}
 
 public sealed partial class FrameRenderer
 {

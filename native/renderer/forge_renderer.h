@@ -161,7 +161,9 @@ int32_t forge_render_layers(uint32_t width, uint32_t height,
 /* Flag 8192 enables softened inverse-square attenuation in world units.
    Set flag 4096 and pass null bgra, ids and depth to defer display to present.
    Centre, full across and down vectors are clip-space XY with grade alpha Z.
-   Centre.w selects the shader mode. A through D are shader parameters. */
+   Centre.w selects the shader mode. A through D are shader parameters.
+   For world coordinates use centre.w = -(mode + 1), full XYZ edge vectors,
+   across.w = depth tolerance in world units (negative disables occlusion). */
 typedef struct { float centre[4], across[4], down[4], a[4], b[4], c[4], d[4]; } ForgeOverlayQuad;
 typedef struct {
     void *hwnd;
