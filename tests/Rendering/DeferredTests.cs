@@ -108,7 +108,7 @@ static class DeferredTests
                 foreach(var pass in Enum.GetValues<RenderPass>())
                 {
                     bool effect = pass is >=RenderPass.BloomExtract and <=RenderPass.Focus;
-                    if ((FrameRenderer.PassMilliseconds(pass)>=0) != (pass!=RenderPass.Cull && (!effect || view==FrameView.Color)))
+                    if ((FrameRenderer.PassMilliseconds(pass)>=0) != (pass is not (RenderPass.Cull or RenderPass.ParticleUpdate or RenderPass.ParticleDraw) && (!effect || view==FrameView.Color)))
                         throw new Exception($"Missing or unexpected timer {pass} in {view}");
                 }
             // Half-float material storage permits rounding, but never changes depth or IDs.

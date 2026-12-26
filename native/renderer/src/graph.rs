@@ -11,7 +11,7 @@ pub const DEFERRED: u32 = 1 << 15;
 pub const GRADE_MODE: u32 = 0xff << 16;
 pub const LIGHT_RADIUS: u32 = 0xff << 24;
 pub const FOCUS: u32 = 1 << 11;
-pub const PASS_COUNT: usize = 9;
+pub const PASS_COUNT: usize = 11;
 pub type Profile = [f64; PASS_COUNT + 1];
 pub const NO_TIMES: Profile = [-1.; PASS_COUNT + 1];
 
@@ -27,6 +27,8 @@ pub enum Stage {
     Focus = 6,
     Lighting = 7,
     Cull = 8,
+    ParticleUpdate = 9,
+    ParticleDraw = 10,
 }
 
 use Stage::*;
@@ -38,14 +40,21 @@ pub struct FrameGraph {
     pub bloom: bool,
     pub deferred: bool,
     cull: bool,
+    pub particles: bool,
 }
 
 impl FrameGraph {
-    pub fn compile(flags: u32) -> Self {
+    #[cfg(test)]
+    fn compile(flags: u32) -> Self {
+        Self::with_particles(flags, false)
+    }
+
+    pub fn with_particles(flags: u32, requested: bool) -> Self {
         let mut graph = Self {
             order: [Composite; PASS_COUNT],
             len: 0,
             cull: flags & (GPU_CULLING | FLAT) == GPU_CULLING,
+            particles: requested && flags & (FLAT | VIEW) == 0,
             flat: flags & FLAT != 0,
             bloom: flags & BLOOM != 0 && flags & VIEW == 0,
             deferred: flags & (DEFERRED | FLAT) == DEFERRED,
@@ -69,10 +78,16 @@ impl FrameGraph {
             Geometry if self.flat || self.deferred => &[],
             Geometry => &[Shadow],
             Lighting => &[Shadow, Geometry],
+            ParticleUpdate => &[],
+            ParticleDraw if self.deferred => &[Lighting, ParticleUpdate],
+            ParticleDraw => &[Geometry, ParticleUpdate],
+            Extract if self.particles => &[ParticleDraw],
             Extract if self.deferred => &[Lighting],
             Extract => &[Geometry],
             Horizontal => &[Extract],
             Vertical => &[Horizontal],
+            Composite if self.particles && self.bloom => &[ParticleDraw, Vertical],
+            Composite if self.particles => &[ParticleDraw],
             Composite if self.bloom && self.deferred => &[Lighting, Vertical],
             Composite if self.bloom => &[Geometry, Vertical],
             Composite if self.deferred => &[Lighting],
@@ -154,7 +169,7 @@ mod tests {
         let pairs = [0u64, 1, 10, 12, 20, 23, 30, 34, 40, 45];
         assert_eq!(
             flat.profile(bytemuck::cast_slice(&pairs), 1e6),
-            [45., -1., 1., 5., 2., 3., 4., -1., -1., -1.]
+            [45., -1., 1., 5., 2., 3., 4., -1., -1., -1., -1., -1.]
         );
     }
 
@@ -176,8 +191,41 @@ mod tests {
         let pairs = [0u64, 9, 10, 11, 12, 14, 15, 18];
         assert_eq!(
             forward.profile(bytemuck::cast_slice(&pairs), 1e6),
-            [18., 1., 2., 3., -1., -1., -1., -1., -1., 9.]
+            [18., 1., 2., 3., -1., -1., -1., -1., -1., 9., -1., -1.]
         );
+    }
+
+    #[test]
+    fn particles_load_opaque_light_and_feed_bloom_only_in_3d_color() {
+        let graph = FrameGraph::with_particles(GPU_CULLING | DEFERRED | BLOOM | FOCUS, true);
+        assert_eq!(
+            graph.stages(),
+            &[
+                Cull,
+                Shadow,
+                Geometry,
+                Lighting,
+                ParticleUpdate,
+                ParticleDraw,
+                Extract,
+                Horizontal,
+                Vertical,
+                Composite,
+                Focus
+            ]
+        );
+        assert_eq!(graph.query_bytes(), 176);
+        let forward = FrameGraph::with_particles(0, true);
+        assert_eq!(
+            forward.stages(),
+            &[Shadow, Geometry, ParticleUpdate, ParticleDraw, Composite]
+        );
+        for flags in [FLAT, 1, 2, 3, 4] {
+            assert_eq!(
+                FrameGraph::with_particles(flags, true).stages(),
+                FrameGraph::compile(flags).stages()
+            );
+        }
     }
 
     #[test]
@@ -198,7 +246,7 @@ mod tests {
         let pairs = [0u64, 1, 10, 12, 20, 23, 30, 34];
         assert_eq!(
             diagnostic.profile(bytemuck::cast_slice(&pairs), 1e6),
-            [34., 1., 2., 4., -1., -1., -1., -1., 3., -1.]
+            [34., 1., 2., 4., -1., -1., -1., -1., 3., -1., -1., -1.]
         );
     }
 }

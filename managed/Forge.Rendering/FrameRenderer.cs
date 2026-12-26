@@ -10,7 +10,8 @@ public enum FrameView : byte { Color, Normals, Depth, AmbientOcclusion, Lighting
 public enum RenderPass : uint
 {
     Shadow = 0, Geometry = 1, Composite = 2, BloomExtract = 3,
-    BloomHorizontal = 4, BloomVertical = 5, Focus = 6, Lighting = 7, Cull = 8
+    BloomHorizontal = 4, BloomVertical = 5, Focus = 6, Lighting = 7, Cull = 8,
+    ParticleUpdate = 9, ParticleDraw = 10
 }
 
 public enum CullingState : uint { Disabled, Unsupported, NoImmutableGeometry, Retained, Active }
@@ -40,12 +41,13 @@ public readonly record struct DepthOfField(float NearLimit, float NearTransition
 /// Returned pixel buffers are valid until Draw is called again. Pixel coordinates start at the top left.</summary>
 public sealed partial class FrameRenderer
 {
-    [DllImport("forge_renderer")] static extern unsafe int forge_render_motion(uint w, uint h,
+    [DllImport("forge_renderer")] static extern unsafe int forge_render_particles(uint w, uint h,
         Vertex* v, uint count, float* camera, byte* pixels, uint* ids, float* depth,
         float* light, uint flags, byte* grade, uint gradeLength, float* originScale,
         float* sun, PointLight* lamps, uint lampCount,uint fixedCount,ulong revision,Vector4* parameters,
         uint texWidth, uint texHeight, byte* rgba, ulong textureRevision, RigidTransform* transforms, uint transformCount, DepthOfField* lens,
-        DrawRange* ranges,uint rangeCount, NormalVisibility* normals, DiffusePeak* lightMap,MotionDescriptor* motion);
+        DrawRange* ranges,uint rangeCount, NormalVisibility* normals, DiffusePeak* lightMap,MotionDescriptor* motion,
+        ParticleEmitter* emitters, uint emitterCount);
     [DllImport("forge_renderer")] static extern IntPtr forge_renderer_info();
     [DllImport("forge_renderer")] static extern IntPtr forge_renderer_error();
     [DllImport("forge_renderer")] static extern double forge_gpu_ms();
@@ -392,11 +394,13 @@ public sealed partial class FrameRenderer
         if (!direct && bgra.Length != n * 4) bgra = new byte[n * 4];
         if (picking && ids.Length != n) { ids = new uint[n]; depth = new float[n]; }
         motionToken=0;
+        var emitters = ParticleEmitters.Span;
         fixed (Vertex* v = buffer) fixed (byte* px = bgra) fixed (uint* map = ids)
         fixed (float* z = depth) fixed (float* light = Lighting)
         fixed (byte* grade = gradeBytes) fixed (PointLight* lamps = points)
         fixed (byte* rgba=texture)
         fixed (DrawRange* runs=CollectionsMarshal.AsSpan(ranges))
+        fixed (ParticleEmitter* sources=emitters)
         fixed (RigidTransform* transform=transforms)
         fixed (NormalVisibility* normal = normals) fixed (DiffusePeak* hdr = lightMap)
         fixed (Matrix4x4* models=prior?.Models)
@@ -404,7 +408,7 @@ public sealed partial class FrameRenderer
         {
             motion.Models=models;
             motion.Positions=positions;
-            if (forge_render_motion((uint)width, (uint)height, v, (uint)count, (float*)&vp, direct ? null : px,
+            if (forge_render_particles((uint)width, (uint)height, v, (uint)count, (float*)&vp, direct ? null : px,
                     picking ? map : null, picking ? z : null, light,
                     (uint)View | (GpuCulling ? 64u : 0u) | (!SpatialSmoothing || direct && temporal ? 128u : 0u) |
                     (DeferredLighting ? 32768u : 0u) | (ReversedZ ? 16384u : 0u) |
@@ -413,7 +417,7 @@ public sealed partial class FrameRenderer
                     (uint)gradeBytes.Length, (float*)&normalization, (float*)&sun, lamps, (uint)points.Length,
                     (uint)staticCount, revision, &parameters, texWidth, texHeight, rgba, textureRevision,
                     transform, (uint)transforms.Length, &lens,runs,(uint)ranges.Count,
-                    capture ? normal : null, capture ? hdr : null,prior==null?null:&motion) != 0)
+                    capture ? normal : null, capture ? hdr : null,prior==null?null:&motion,sources,(uint)emitters.Length) != 0)
                 throw new InvalidOperationException(Marshal.PtrToStringUTF8(forge_renderer_error()));
         }
         prior?.Commit(vp,normalization,ReversedZ,transforms,!TransformKeys.IsEmpty);

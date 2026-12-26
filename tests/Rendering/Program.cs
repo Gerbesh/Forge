@@ -7,6 +7,19 @@ var moduleIndex=Array.IndexOf(args,"--dx12-module");
 string module=moduleIndex<0 ? null : args[moduleIndex+1];
 var vkIndex=Array.IndexOf(args,"--vulkan-module");
 string vkModule=vkIndex<0 ? null : args[vkIndex+1];
+if(args.Contains("--particles-only"))
+{
+    try
+    {
+        foreach(var (w,h) in new[] { (1920,1080), (2560,1440) })
+        {
+            ParticleTests.Check(w,h);
+            if(args.Contains("--profile")) ParticleTests.Profile(w,h);
+        }
+    }
+    finally { FrameRenderer.Shutdown(); }
+    return;
+}
 if(args.Contains("--culling-only"))
 {
     try
@@ -491,6 +504,7 @@ try
         }
         FrameRenderer.DetachWindow();
         CullingTests.Check(w,h);
+        ParticleTests.Check(w,h);
         DeferredTests.Compare(w,h);
         MotionTests.Check(w,h);
         Console.WriteLine($"{w}x{h} camera, skinned, streamed and invalid motion passed");

@@ -18,7 +18,7 @@ internal static class PrepareTests
         Expect(WarmupPipelines.None);
         try
         {
-            FrameRenderer.Prepare((WarmupPipelines)256);
+            FrameRenderer.Prepare((WarmupPipelines)512);
             throw new Exception("Unknown warmup bit accepted");
         }
         catch(InvalidOperationException failure) when(failure.Message.Contains("mask")) { }
@@ -94,7 +94,7 @@ internal static class PrepareTests
         FrameRenderer.Shutdown();
         Expect(WarmupPipelines.None);
         const WarmupPipelines deferred=WarmupPipelines.DeferredMotion|WarmupPipelines.DeferredMotionReversed|
-            WarmupPipelines.Deferred;
+            WarmupPipelines.Deferred|WarmupPipelines.Particles;
         if(!FrameRenderer.Prepare(deferred|WarmupPipelines.Culling))throw new Exception("Cold deferred preparation failed");
         var warmed=deferred|(FrameRenderer.CachedPipelines&WarmupPipelines.Culling);
         Expect(warmed);

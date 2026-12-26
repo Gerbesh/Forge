@@ -6,6 +6,8 @@ mod deferred;
 mod layers;
 #[path = "motion.rs"]
 pub mod motion;
+#[path = "particles.rs"]
+pub mod particles;
 #[path = "present_timing.rs"]
 mod present_timing;
 #[path = "preview.rs"]
@@ -21,7 +23,8 @@ const TEMPORAL: u32 = 16;
 const SPATIAL: u32 = 32;
 const DEFERRED: u32 = 64;
 const CULLING: u32 = 128;
-pub const OPTIONAL: u32 = 15 | TEMPORAL | SPATIAL | DEFERRED | CULLING;
+const PARTICLES: u32 = 256;
+pub const OPTIONAL: u32 = 15 | TEMPORAL | SPATIAL | DEFERRED | CULLING | PARTICLES;
 use crate::Phase;
 use crate::graph::{FrameGraph, NO_TIMES, PASS_COUNT, Profile, Stage};
 use glam::{Mat4, Vec3};
@@ -95,6 +98,7 @@ fn bin_lights(data: &mut [f32; UNIFORM_FLOATS], count: usize, vp: Mat4, width: u
 pub const MAX_TRANSFORMS: u32 = 65536;
 pub struct Geometry<'a> {
     pub history: Option<motion::History<'a>>,
+    pub emitters: &'a [u32],
     pub ranges: &'a [[u32; 2]],
     pub transforms: &'a [u8],
     pub bytes: &'a [u8],
@@ -554,6 +558,7 @@ pub struct Gpu {
     vertices: Buffer,
     fixed: Option<(Buffer, u64, u32)>,
     culler: Option<culling::Culler>,
+    particles: Option<particles::System>,
     lookup: Image,
     repeat: Sampler,
     lookup_key: Option<u64>,
@@ -600,6 +605,10 @@ impl Gpu {
             Phase::Culling.publish();
             self.ensure_culler()?;
         }
+        if mask & PARTICLES != 0 && self.particles.is_none() {
+            Phase::Particles.publish();
+            self.particles = Some(particles::System::new(&self.device)?);
+        }
         Ok(())
     }
 
@@ -608,6 +617,7 @@ impl Gpu {
             | self.scalers.mask()
             | (u32::from(self.deferred.is_some()) * DEFERRED)
             | (u32::from(self.culler.is_some()) * CULLING)
+            | (u32::from(self.particles.is_some()) * PARTICLES)
     }
 
     pub fn new(grade: &str) -> Result<Self, String> {
@@ -817,6 +827,7 @@ impl Gpu {
             vertices,
             fixed: None,
             culler: None,
+            particles: None,
             shadow_map,
             shadow,
             scene,
@@ -912,6 +923,7 @@ impl Gpu {
         h: u32,
         Geometry {
             history,
+            emitters,
             ranges,
             transforms,
             bytes,
@@ -1020,7 +1032,11 @@ impl Gpu {
         let history_bytes = previous.iter().map(|bytes| bytes.len()).sum::<usize>();
         let retain = self.flags & DIRECT != 0
             && (fixed_count == 0 || revision != 0)
-            && triangles.len() + transforms.len() + std::mem::size_of_val(ranges) + history_bytes
+            && triangles.len()
+                + transforms.len()
+                + std::mem::size_of_val(ranges)
+                + history_bytes
+                + size_of_val(emitters)
                 <= 512 * 1024;
         if !retain {
             self.retained.invalidate();
@@ -1042,6 +1058,7 @@ impl Gpu {
                 previous[2],
                 previous[3],
                 previous[4],
+                bytemuck::cast_slice(emitters),
             ],
         ) {
             self.retained.commit();
@@ -1105,7 +1122,18 @@ impl Gpu {
         if !cull {
             flags &= !crate::graph::GPU_CULLING;
         }
-        let graph = FrameGraph::compile(flags);
+        let graph = FrameGraph::with_particles(flags, !emitters.is_empty());
+        if graph.particles {
+            if self.particles.is_none() {
+                self.particles = Some(particles::System::new(&self.device)?);
+            }
+            self.particles.as_mut().unwrap().upload(
+                &self.device,
+                &self.queue,
+                &self.uniform,
+                emitters,
+            );
+        }
         // Alternating a thumbnail with the main view must not reallocate the
         // full render graph. Retain at most one extra target up to 1 MP.
         if self
@@ -1230,6 +1258,18 @@ impl Gpu {
             };
             match stage {
                 Stage::Cull => culler.unwrap().encode(&mut encoder, compute_time()),
+                Stage::ParticleUpdate => self.particles.as_ref().unwrap().update(
+                    &mut encoder,
+                    emitters[0],
+                    compute_time(),
+                ),
+                Stage::ParticleDraw => self.particles.as_ref().unwrap().draw(
+                    &mut encoder,
+                    s,
+                    emitters[0],
+                    reversed,
+                    self.timestamp(index),
+                ),
                 Stage::Shadow => {
                     let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                         label: Some("Directional shadow"),
@@ -1500,6 +1540,7 @@ fn direct_resize_skips_staging_and_offscreen_grows_on_demand() {
             h,
             Geometry {
                 history: None,
+                emitters: &[],
                 ranges: &[],
                 transforms: &[],
                 bytes: &[],

@@ -106,6 +106,31 @@ var cullMs = FrameRenderer.PassMilliseconds(RenderPass.Cull);
 
 Если выбирать объект нужно лишь по щелчку, передайте `picking: false`, затем вызовите `ReadPicking()` перед `IdAt` и `SurfaceAt`. Рендерер повторит кадр без шага симуляции. До чтения сохраните параметры и содержимое палитры неизменными. После завершения работы всех представлений вызовите `FrameRenderer.Shutdown()`.
 
+## Частицы
+
+Вызовите `FrameRenderer.Prepare(WarmupPipelines.Particles)` при загрузке, если нужно заранее подготовить шейдеры. Пример одиночной вспышки с отскоком от земли в начале координат выглядит так.
+
+```csharp
+var sparks = new ParticleEmitter
+{
+    Origin = new(0, 1, 0), Count = 300, Seed = 7,
+    Velocity = new(0, 2, 0), Spread = 2, Acceleration = new(0, -9.81f, 0),
+    StartRadius = .02f, StartColor = new(5, 1.8f, .3f, 1),
+    Lifetime = 1.3f, StreakSeconds = .035f,
+    Flags = ParticleFlags.Additive | ParticleFlags.Floor,
+    FloorY = 0, Restitution = .4f
+};
+ParticleEmitter[] batch = [sparks];
+renderer.ParticleEmitters = batch;
+
+// Перед каждым Draw или Submit
+batch[0] = sparks with { Age = (float)(simulationSeconds - ignitionSeconds) };
+```
+
+Возраст до нуля скрывает частицы. Чтобы растянуть вспышку на всё время жизни, задайте `ReleaseDuration = Lifetime`. Для непрерывного потока добавьте флаг `ParticleFlags.Loop`. Чтобы отключить эффекты, присвойте `renderer.ParticleEmitters = default`. Для точного повтора сохраните состояние источника, ключ, момент запуска и время симуляции. При перемотке с временным сглаживанием сбросьте историю изображения.
+
+[«Бокс 07»](../../samples/particles/README.md) сочетает несколько источников. [Ограничения, порядок смешивания и замеры](../../native/renderer/README.md#частицы-на-gpu) приведены рядом с описанием графа кадра.
+
 ## Глубина резкости
 
 Свойство `Lens` задаёт размытие после обработки цвета. Например, `renderer.Lens = new DepthOfField(-3, 5, 6, 12, 4);` оставляет в фокусе область от трёх единиц перед началом координат рендера до шести единиц за ним по направлению взгляда. Максимальный радиус в четыре пикселя достигается через пять единиц на ближней стороне и через двенадцать на дальней. При переносе начала координат пересчитайте обе границы относительно новой точки. Все расстояния задаются в единицах игрового мира.

@@ -111,6 +111,18 @@ pub unsafe extern "C" fn forge_renderer_poll_timing_v2(
     times: *mut f64,
     cull_ms: *mut f64,
 ) -> i32 {
+    unsafe { forge_renderer_poll_timing_v3(ticket, times, cull_ms, std::ptr::null_mut()) }
+}
+
+/// # Safety
+/// Same outputs as v2. Optional particle_ms points to two more disjoint doubles.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn forge_renderer_poll_timing_v3(
+    ticket: *mut u64,
+    times: *mut f64,
+    cull_ms: *mut f64,
+    particle_ms: *mut f64,
+) -> i32 {
     call(|g| {
         if ticket.is_null() || times.is_null() {
             return Err("Missing GPU timing output".into());
@@ -145,6 +157,10 @@ pub unsafe extern "C" fn forge_renderer_poll_timing_v2(
             std::ptr::copy_nonoverlapping(world.as_ptr(), times, 9);
             if !cull_ms.is_null() {
                 *cull_ms = world[1 + Stage::Cull as usize];
+            }
+            if !particle_ms.is_null() {
+                *particle_ms = world[1 + Stage::ParticleUpdate as usize];
+                *particle_ms.add(1) = world[1 + Stage::ParticleDraw as usize];
             }
             *times.add(9) = end.saturating_sub(begin) as f64 * period as f64 / 1e6;
             *ticket = sample.ticket;

@@ -51,6 +51,7 @@ int32_t forge_render_ui(uint32_t width, uint32_t height, const ForgeUiItem *item
 #define FORGE_WARM_SPATIAL                32u
 #define FORGE_WARM_DEFERRED               64u
 #define FORGE_WARM_CULLING               128u /* skipped on unsupported adapters */
+#define FORGE_WARM_PARTICLES             256u
 int32_t forge_renderer_prepare_pipelines(const uint8_t *grade, uint32_t grade_len,
         const uint8_t *pixel, uint32_t pixel_len, uint32_t mask, uint32_t *created);
 /* Includes pipelines compiled on first use. Blocks under the renderer lock.
@@ -62,7 +63,7 @@ enum ForgePreparationStage {
     FORGE_PREPARE_IDLE, FORGE_PREPARE_DEVICE, FORGE_PREPARE_WORLD,
     FORGE_PREPARE_GRADE, FORGE_PREPARE_COMPOSITOR, FORGE_PREPARE_MOTION,
     FORGE_PREPARE_TEMPORAL, FORGE_PREPARE_SPATIAL, FORGE_PREPARE_DEFERRED,
-    FORGE_PREPARE_CULLING
+    FORGE_PREPARE_CULLING, FORGE_PREPARE_PARTICLES
 };
 uint32_t forge_renderer_preparation_stage(void);
 
@@ -242,6 +243,38 @@ int32_t forge_render_motion(uint32_t width, uint32_t height,
                          const uint32_t (*ranges)[2], uint32_t range_count,
                          uint8_t *normal_visibility, uint16_t *diffuse_peak,
                          const ForgeMotion *motion);
+/* Like forge_render_motion, with optional GPU emitters in 3D color views.
+   Elapsed time in seconds, sizes in world units, linear RGB in [0,65504] and
+   alpha in [0,1]. At most 64 records, 1..1048576 particles total.
+   Blank list: NULL,0. Release and streak durations are in [0,lifetime].
+   Floor requires nonpositive vertical acceleration and spawns at or above floor_y. */
+#define FORGE_PARTICLE_LOOP     1u
+#define FORGE_PARTICLE_ADDITIVE 2u
+#define FORGE_PARTICLE_FLOOR    4u
+typedef struct ForgeParticleEmitter {
+    float origin[3], age;
+    float half_size[3], lifetime;
+    float velocity[3], spread;
+    float acceleration[3], start_radius;
+    float start_color[4], end_color[4];
+    float end_radius, release_duration, streak_seconds, floor_y;
+    uint32_t count, seed, flags;
+    float restitution;
+} ForgeParticleEmitter;
+int32_t forge_render_particles(uint32_t width, uint32_t height,
+                         const ForgeVertex *vertices, uint32_t vertex_count,
+                         const float *view_projection, uint8_t *bgra,
+                         uint32_t *ids, float *depth, const float *lighting,
+                         uint32_t flags, const uint8_t *grade, uint32_t grade_len,
+                         const float *origin_scale, const float *sun,
+                         const float *points, uint32_t point_count,
+                         uint32_t fixed_count, uint64_t revision, const float *grade_parameters,
+                         uint32_t tex_width, uint32_t tex_height, const uint8_t *rgba, uint64_t texture_revision,
+                         const ForgeRigidTransform *transforms, uint32_t transform_count, const float *lens,
+                         const uint32_t (*ranges)[2], uint32_t range_count,
+                         uint8_t *normal_visibility, uint16_t *diffuse_peak,
+                         const ForgeMotion *motion,
+                         const ForgeParticleEmitter *emitters, uint32_t emitter_count);
 /* Explicit synchronous capture. RGBA16Float: previous minus current XY
    (render pixels, Y down), previous depth, validity. Expires on next draw. */
 int32_t forge_renderer_read_motion(uint64_t token, uint32_t width, uint32_t height, uint16_t *out);
@@ -432,7 +465,8 @@ ForgeVisibility forge_gpu_visibility(void);
    Pass 0: shadow map. Pass 1: lit geometry. Pass 2: final composition.
    Passes 3, 4 and 5: bloom extraction, horizontal and vertical filter.
    Pass 6: depth of field. Pass 7: deferred lighting (pass 1 writes
-   the G-buffer in this mode). Pass 8: static mesh culling. */
+   the G-buffer in this mode). Pass 8: static mesh culling.
+   Passes 9 and 10: emitter evaluation and drawing. */
 double forge_gpu_ms(void);
 double forge_gpu_pass_ms(uint32_t pass);
 /* Between direct submission and presentation request one timestamp sample.
@@ -446,6 +480,9 @@ int32_t forge_renderer_request_timing(uint64_t ticket, uint32_t *accepted);
 int32_t forge_renderer_poll_timing(uint64_t *ticket, double times[10]);
 /* Same ten values, plus optional culling duration in ms (-1 when skipped). */
 int32_t forge_renderer_poll_timing_v2(uint64_t *ticket, double times[10], double *cull_ms);
+/* Optional particle_ms receives two more doubles: update, draw. */
+int32_t forge_renderer_poll_timing_v3(uint64_t *ticket, double times[10], double *cull_ms,
+                                     double particle_ms[2]);
 void forge_renderer_shutdown(void);
 #ifdef __cplusplus
 }

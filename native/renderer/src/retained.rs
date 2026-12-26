@@ -5,7 +5,7 @@
 pub(super) struct RetainedWorld {
     valid: bool,
     state: [u64; 5],
-    inputs: [Vec<u8>; 9],
+    inputs: [Vec<u8>; 10],
 }
 
 impl RetainedWorld {
@@ -13,7 +13,7 @@ impl RetainedWorld {
         self.valid = false;
     }
 
-    pub fn matches(&mut self, state: [u64; 5], inputs: [&[u8]; 9]) -> bool {
+    pub fn matches(&mut self, state: [u64; 5], inputs: [&[u8]; 10]) -> bool {
         let was_valid = std::mem::take(&mut self.valid);
         let mut unchanged = was_valid && self.state == state;
         for (prior, next) in self.inputs.iter_mut().zip(inputs) {
@@ -49,6 +49,7 @@ mod tests {
             b"g",
             b"h",
             b"i",
+            b"j",
         ];
         let key = [1; 5];
         assert!(!last.matches(key, data));
