@@ -5,7 +5,12 @@ namespace Forge;
 
 /// <summary>A trusted native callback and its context. See ForgeDx12Record in
 /// forge_renderer.h. The caller owns the module and all effect resources.</summary>
-public readonly record struct Dx12Effect(nint Record, nint Context);
+public readonly record struct Dx12Effect(nint Record, nint Context)
+{
+    /// <summary>Request ABI v2 to replace the temporal pass. Enable TemporalReconstruction
+    /// before Submit. Use only with a ForgeDx12Reconstruction-aware recorder.</summary>
+    public bool Reconstruct { get; init; }
+}
 
 public enum Dx12Status : uint { Disabled, Unsupported, Busy, Declined, Applied }
 
@@ -19,7 +24,7 @@ public sealed partial class FrameRenderer
         public Dx12Status Status;
     }
 
-    /// <summary>Optional pre-overlay pass. Consumes TAA output when enabled,
+    /// <summary>Optional pre-overlay pass. By default consumes TAA output when enabled,
     /// otherwise scene colour. A successful pass also handles spatial scaling.
     /// Clear the property and drain before releasing the callback or context.</summary>
     public Dx12Effect Dx12Effect { get; set; }

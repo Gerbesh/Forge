@@ -569,6 +569,101 @@ impl Gpu {
             );
             screen.offset = offset;
         }
+        // v2 consumes the jittered world before built-in TAA. On decline
+        // the temporal pass below still sees the original depth and colour.
+        let reconstruct = native.as_ref().is_some_and(|(_, _, e)| e.version == 2);
+        let mut native = native;
+        let mut dispatch = |encoder: &mut CommandEncoder,
+                            writes: &mut Option<RenderPassTimestampWrites<'_>>,
+                            texture: &Texture,
+                            view: &TextureView|
+         -> Result<Option<TextureView>, String> {
+            #[cfg(not(any(windows, target_os = "linux")))]
+            let result = {
+                let _ = (encoder, writes, texture, view);
+                if let Some((_, _, effect)) = native.take() {
+                    effect.status = if temporal.is_some_and(|t| t.debug != 0) {
+                        0
+                    } else {
+                        1
+                    };
+                }
+                None
+            };
+            #[cfg(any(windows, target_os = "linux"))]
+            let result = if let Some((backend, wait_us, effect)) = native.take() {
+                if temporal.is_some_and(|t| t.debug != 0) {
+                    effect.status = 0;
+                    None
+                } else if self
+                    .native
+                    .as_ref()
+                    .map_or_else(|| self.adapter.get_info().backend, |p| p.backend)
+                    != backend
+                {
+                    effect.status = 1;
+                    None
+                } else {
+                    if self.native.is_none() {
+                        self.native = Some(NativePass::new(&self.device, backend)?);
+                    }
+                    let pass = self.native.as_mut().unwrap();
+                    let reversed = self.flags & crate::graph::REVERSED_Z != 0;
+                    if reconstruct
+                        && self.present_timing.graph.is_none()
+                        && let Some(view) =
+                            pass.retained(effect, temporal.unwrap(), src, dst, reversed)
+                    {
+                        effect.status = 4;
+                        Some(view)
+                    } else if pass.available(wait_us)? {
+                        // A non-retained TAA pass may already have consumed the
+                        // first timestamp. Do not send an empty query descriptor.
+                        let start = writes.as_mut().and_then(|w| {
+                            let index = w.beginning_of_pass_write_index.take()?;
+                            Some(RenderPassTimestampWrites {
+                                query_set: w.query_set,
+                                beginning_of_pass_write_index: Some(index),
+                                end_of_pass_write_index: None,
+                            })
+                        });
+                        pass.run(
+                            native::Inputs {
+                                device: &self.device,
+                                queue: &self.queue,
+                                encoder,
+                                colour: texture,
+                                view,
+                                depth: &s.depth,
+                                motion: self
+                                    .motion
+                                    .as_ref()
+                                    .filter(|_| self.motion_token != 0)
+                                    .map(|m| &m.image),
+                                dst,
+                                reversed,
+                                temporal,
+                                token: self.motion_token,
+                                start,
+                            },
+                            effect,
+                        )?
+                    } else {
+                        effect.status = 2;
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            Ok(result)
+        };
+        let mut external = if reconstruct {
+            dispatch(&mut encoder, &mut writes, &s.output.texture, &screen.view)?
+        } else {
+            None
+        };
+        let temporal = temporal.filter(|_| external.is_none());
         let mut reused = false;
         let resolved = if let Some(t) = temporal {
             let vectors = &self.motion.as_ref().ok_or("Missing motion vectors")?.image;
@@ -589,10 +684,14 @@ impl Gpu {
                 Some(history.retained(t))
             } else {
                 // Screen timing includes reconstruction, history copies and UI.
-                let start = writes.as_mut().map(|w| RenderPassTimestampWrites {
-                    query_set: w.query_set,
-                    beginning_of_pass_write_index: w.beginning_of_pass_write_index.take(),
-                    end_of_pass_write_index: None,
+                let start = writes.as_mut().and_then(|w| {
+                    Some(RenderPassTimestampWrites {
+                        query_set: w.query_set,
+                        beginning_of_pass_write_index: Some(
+                            w.beginning_of_pass_write_index.take()?,
+                        ),
+                        end_of_pass_write_index: None,
+                    })
                 });
                 Some(history.resolve(temporal::Inputs {
                     device: &self.device,
@@ -611,71 +710,14 @@ impl Gpu {
             None
         };
         let colour = resolved.map_or(&screen.view, |r| &r.0.view);
-        #[cfg(not(any(windows, target_os = "linux")))]
-        let external: Option<&TextureView> = {
-            if let Some((_, _, effect)) = native {
-                effect.status = 1;
-            }
-            None
-        };
-        #[cfg(any(windows, target_os = "linux"))]
-        let external = if let Some((backend, wait_us, effect)) = native {
-            if matches!(resolved, Some((_, Some(_)))) {
-                effect.status = 0;
-                None
-            } else if self
-                .native
-                .as_ref()
-                .map_or_else(|| self.adapter.get_info().backend, |p| p.backend)
-                != backend
-            {
-                effect.status = 1;
-                None
-            } else {
-                if self.native.is_none() {
-                    self.native = Some(NativePass::new(&self.device, backend)?);
-                }
-                let pass = self.native.as_mut().unwrap();
-                if pass.available(wait_us)? {
-                    // A non-retained TAA pass may already have consumed the
-                    // first timestamp. Do not send an empty query descriptor.
-                    let start = writes.as_mut().and_then(|w| {
-                        let index = w.beginning_of_pass_write_index.take()?;
-                        Some(RenderPassTimestampWrites {
-                            query_set: w.query_set,
-                            beginning_of_pass_write_index: Some(index),
-                            end_of_pass_write_index: None,
-                        })
-                    });
-                    pass.run(
-                        native::Inputs {
-                            device: &self.device,
-                            queue: &self.queue,
-                            encoder: &mut encoder,
-                            colour: resolved.map_or(&s.output.texture, |r| &r.0.texture),
-                            view: colour,
-                            depth: &s.depth,
-                            motion: self
-                                .motion
-                                .as_ref()
-                                .filter(|_| self.motion_token != 0)
-                                .map(|m| &m.image),
-                            dst,
-                            reversed: self.flags & crate::graph::REVERSED_Z != 0,
-                            temporal,
-                            token: self.motion_token,
-                            start,
-                        },
-                        effect,
-                    )?
-                } else {
-                    effect.status = 2;
-                    None
-                }
-            }
-        } else {
-            None
-        };
+        if !reconstruct {
+            external = dispatch(
+                &mut encoder,
+                &mut writes,
+                resolved.map_or(&s.output.texture, |r| &r.0.texture),
+                colour,
+            )?;
+        }
         let full_size = src == dst || resolved.is_some() || external.is_some();
         let world_pipe = if let Some((_, Some(debug))) = resolved {
             debug
@@ -685,7 +727,7 @@ impl Gpu {
             self.scalers.spatial(&self.device)?
         };
         let inputs = [
-            BindingResource::TextureView(external.unwrap_or(colour)),
+            BindingResource::TextureView(external.as_ref().unwrap_or(colour)),
             BindingResource::Sampler(&s.filter),
         ];
         let world = bind(
@@ -791,6 +833,10 @@ impl Gpu {
         self.queue.submit([encoder.finish()]);
         if let Some(t) = temporal {
             screen.temporal.as_mut().unwrap().commit(t, reused);
+        }
+        #[cfg(any(windows, target_os = "linux"))]
+        if reconstruct && external.is_some() {
+            self.native.as_mut().unwrap().commit(self.motion_token);
         }
         if let Some(data) = sample {
             self.present_timing.map(data);
@@ -1123,7 +1169,8 @@ unsafe fn present_native(
         let native = effect.as_mut();
         if let Some(e) = native.as_deref()
             && (e.size as usize != size_of::<NativeEffect>()
-                || e.version != 1
+                || !(1..=2).contains(&e.version)
+                || (e.version == 2 && temporal.is_null())
                 || e.record.is_none())
         {
             return Err("Invalid native effect descriptor".into());

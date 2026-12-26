@@ -23,6 +23,38 @@ pub(crate) struct NativePass {
     recorder: Recorder,
     prepare: RenderPipeline,
     output: Option<Image>,
+    history: Option<History>,
+}
+
+// Each v2 recorder sees its own last accepted output, before HUD. A gap,
+// different callback/context, cut, resize or failed submit invalidates it.
+pub(super) struct History {
+    pub colour: Image,
+    pub depth: Image,
+    pub offset: [f32; 2],
+    pub token: u64,
+    owner: (usize, usize, bool),
+}
+
+impl NativeEffect {
+    fn owner(&self, reversed: bool) -> (usize, usize, bool) {
+        (
+            self.record.unwrap() as usize,
+            self.context as usize,
+            reversed,
+        )
+    }
+}
+
+fn target(device: &Device, dst: (u32, u32)) -> Image {
+    Image::new(
+        device,
+        "Native world output",
+        dst.0,
+        dst.1,
+        FORMAT,
+        TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
+    )
 }
 enum Recorder {
     #[cfg(windows)]
@@ -44,6 +76,7 @@ impl NativePass {
             recorder,
             prepare: pipeline(device, &shader, "vertex", Some("prepare"), &[FORMAT], None),
             output: None,
+            history: None,
         })
     }
     pub(super) fn available(&self, wait_us: u32) -> Result<bool, String> {
@@ -60,13 +93,41 @@ impl NativePass {
             Recorder::Vulkan(p) => p.drain()?,
         }
         self.output = None;
+        self.history = None;
         Ok(())
+    }
+    // A held view has no new world sample. Keep its exact output while
+    // allowing the HUD, screen filters and presentation to update.
+    pub(super) fn retained(
+        &self,
+        effect: &NativeEffect,
+        frame: &temporal::Frame,
+        src: (u32, u32),
+        dst: (u32, u32),
+        reversed: bool,
+    ) -> Option<TextureView> {
+        let h = self.history.as_ref()?;
+        (h.token != 0
+            && h.token == frame.previous
+            && h.offset == frame.offset
+            && h.owner == effect.owner(reversed)
+            && (h.depth.texture.width(), h.depth.texture.height()) == src
+            && (h.colour.texture.width(), h.colour.texture.height()) == dst)
+            .then(|| h.colour.view.clone())
+    }
+    pub(super) fn commit(&mut self, token: u64) {
+        if let Some(history) = self.history.as_mut() {
+            if history.token == 0 {
+                std::mem::swap(&mut history.colour, self.output.as_mut().unwrap());
+            }
+            history.token = token;
+        }
     }
     pub(super) fn run(
         &mut self,
         mut input: Inputs<'_>,
         effect: &mut NativeEffect,
-    ) -> Result<Option<&TextureView>, String> {
+    ) -> Result<Option<TextureView>, String> {
         let device = input.device;
         let dst = input.dst;
         if self
@@ -74,20 +135,50 @@ impl NativePass {
             .as_ref()
             .is_none_or(|i| (i.texture.width(), i.texture.height()) != dst)
         {
-            self.output = Some(Image::new(
-                device,
-                "Native world output",
-                dst.0,
-                dst.1,
-                FORMAT,
-                TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
-            ));
+            self.output = Some(target(device, dst));
+            self.history = None;
         }
         let output = self.output.as_ref().unwrap();
 
         let view = input.view;
         let depth = input.depth;
         let motion = input.motion;
+        let frame = input.temporal;
+        let owner = effect.owner(input.reversed);
+        if effect.version == 2 {
+            let size = depth.texture.size();
+            if self
+                .history
+                .as_ref()
+                .is_none_or(|h| h.depth.texture.size() != size)
+            {
+                self.history = Some(History {
+                    colour: target(device, dst),
+                    depth: Image::new(
+                        device,
+                        "Native previous depth",
+                        size.width,
+                        size.height,
+                        DEPTH,
+                        TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                    ),
+                    offset: [0.; 2],
+                    token: 0,
+                    owner,
+                });
+            }
+            let history = self.history.as_mut().unwrap();
+            if history.token == 0
+                || history.owner != owner
+                || history.token != frame.unwrap().previous
+            {
+                history.token = 0;
+                history.offset = [0.; 2];
+            }
+        } else {
+            self.history = None;
+        }
+        let prior = self.history.as_ref();
         let start = input.start.take();
         let encoder = &mut *input.encoder;
         let queue = input.queue;
@@ -101,6 +192,8 @@ impl NativePass {
                 BindingResource::TextureView(view),
                 BindingResource::TextureView(&depth.view),
                 BindingResource::TextureView(motion.map_or(view, |m| &m.view)),
+                BindingResource::TextureView(prior.map_or(view, |h| &h.colour.view)),
+                BindingResource::TextureView(prior.map_or(&depth.view, |h| &h.depth.view)),
             ],
         );
         {
@@ -121,10 +214,22 @@ impl NativePass {
 
         let accepted = match &mut self.recorder {
             #[cfg(windows)]
-            Recorder::Dx12(p) => p.record(input, output, effect)?,
-            Recorder::Vulkan(p) => p.record(input, output, effect)?,
+            Recorder::Dx12(p) => p.record(&input, prior, output, effect)?,
+            Recorder::Vulkan(p) => p.record(&input, prior, output, effect)?,
         };
+        if let Some(history) = self.history.as_mut() {
+            history.token = 0;
+            if accepted {
+                input.encoder.copy_texture_to_texture(
+                    depth.texture.as_image_copy(),
+                    history.depth.texture.as_image_copy(),
+                    depth.texture.size(),
+                );
+                history.owner = owner;
+                history.offset = frame.unwrap().offset;
+            }
+        }
         effect.status = if accepted { 4 } else { 3 };
-        Ok(accepted.then_some(&output.view))
+        Ok(accepted.then(|| output.view.clone()))
     }
 }

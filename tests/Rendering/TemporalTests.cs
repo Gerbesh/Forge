@@ -141,7 +141,7 @@ internal static class TemporalTests
 
     // The projected white half-plane has a known subpixel area. Compare one
     // complete sampling cycle with centred rendering at the same input size.
-    static void Edge(int w,int h)
+    internal static void Edge(int w,int h,Action<FrameRenderer,bool> attach=null)
     {
         const float slope=.427f, intercept=.17f;
         var r=new FrameRenderer{Grade="""
@@ -167,6 +167,9 @@ internal static class TemporalTests
             {
                 r.Submit(w*percent/100,h*percent/100,camera);
                 r.PresentScaled(w,h,0);
+                if(attach!=null && r.TemporalReconstruction &&
+                    r.LastNativeStatus!=NativePassStatus.Applied)
+                    throw new Exception($"Native edge reconstruction fell back: {r.LastNativeStatus}");
                 if(read)r.Capture(frame);
             }
             (double error,double change) Measure()
@@ -190,10 +193,12 @@ internal static class TemporalTests
                 return (Math.Sqrt(error/n), change/n);
             }
             r.TemporalReconstruction=false;
+            attach?.Invoke(r,false);
             Draw(true);
             var baseline=Measure().error;
             r.TemporalReconstruction=true;
-            for(int i=0;i<16;i++)Draw(i==15);
+            attach?.Invoke(r,true);
+            for(int i=0;i<16;i++)Draw(attach!=null || i==15);
             Measure();
             double temporal=0,variation=0;
             for(int i=0;i<8;i++){
@@ -202,7 +207,7 @@ internal static class TemporalTests
                 temporal+=sample.error/8;
                 variation+=sample.change/8;
             }
-            Console.WriteLine($"{w}x{h} {percent}% edge RMSE {baseline:F4} -> {temporal:F4}, phase change {variation:F4}");
+            Console.WriteLine($"{w}x{h} {percent}% {(attach==null?"builtin":"native")} edge RMSE {baseline:F4} -> {temporal:F4}, phase change {variation:F4}");
             if(!(baseline>.05 && temporal<baseline && variation<.05))
                 throw new Exception("Temporal reconstruction did not improve the diagonal edge");
             Draw(false);

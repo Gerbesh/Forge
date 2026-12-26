@@ -39,7 +39,7 @@ fn main() {
     let compiler = env::var_os(variable).unwrap_or_else(|| fallback.into());
     let status = Command::new(compiler)
         .args(args)
-        .args(["-O3", "-fvk-u-shift", "1", "0", "-fvk-s-shift", "2", "0"])
+        .args(["-O3", "-fvk-u-shift", "4", "0", "-fvk-s-shift", "5", "0"])
         .arg(if cfg!(feature = "slang") { "-o" } else { "-Fo" })
         .arg(output)
         .arg(SOURCE)

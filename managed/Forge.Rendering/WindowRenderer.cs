@@ -174,7 +174,10 @@ public sealed partial class FrameRenderer
             bool vk=VulkanEffect.Record!=0;
             if(vk && Dx12Effect.Record!=0)
                 throw new InvalidOperationException("Select only one native world pass per renderer.");
-            var native=new NativePass { Size=(uint)sizeof(NativePass),Version=1,
+            bool reconstruct=vk?VulkanEffect.Reconstruct:Dx12Effect.Record!=0 && Dx12Effect.Reconstruct;
+            if(reconstruct && sample.Current==0)
+                throw new InvalidOperationException("Enable TemporalReconstruction before submitting a native reconstruction frame.");
+            var native=new NativePass { Size=(uint)sizeof(NativePass),Version=reconstruct?2u:1u,
                 Record=vk?VulkanEffect.Record:Dx12Effect.Record,Context=vk?VulkanEffect.Context:Dx12Effect.Context };
             LastDx12Status=Dx12Status.Disabled;
             LastNativeStatus=NativePassStatus.Disabled;

@@ -126,7 +126,8 @@ impl NativePass {
 
     pub(super) fn record(
         &mut self,
-        input: Inputs<'_>,
+        input: &Inputs<'_>,
+        prior: Option<&native::History>,
         output: &Image,
         effect: &mut NativeEffect,
     ) -> Result<bool, String> {
@@ -140,13 +141,21 @@ impl NativePass {
             temporal,
             token,
             ..
-        } = input;
+        } = *input;
         let commands = self.buffers[self.next];
         let frame = ForgeVulkanFrame {
-            size: size_of::<ForgeVulkanFrame>() as u32,
-            version: 1,
+            size: if prior.is_some() {
+                size_of::<ForgeVulkanReconstruction>()
+            } else {
+                size_of::<ForgeVulkanFrame>()
+            } as u32,
+            version: effect.version,
             slot: self.next as u32,
-            flags: u32::from(temporal.is_some()) | (u32::from(reversed) << 1),
+            flags: (if prior.is_some() {
+                4
+            } else {
+                u32::from(temporal.is_some())
+            }) | (u32::from(reversed) << 1),
             device: self.device.handle(),
             commands,
             colour: view(colour_view)?,
@@ -164,7 +173,7 @@ impl NativePass {
             scene_height: depth.texture.height(),
             offset: temporal.map_or([0.; 2], |t| t.offset),
             current: token,
-            previous: temporal.map_or(0, |t| t.previous),
+            previous: prior.map_or_else(|| temporal.map_or(0, |t| t.previous), |h| h.token),
             instance: self.instance,
             physical: self.physical,
             get_proc: self.get_proc,
@@ -176,6 +185,27 @@ impl NativePass {
                 .unwrap_or_default(),
             output_image: image(&output.texture)?,
         };
+        let payload = ForgeVulkanReconstruction {
+            frame,
+            history: prior
+                .map(|h| view(&h.colour.view))
+                .transpose()?
+                .unwrap_or_default(),
+            prior_depth: prior
+                .map(|h| view(&h.depth.view))
+                .transpose()?
+                .unwrap_or_default(),
+            prior_offset: prior.map_or([0.; 2], |h| h.offset),
+            history_image: prior
+                .map(|h| image(&h.colour.texture))
+                .transpose()?
+                .unwrap_or_default(),
+            prior_depth_image: prior
+                .map(|h| image(&h.depth.texture))
+                .transpose()?
+                .unwrap_or_default(),
+        };
+        let frame = &payload.frame;
         let slot = &mut self.slots[self.next];
         let dev = &self.device;
         let attachment = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
@@ -222,8 +252,10 @@ impl NativePass {
                     .src_access_mask(write)
                     .dst_access_mask(write | read)],
             );
-            if effect.record.unwrap()(effect.context, (&frame as *const ForgeVulkanFrame).cast())
-                != 1
+            if effect.record.unwrap()(
+                effect.context,
+                (&payload as *const ForgeVulkanReconstruction).cast(),
+            ) != 1
             {
                 // A recorder may decline after recording some commands.
                 dev.reset_command_buffer(commands, Default::default())
@@ -251,6 +283,11 @@ impl NativePass {
             ]);
             if let Some(m) = motion {
                 slot.held.push((m.view.clone(), m.texture.clone()));
+            }
+            if let Some(h) = prior {
+                for plane in [&h.colour, &h.depth] {
+                    slot.held.push((plane.view.clone(), plane.texture.clone()));
+                }
             }
             dev.reset_fences(&[slot.fence]).map_err(err)?;
             dev.queue_submit(

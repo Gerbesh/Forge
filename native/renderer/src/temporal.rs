@@ -7,7 +7,7 @@ pub struct Frame {
     current: u64,
     pub previous: u64,
     pub offset: [f32; 2],
-    debug: u32,
+    pub(super) debug: u32,
 }
 
 impl Frame {

@@ -49,6 +49,19 @@ renderer.View = FrameView.Color;
 
 На Windows и Linux можно назначить `renderer.VulkanEffect = new VulkanEffect(record, context)`. Указывайте только один обработчик на экземпляр. У Vulkan и DX12 разные типы ресурсов и разные функции записи. Свойство `LastNativeStatus` возвращает статус любого из двух вариантов после вывода. При смене режима сначала сбросьте `VulkanEffect` и дождитесь `FrameRenderer.DrainVulkan()`, затем освобождайте ресурсы модуля и устройство. [Пример Vulkan](../../samples/vulkan-sharpen/README.md) показывает компиляцию HLSL в SPIR-V, создание вычислительного конвейера и работу со слотами.
 
+## Замена встроенного TAA
+
+Для обработчика [версии 2](../../native/renderer/README.md#внешняя-временная-реконструкция) включите `TemporalReconstruction` до отправки геометрии. Выбирайте один API по фактическому устройству.
+
+```csharp
+renderer.TemporalReconstruction = true;
+renderer.VulkanEffect = new VulkanEffect(record, context) { Reconstruct = true };
+renderer.Submit(sceneWidth, sceneHeight, camera);
+renderer.PresentScaled(width, height, window);
+```
+
+Для Direct3D 12 назначьте `renderer.Dx12Effect = new Dx12Effect(record, context) { Reconstruct = true }`. Если модуль отклонит кадр, его восстановит встроенный алгоритм. При выключении TAA сбросьте `Reconstruct` для возврата к версии 1 либо снимите обработчик. При смене настроек обработки без замены контекста вызовите `renderer.ResetMotionHistory()` до следующего `Submit`.
+
 ## Геометрия и движение
 
 Для сцен с меняющейся видимостью используйте `SetImmutableSceneParts`. Рендерер узнаёт срезы по массиву, смещению и длине, хранит их в видеопамяти и пересобирает список диапазонов в порядке вызова. Переданные массивы должны оставаться неизменными. При изменении вершин передайте новый массив. Для полного сброса вызовите `SetScene`. Видимые части участвуют в основном проходе, тенях и выборе объектов.

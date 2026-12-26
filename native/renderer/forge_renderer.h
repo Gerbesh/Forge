@@ -271,7 +271,14 @@ int32_t forge_renderer_present_temporal(const ForgeWindowFrame *frame,
         uint32_t world_width, uint32_t world_height, uint64_t hud_revision,
         const uint8_t *code, uint32_t length, const uint8_t *foreground, const float params[16],
         const ForgeTemporal *temporal);
-/* Trusted Direct3D 12 world pass, ABI v1. The callback runs synchronously
+/* Native descriptor version 1 processes the composed world after optional
+   TAA. Version 2 replaces TAA and requires a valid ForgeTemporal. It receives
+   jittered scene-resolution colour and motion, and must reconstruct the
+   full centred output itself. On Busy, Unsupported or Declined the built-in
+   TAA processes the same input instead. The debug history view skips both
+   versions of the callback. Pass version 2 only to an aware recorder.
+
+   Trusted Direct3D 12 world pass. The callback runs synchronously
    under the render lock. No re-entry, exceptions, retaining frame pointers,
    closing the command list or submitting work. Record a complete output
    and return 1, or return 0 to discard the list and use Forge's image.
@@ -281,6 +288,7 @@ int32_t forge_renderer_present_temporal(const ForgeWindowFrame *frame,
 #define FORGE_DX12_SLOTS 4
 #define FORGE_DX12_TEMPORAL 1u
 #define FORGE_DX12_REVERSED 2u
+#define FORGE_DX12_RECONSTRUCT 4u
 typedef struct {
     uint32_t size, version, slot, flags;
     void *device, *commands; /* ID3D12Device, ID3D12GraphicsCommandList (DIRECT) */
@@ -295,13 +303,22 @@ typedef struct {
     float offset[2]; /* depth and motion use scene pixels, jitter right/down */
     uint64_t current, previous; /* motion token or 0, prior TAA token or 0 */
 } ForgeDx12Frame;
+/* When version == 2, cast the callback's frame pointer to this struct.
+   The read-only history holds the prior accepted RGBA8_UNORM output before
+   overlays, prior_depth its R32_FLOAT scene depth. Ignore both when previous
+   is zero. prior_offset uses the same scene pixel convention as offset. */
+typedef struct {
+    ForgeDx12Frame frame;
+    void *history, *prior_depth;
+    float prior_offset[2];
+} ForgeDx12Reconstruction;
 typedef int32_t (*ForgeDx12Record)(void *context, const ForgeDx12Frame *frame);
 enum ForgeDx12Status {
     FORGE_DX12_DISABLED, FORGE_DX12_UNSUPPORTED, FORGE_DX12_BUSY,
     FORGE_DX12_DECLINED, FORGE_DX12_APPLIED
 };
 typedef struct {
-    uint32_t size, version; /* sizeof(ForgeDx12Effect), 1 */
+    uint32_t size, version; /* sizeof(ForgeDx12Effect), 1 or 2 */
     ForgeDx12Record record;
     void *context;
     uint32_t status; /* output ForgeDx12Status */
@@ -312,7 +329,7 @@ int32_t forge_renderer_present_dx12(const ForgeWindowFrame *frame,
         const ForgeTemporal *temporal, ForgeDx12Effect *effect);
 int32_t forge_renderer_drain_dx12(void);
 
-/* Trusted Vulkan world pass, ABI v1. The same lifetime, synchronous
+/* Trusted Vulkan world pass, ABI v1/v2. The same lifetime, synchronous
    recording and decline contract as DX12 applies. The command buffer is
    primary, recording outside a render pass on the graphics queue. Never
    reset/end/submit it, call back into Forge, or retain any frame pointers.
@@ -321,6 +338,7 @@ int32_t forge_renderer_drain_dx12(void);
 #define FORGE_VULKAN_SLOTS 4
 #define FORGE_VULKAN_TEMPORAL 1u
 #define FORGE_VULKAN_REVERSED 2u
+#define FORGE_VULKAN_RECONSTRUCT 4u
 typedef struct {
     uint32_t size, version, slot, flags;
     void *device, *commands; /* VkDevice, VkCommandBuffer */
@@ -336,13 +354,21 @@ typedef struct {
     void *instance, *physical, *get_device_proc_addr; /* PFN_vkGetDeviceProcAddr */
     uint64_t colour_image, depth_image, motion_image, output_image; /* VkImage */
 } ForgeVulkanFrame;
+/* Version 2 follows ForgeDx12Reconstruction. history is RGBA8_UNORM in
+   SHADER_READ_ONLY_OPTIMAL, prior_depth matches depth format and layout. */
+typedef struct {
+    ForgeVulkanFrame frame;
+    uint64_t history, prior_depth;
+    float prior_offset[2];
+    uint64_t history_image, prior_depth_image;
+} ForgeVulkanReconstruction;
 typedef int32_t (*ForgeVulkanRecord)(void *context, const ForgeVulkanFrame *frame);
 enum ForgeVulkanStatus {
     FORGE_VULKAN_DISABLED, FORGE_VULKAN_UNSUPPORTED, FORGE_VULKAN_BUSY,
     FORGE_VULKAN_DECLINED, FORGE_VULKAN_APPLIED
 };
 typedef struct {
-    uint32_t size, version; /* sizeof(ForgeVulkanEffect), 1 */
+    uint32_t size, version; /* sizeof(ForgeVulkanEffect), 1 or 2 */
     ForgeVulkanRecord record;
     void *context;
     uint32_t status;

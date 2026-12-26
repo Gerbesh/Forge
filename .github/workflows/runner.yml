@@ -70,6 +70,8 @@ jobs:
             cargo build --manifest-path samples/vulkan-sharpen/Cargo.toml --release --locked "$@"
             dotnet run --project tests/Rendering -c Release -- --native-only --vulkan-module "$PWD/samples/vulkan-sharpen/target/release/libforge_vulkan_sharpen.so" 2>&1 | tee "$log"
             test "$(grep -c '^Vulkan .* changed .*clean HUD' "$log")" -eq 8
+            test "$(grep -c '^Vulkan .* raw temporal, history, HUD, debug, decline passed' "$log")" -eq 4
+            test "$(grep -c 'native edge RMSE' "$log")" -eq 4
             if grep -E 'Validation Error|VUID-' "$log"; then exit 1; fi
           }
           check_vulkan_module dxc

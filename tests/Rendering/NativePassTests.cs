@@ -27,6 +27,13 @@ internal static class NativePassTests
         public ulong Colour, Depth, Motion, Output;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    struct Prior
+    {
+        public ulong History, Depth;
+        public Vector2 Offset;
+    }
+
     public static void Check(int w,int h,string dxLibrary,string vkLibrary)
     {
         Exercise(w,h,dxLibrary,false);
@@ -62,16 +69,22 @@ internal static class NativePassTests
         bool discard=true;
         int result=0;
         VulkanFields fields=default;
+        Prior history=default;
+        int baseSize=Marshal.SizeOf<Frame>()+(vk?Marshal.SizeOf<VulkanFields>():0);
+        int temporalSize=baseSize+Marshal.SizeOf<Prior>()+(vk?16:0);
         Record recorder=(context,address)=>
         {
             seen=Marshal.PtrToStructure<Frame>(address);
-            if(vk && seen.Size==Marshal.SizeOf<Frame>()+Marshal.SizeOf<VulkanFields>())
+            if(vk && seen.Size>=baseSize)
                 fields=Marshal.PtrToStructure<VulkanFields>(address+Marshal.SizeOf<Frame>());
+            history=seen.Version==2 && seen.Size==temporalSize
+                ? Marshal.PtrToStructure<Prior>(address+baseSize) : default;
             calls++;
             slots|=1u<<(int)seen.Slot;
             result=draw==null ? 0 : draw(context,address);
             return discard ? 0 : result;
         };
+        Record alternate=(context,address)=>recorder(context,address);
         T Export<T>(string name) where T:Delegate =>
             Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(module,(vk?"forge_vulkan_sharpen_":"forge_sharpen_")+name));
         NativePassStatus Status()
@@ -81,12 +94,13 @@ internal static class NativePassTests
                 throw new Exception("Stale status on the other backend");
             return r.LastNativeStatus;
         }
-        void Attach(bool enabled)
+        void SetPass(FrameRenderer target,bool enabled,bool reconstruct)
         {
             var fn=enabled?Marshal.GetFunctionPointerForDelegate(recorder):0;
-            if(vk)r.VulkanEffect=new VulkanEffect(fn,ctx);
-            else r.Dx12Effect=new Dx12Effect(fn,ctx);
+            if(vk)target.VulkanEffect=new VulkanEffect(fn,ctx){Reconstruct=reconstruct};
+            else target.Dx12Effect=new Dx12Effect(fn,ctx){Reconstruct=reconstruct};
         }
+        void Attach(bool enabled)=>SetPass(r,enabled,false);
         void Require(bool ok,string detail)
         {
             if(!ok)throw new Exception($"Native {FrameRenderer.Device} {w}x{h} {detail}, status={Status()}");
@@ -191,8 +205,114 @@ internal static class NativePassTests
                     r.DebugTemporal=false;
                 }
             }
+            // Same jitter phase, with and without declining a v2 recording.
+            // This also exercises fallback after the timestamp handoff.
+            r.TemporalReconstruction=false;
+            SetPass(r,true,true);
+            r.Submit(w,h,camera);
+            try { r.Present(0);throw new Exception("Reconstruction without motion accepted"); }
+            catch(InvalidOperationException ex) when(ex.Message.Contains("TemporalReconstruction")){}
+            r.TemporalReconstruction=true;
+            foreach(int scale in new[]{67,100})
+            {
+                int sw=w*scale/100,sh=h*scale/100;
+                void Frame2(byte[] target,bool sample=false)
+                {
+                    r.Submit(sw,sh,camera);
+                    bool measure=sample && r.TryRequestTiming(107);
+                    r.PresentScaled(w,h,0,hud:hud);
+                    r.Capture(target);
+                    if(measure)Require(FrameRenderer.TryReadTiming(out var ticket,out var times) &&
+                        ticket==107 && times.Screen>0 && times.Screen<1000,"missing v2 timing");
+                }
+                Attach(false);
+                r.ResetMotionHistory();
+                Frame2(original);
+                r.ResetMotionHistory();
+                SetPass(r,true,true);
+                discard=true;
+                int start=calls;
+                Frame2(pixels,true);
+                Require(original.AsSpan().SequenceEqual(pixels),"v2 fallback differs from cold built-in TAA");
+                if(!supported)
+                {
+                    Require(start==calls && Status()==NativePassStatus.Unsupported,"v2 unsupported API");
+                    continue;
+                }
+                Require(Status()==NativePassStatus.Declined && calls==start+1 && seen.Version==2 &&
+                    seen.Size==temporalSize && seen.Flags==4 && seen.Width==sw && seen.Height==sh &&
+                    seen.OutputWidth==w && seen.OutputHeight==h && seen.Motion!=0 && seen.Previous==0 &&
+                    seen.Current!=0 && seen.Offset==r.SampleOffset && history.History!=0 && history.Depth!=0 &&
+                    history.Offset==Vector2.Zero,"raw temporal inputs");
+                if(draw==null) continue;
+                Require(result==1,"v2 recorder did not record before decline");
+                discard=false;
+                Frame2(pixels,true);
+                Require(Status()==NativePassStatus.Applied && seen.Previous==0,"declined history escaped");
+                ulong token=seen.Current;
+                var shift=seen.Offset;
+                var output=seen.Output;
+                Frame2(pixels);
+                Require(Status()==NativePassStatus.Applied && seen.Previous==token && seen.Current!=token &&
+                    seen.Offset!=shift && history.Offset==shift && history.History==(ulong)output &&
+                    seen.Output!=output && original.AsSpan(i,4).SequenceEqual(pixels.AsSpan(i,4)),
+                    "v2 previous colour, token, displacement or HUD");
+                r.ReadPicking();
+                Require(r.IdAt(sw/2,sh/2)==23,"native reconstruction changed picking");
+                discard=true;
+                Frame2(pixels);
+                Require(Status()==NativePassStatus.Declined && seen.Previous!=0,"decline after acceptance");
+                discard=false;
+                Frame2(pixels);
+                Require(seen.Previous==0 && Status()==NativePassStatus.Applied,"history leaked across refusal");
+                r.DebugTemporal=true;
+                start=calls;
+                Frame2(pixels);
+                Require(calls==start && Status()==NativePassStatus.Disabled,"v2 debug");
+                r.DebugTemporal=false;
+                Frame2(pixels);
+                Require(seen.Previous==0,"history leaked across debug");
+                r.ResetMotionHistory();
+                Frame2(pixels);
+                Require(seen.Previous==0 && history.Offset==Vector2.Zero,"v2 cut");
+                // Changing the recorder without changing the address of the
+                // context must also cut history. Use the same second jitter
+                // phase as the two depth trials below.
+                var relay=Marshal.GetFunctionPointerForDelegate(alternate);
+                if(vk)r.VulkanEffect=new VulkanEffect(relay,ctx){Reconstruct=true};
+                else r.Dx12Effect=new Dx12Effect(relay,ctx){Reconstruct=true};
+                Frame2(original);
+                Require(seen.Previous==0 && Status()==NativePassStatus.Applied,"v2 recorder replacement");
+                Vector2 phase=seen.Offset;
+                SetPass(r,true,true);
+                var scene=new[]{V(-8,-4),V(8,-4),V(0,5)};
+                foreach(bool occluded in new[]{true,false})
+                {
+                    // Same ID and screen coverage, but the prior surface is
+                    // closer in the first trial. The grade is depth independent.
+                    r.SetScene(occluded
+                        ? scene.Select(v=>v with { Position=v.Position with { Z=-2 } }).ToArray()
+                        : scene);
+                    r.ResetMotionHistory();
+                    Frame2(pixels);
+                    r.SetScene(scene);
+                    Frame2(pixels);
+                    Require(Status()==NativePassStatus.Applied && seen.Previous!=0 && seen.Offset==phase,
+                        "missing paired depth input");
+                    int changed=0;
+                    for(int y=h/2;y<h*5/8;y++)for(int x=3*w/8;x<5*w/8;x++)
+                    {
+                        int j=4*(y*w+x);
+                        if(pixels[j]!=original[j])changed++;
+                    }
+                    Require(occluded ? changed==0 : changed>w*h/512,
+                        $"previous depth not respected, occluded={occluded}, changed={changed}");
+                }
+                Console.WriteLine($"{api} {w}x{h} {scale}% raw temporal, history, HUD, debug, decline passed");
+            }
             if(supported && draw!=null)
             {
+                TemporalTests.Edge(w,h,(view,on)=>SetPass(view,on,on));
                 Require(slots==15,"not all four slots executed");
                 // Last frame deliberately has no Capture. Drain protects unload.
                 Attach(true);
@@ -207,6 +327,7 @@ internal static class NativePassTests
             if(ctx!=0)Export<Destroy>("destroy")(ctx);
             if(module!=0)NativeLibrary.Free(module);
             GC.KeepAlive(recorder);
+            GC.KeepAlive(alternate);
         }
         Console.WriteLine($"{api} {w}x{h} native recording and fallback checks passed, {calls} callbacks");
     }

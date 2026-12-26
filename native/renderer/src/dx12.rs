@@ -31,6 +31,14 @@ pub(super) struct Payload {
     previous: u64,
 }
 
+#[repr(C)]
+struct Reconstruction {
+    frame: Payload,
+    history: *mut c_void,
+    prior_depth: *mut c_void,
+    prior_offset: [f32; 2],
+}
+
 struct Slot {
     allocator: ID3D12CommandAllocator,
     list: ID3D12GraphicsCommandList,
@@ -126,7 +134,8 @@ impl NativePass {
 
     pub(super) fn record(
         &mut self,
-        input: Inputs<'_>,
+        input: &Inputs<'_>,
+        prior: Option<&native::History>,
         output: &Image,
         effect: &mut NativeEffect,
     ) -> Result<bool, String> {
@@ -139,14 +148,22 @@ impl NativePass {
             temporal,
             token,
             ..
-        } = input;
+        } = *input;
         self.begin().map_err(|e| e.to_string())?;
         let slot = self.slots[self.next].as_mut().unwrap();
         let data = Payload {
-            size: size_of::<Payload>() as u32,
-            version: 1,
+            size: if prior.is_some() {
+                size_of::<Reconstruction>()
+            } else {
+                size_of::<Payload>()
+            } as u32,
+            version: effect.version,
             slot: self.next as u32,
-            flags: u32::from(temporal.is_some()) | (u32::from(reversed) << 1),
+            flags: (if prior.is_some() {
+                4
+            } else {
+                u32::from(temporal.is_some())
+            }) | (u32::from(reversed) << 1),
             device: self.device.as_raw(),
             commands: slot.list.as_raw(),
             colour: raw(colour)?,
@@ -164,11 +181,23 @@ impl NativePass {
             scene_height: depth.texture.height(),
             offset: temporal.map_or([0.; 2], |t| t.offset),
             current: token,
-            previous: temporal.map_or(0, |t| t.previous),
+            previous: prior.map_or_else(|| temporal.map_or(0, |t| t.previous), |h| h.token),
         };
-        let accepted =
-            unsafe { effect.record.unwrap()(effect.context, (&data as *const Payload).cast()) }
-                == 1;
+        let payload = Reconstruction {
+            frame: data,
+            history: prior
+                .map(|h| raw(&h.colour.texture))
+                .transpose()?
+                .unwrap_or_default(),
+            prior_depth: prior
+                .map(|h| raw(&h.depth.texture))
+                .transpose()?
+                .unwrap_or_default(),
+            prior_offset: prior.map_or([0.; 2], |h| h.offset),
+        };
+        let accepted = unsafe {
+            effect.record.unwrap()(effect.context, (&payload as *const Reconstruction).cast())
+        } == 1;
         if let Err(e) = unsafe { slot.list.Close() } {
             self.slots[self.next] = None;
             if accepted {
@@ -190,6 +219,10 @@ impl NativePass {
         ]);
         if let Some(m) = motion {
             slot.planes.push(m.texture.clone());
+        }
+        if let Some(h) = prior {
+            slot.planes
+                .extend([h.colour.texture.clone(), h.depth.texture.clone()]);
         }
         unsafe {
             self.queue.ExecuteCommandLists(&[Some(list)]);

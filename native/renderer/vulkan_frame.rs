@@ -29,3 +29,13 @@ pub struct ForgeVulkanFrame {
     pub motion_image: vk::Image,
     pub output_image: vk::Image,
 }
+
+#[repr(C)]
+pub struct ForgeVulkanReconstruction {
+    pub frame: ForgeVulkanFrame,
+    pub history: vk::ImageView,
+    pub prior_depth: vk::ImageView,
+    pub prior_offset: [f32; 2],
+    pub history_image: vk::Image,
+    pub prior_depth_image: vk::Image,
+}

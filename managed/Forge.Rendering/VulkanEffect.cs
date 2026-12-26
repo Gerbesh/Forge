@@ -5,13 +5,18 @@ namespace Forge;
 
 /// <summary>Trusted ForgeVulkanRecord callback from forge_renderer.h.
 /// The application owns the module, callback and context lifetime.</summary>
-public readonly record struct VulkanEffect(nint Record, nint Context);
+public readonly record struct VulkanEffect(nint Record, nint Context)
+{
+    /// <summary>Request ABI v2 to replace the temporal pass. Enable TemporalReconstruction
+    /// before Submit. Use only with a ForgeVulkanReconstruction-aware recorder.</summary>
+    public bool Reconstruct { get; init; }
+}
 
 public enum NativePassStatus : uint { Disabled, Unsupported, Busy, Declined, Applied }
 
 public sealed partial class FrameRenderer
 {
-    /// <summary>Optional post-TAA world pass before the HUD. Mutually exclusive
+    /// <summary>Optional world pass before the HUD (post-TAA by default). Mutually exclusive
     /// with Dx12Effect. A successful pass must also handle spatial scaling.</summary>
     public VulkanEffect VulkanEffect { get; set; }
     /// <summary>Maximum requested fence wait for a busy Vulkan slot, in
