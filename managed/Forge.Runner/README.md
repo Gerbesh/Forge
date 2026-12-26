@@ -46,7 +46,12 @@ dotnet out/runner/Forge.Runner.dll compare A market --project coast --session tr
 
 ```sh
 dotnet out/runner/Forge.Runner.dll capture --width 1920 --height 1080 --light dusk --project coast --session trial
+dotnet out/runner/Forge.Runner.dll capture --width 1920 --height 1080 --light dusk --shading deferred --project coast --session trial
 ```
+
+Для 3D сравните значения `gpuMs` и `passesMs` в двух ответах. В первом случае `passesMs.scene` включает освещение. Во втором он показывает стоимость заполнения буфера геометрии, а `passesMs.lighting` — время расчёта света. Значение −1 означает, что проход пропущен или таймер недоступен. Поле `design.shading` сообщает выбранный режим. В 2D запрос отложенного освещения возвращает ошибку.
+
+Чтобы посмотреть вклад света без перезапуска MCP, передайте инструменту `forge_capture` аргументы `{"shading":"deferred","view":"light"}`. Следующий вызов с пустыми аргументами снова использует настройки сессии. Параметры запроса не меняют мир. В [проверке Runner](../../tests/runner_test.py) сравниваются хеши мира, координаты и площадь видимых объектов, глубина выбранного пикселя и восстановление режима после диагностического кадра.
 
 В ответе `png` указывает путь к изображению. Возьмите координаты `x` и `y` из `pixels["71"]` и идентификатор `frame`. Подставьте их в `inspect pixel X Y --frame ID --project coast --session trial` после имени программы. Ответ относится к трамваю на шаге 300, даже если продолжить игру. Допустимы `--view normals`, `--view depth`, `--view ao` и `--view light`. Для включения свечения укажите `--bloom on` в цветном режиме.
 
