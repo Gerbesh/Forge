@@ -1,0 +1,39 @@
+name: Forge source graph
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/impact.yml'
+      - 'global.json'
+      - 'tools/Impact/**'
+      - 'tests/impact*.py'
+      - 'managed/Forge.SDK/**'
+      - 'samples/**'
+      - 'forge.cmd'
+permissions:
+  contents: read
+
+jobs:
+  impact:
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [ubuntu-24.04, macos-15, windows-2022]
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Build SDK metadata without a graphics runtime
+        run: dotnet build managed/Forge.SDK -c Release -o out/cli
+      - run: python -B tests/impact_test.py
+      - run: python -B tests/impact_mcp_test.py
+      - run: python -B tests/impact_external_test.py

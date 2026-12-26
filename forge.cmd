@@ -7,6 +7,7 @@ if /i "%~1"=="build" (
 )
 if errorlevel 1 exit /b 1
 if /i "%~1"=="impact" goto impact
+if /i "%~1"=="context" if /i "%~5"=="--source" goto impact
 "%~dp0out\cli\forge.exe" %*
 exit /b %errorlevel%
 :impact

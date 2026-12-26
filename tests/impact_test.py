@@ -15,6 +15,7 @@ def main():
     if not __debug__:
         raise RuntimeError('Assertions required')
     subprocess.run(['dotnet','build',TOOL,'-c','Release','--nologo','-v:q'],cwd=ROOT,check=True)
+    (ROOT/'.work').mkdir(exist_ok=True)
     stats={}
     def query(folder,mode,name,ok=True):
         cmd=['dotnet',TOOL/'bin/Release/net10.0/Impact.dll',SDK,'impact','--project',folder,mode,name]

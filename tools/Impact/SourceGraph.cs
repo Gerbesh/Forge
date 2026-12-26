@@ -7,8 +7,9 @@ namespace Forge.Impact;
 // Keep overloads distinct even on a single line. Names alone are only used for catalog roots.
 internal sealed record Site(string File, string? Symbol = null, int Line = 0, int Column = 0);
 
-internal sealed class SourceGraph(IReadOnlyDictionary<string,string> files)
+internal sealed class SourceGraph(SourceIndex project)
 {
+    readonly IReadOnlyDictionary<string,string> files = project.Files;
     public readonly Dictionary<Site,HashSet<Site>> Edges = [];
     public readonly HashSet<Site> Methods = [];
     public readonly HashSet<string> Gaps = new(StringComparer.Ordinal);
@@ -28,12 +29,14 @@ internal sealed class SourceGraph(IReadOnlyDictionary<string,string> files)
             global using System.Threading.Tasks;
             """;
         var options = CSharpParseOptions.Default.WithPreprocessorSymbols("NET10_0","NET","NET10_0_OR_GREATER","TRACE");
-        var trees = files.Keys.Where(p=>p.StartsWith("code/") && p.EndsWith(".cs"))
+        var trees = project.Sources
             .Select(p=>CSharpSyntaxTree.ParseText(File.ReadAllText(Path.Combine(root,p)),options,p)).ToArray();
-        if (trees.Length==0) throw new InvalidDataException("Expected a source project with code/*.cs");
+        if (trees.Length==0) throw new InvalidDataException("Expected a project with C# sources");
+        Gaps.UnionWith(project.Gaps);
         var runtime = Path.GetDirectoryName(typeof(object).Assembly.Location);
         var refs = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
-            .Where(p=>Path.GetDirectoryName(p)==runtime).Append(sdk).Select(p=>MetadataReference.CreateFromFile(p));
+            .Where(p=>Path.GetDirectoryName(p)==runtime).Append(sdk)
+            .Concat(project.References.Select(p=>Path.Combine(root,p))).Select(p=>MetadataReference.CreateFromFile(p));
         var compilation = CSharpCompilation.Create("Game",trees.Append(CSharpSyntaxTree.ParseText(imports,options)),
             refs,new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
         foreach (var error in compilation.GetDiagnostics().Where(d=>d.Severity==DiagnosticSeverity.Error).Take(20))
@@ -57,27 +60,77 @@ internal sealed class SourceGraph(IReadOnlyDictionary<string,string> files)
                 members.Add((model,node,member));
             }
         }
-        foreach (var (model,body,from) in members)
+        // A file has a single writer for each member's outgoing edges. Keep
+        // semantic analysis bounded even on workstations with many cores.
+        Parallel.ForEach(members.GroupBy(x=>x.model),new ParallelOptions {MaxDegreeOfParallelism=4},group=>
         {
-            foreach (var node in body.DescendantNodes())
+            foreach (var (model,body,from) in group) Bind(model,body,from);
+        });
+        AddImplementations();
+        declarations.Clear(); // Avoid pinning the compilation for the lifetime of the MCP server.
+    }
+
+    void AddImplementations()
+    {
+        void Link(ISymbol? contract,ISymbol? implementation)
+        {
+            if (contract!=null && implementation!=null &&
+                declarations.TryGetValue(Definition(contract),out var from) &&
+                declarations.TryGetValue(Definition(implementation),out var to) && from!=to)
+                Edges[from].Add(to);
+        }
+        var types=new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+        foreach (var symbol in declarations.Keys)
+        {
+            if (symbol.ContainingType is { } type) types.Add(type);
+            if (symbol is IMethodSymbol method) Link(method.OverriddenMethod,method);
+            if (symbol is IPropertySymbol prop) Link(prop.OverriddenProperty,prop);
+        }
+        foreach (var type in types)
+            foreach (var iface in type.AllInterfaces.Where(i=>i.Locations.Any(l=>l.IsInSource)))
+                foreach (var member in iface.GetMembers())
+                    Link(member,type.FindImplementationForInterfaceMember(member));
+    }
+
+    void Gap(string message)
+    {
+        lock (Gaps) Gaps.Add(message);
+    }
+
+    void Bind(SemanticModel model,SyntaxNode body,Site from)
+    {
+        foreach (var node in body.DescendantNodes())
+        {
+            if (node is InvocationExpressionSyntax invocation)
             {
-                if (node is InvocationExpressionSyntax invocation)
+                if (model.GetSymbolInfo(node).Symbol is IMethodSymbol method)
                 {
-                    if (model.GetSymbolInfo(node).Symbol is IMethodSymbol method)
+                    if (method.Name=="Resource" && method.ContainingType?.ToDisplayString()=="Forge.GameContent")
+                        Resource(model,invocation,from);
+                    if (project.External && method.Name=="GetManifestResourceStream" &&
+                        method.ContainingType?.ToDisplayString()=="System.Reflection.Assembly")
                     {
-                        if (method.ContainingType?.ToDisplayString()=="Forge.GameContent" && method.Name=="Resource")
-                            Resource(model,invocation,from);
-                        if (method.IsVirtual || method.IsAbstract || method.ContainingType?.TypeKind==TypeKind.Interface)
-                            if (method.Locations.Any(l=>l.IsInSource)) Gaps.Add("Virtual dispatch at "+from.File+"#"+from.Symbol);
-                        if (method.MethodKind==MethodKind.DelegateInvoke || method.ContainingNamespace?.ToDisplayString()=="System.Reflection")
-                            Gaps.Add("Indirect call at "+from.File+"#"+from.Symbol);
+                        if (invocation.ArgumentList.Arguments is [var arg] &&
+                            model.GetConstantValue(arg.Expression) is {HasValue:true,Value:string key})
+                        {
+                            if (project.Embedded.TryGetValue(key,out var mapped))
+                                foreach (var file in mapped) Edges[from].Add(new Site(file));
+                            else Gap($"Missing embedded name {key} at {from.File}#{from.Symbol}");
+                        }
+                        else Gap("Dynamic embedded name at "+from.File+"#"+from.Symbol);
+                        continue;
                     }
-                    else if (!model.GetConstantValue(node).HasValue) Gaps.Add("Unresolved call at "+from.File+"#"+from.Symbol);
+                    if (method.IsVirtual || method.IsAbstract || method.ContainingType?.TypeKind==TypeKind.Interface)
+                        if (method.Locations.Any(l=>l.IsInSource)) Gap("Virtual dispatch at "+from.File+"#"+from.Symbol);
+                    if (method.MethodKind==MethodKind.DelegateInvoke ||
+                        (method.ContainingNamespace?.Name=="Reflection" && method.ContainingNamespace.ToDisplayString()=="System.Reflection"))
+                        Gap("Indirect call at "+from.File+"#"+from.Symbol);
                 }
-                if (node is not (SimpleNameSyntax or BaseObjectCreationExpressionSyntax or ConstructorInitializerSyntax)) continue;
-                if (model.GetSymbolInfo(node).Symbol is {} symbol && declarations.TryGetValue(Definition(symbol),out var to)
-                    && to!=from) Edges[from].Add(to);
+                else if (!model.GetConstantValue(node).HasValue) Gap("Unresolved call at "+from.File+"#"+from.Symbol);
             }
+            if (node is not (SimpleNameSyntax or BaseObjectCreationExpressionSyntax or ConstructorInitializerSyntax)) continue;
+            if (model.GetSymbolInfo(node).Symbol is {} symbol && declarations.TryGetValue(Definition(symbol),out var to)
+                && to!=from) Edges[from].Add(to);
         }
     }
 
@@ -86,12 +139,12 @@ internal sealed class SourceGraph(IReadOnlyDictionary<string,string> files)
         var first = call.ArgumentList.Arguments.FirstOrDefault();
         if (first==null || model.GetConstantValue(first.Expression) is not {HasValue:true, Value:string relative})
         {
-            Gaps.Add("Dynamic resource at "+owner.File+"#"+owner.Symbol);
+            Gap("Dynamic resource at "+owner.File+"#"+owner.Symbol);
             return;
         }
         var name = relative.Replace('\\','/').TrimEnd('/');
         var matches = files.Keys.Where(f=>f==name || f.StartsWith(name+"/",StringComparison.Ordinal)).ToArray();
-        if (matches.Length==0) Gaps.Add("Missing resource "+name+" at "+owner.File+"#"+owner.Symbol);
+        if (matches.Length==0) Gap("Missing resource "+name+" at "+owner.File+"#"+owner.Symbol);
         foreach (var path in matches) Edges[owner].Add(new Site(path));
     }
 

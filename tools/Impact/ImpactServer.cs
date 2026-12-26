@@ -14,12 +14,12 @@ internal static class ImpactServer
     static readonly object Tool=new
     {
         name="forge_impact",
-        description="Show affected game entities, C# dependency paths, tests and coverage gaps for one project file or entity.",
+        description="Show affected game entities, C# dependency paths, tests and coverage gaps. Use context for a compact entity summary.",
         annotations=new {readOnlyHint=true,openWorldHint=false},
         inputSchema=new {
             type="object",additionalProperties=false,required=new[]{"kind","value"},
             properties=new {
-                kind=new {type="string",@enum=new[]{"file","entity"}},
+                kind=new {type="string",@enum=new[]{"file","entity","context"}},
                 value=new {type="string",minLength=1,maxLength=512},
                 expectedVersion=new {type="string",pattern="^[0-9A-F]{64}$"}
             }
@@ -99,7 +99,7 @@ internal static class ImpactServer
            a.EnumerateObject().Any(x=>x.Name is not ("kind" or "value" or "expectedVersion")))
             throw new ArgumentException("Expected forge_impact with kind, value and optional expectedVersion");
         var kind=Text(a,"kind");
-        if(kind is not ("file" or "entity"))throw new ArgumentException("Expected file or entity");
+        if(kind is not ("file" or "entity" or "context"))throw new ArgumentException("Expected file, entity or context");
         var value=Text(a,"value");
         var expected=a.TryGetProperty("expectedVersion",out _)?Text(a,"expectedVersion"):null;
         if(expected!=null && (expected.Length!=64 || !expected.All(char.IsAsciiHexDigitUpper)))

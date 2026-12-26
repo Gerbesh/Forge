@@ -20,7 +20,7 @@ def main():
         cmd=['dotnet',TOOL/'bin/Release/net10.0/Impact.dll',ROOT/'out/cli/Forge.SDK.dll',
              'impact','--project',project,'--mcp']
         with subprocess.Popen(cmd,cwd=ROOT,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,
-                              encoding='utf-8',creationflags=subprocess.CREATE_NO_WINDOW) as child:
+                              encoding='utf-8',creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)) as child:
             seq=0
             def ask(method,params=None):
                 nonlocal seq
