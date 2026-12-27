@@ -700,7 +700,10 @@ impl Shadows {
 
 impl Gpu {
     pub fn ray_status(&self) -> u32 {
-        u32::from(self.device.features().contains(FEATURES)) | self.active_rays
+        let inline = self.device.features().contains(FEATURES);
+        let guides =
+            inline && self.device.limits().max_color_attachment_bytes_per_sample >= GUIDE_BYTES;
+        u32::from(inline) | (u32::from(guides) << 6) | self.active_rays
     }
 
     pub(super) fn prepare_rays(

@@ -89,14 +89,25 @@ public sealed class ReconstructionModules
     /// transient controller and releases all native resources before returning.
     /// For Streamline call after Attach on its presentation thread.</summary>
     public ReconstructionCatalog Probe(int width,int height,bool reversedZ=false) =>
-        Probe(width,height,reversedZ,null,default);
+        Probe(width,height,reversedZ,null,default,null);
 
     /// <summary>Start on the render thread with standalone modules. The worker
     /// keeps its own reference to the prepared device. Use built-in TAA or Off
     /// until completion. Join before enabling any SDK or shutting down. Checks
     /// cancellation between presets. Streamline requires synchronous Probe.</summary>
     public Task<ReconstructionCatalog> ProbeAsync(int width,int height,bool reversedZ=false,
-        CancellationToken cancellationToken=default)
+        CancellationToken cancellationToken=default) =>
+        BeginProbe(width,height,reversedZ,cancellationToken,null);
+
+    /// <summary>Include the five reflection-guided DLSS settings in addition
+    /// to the ordinary modes. Capture device limits on the render thread, then
+    /// check the actual dual-runtime module on the same worker as SR.</summary>
+    public Task<ReconstructionCatalog> ProbeWithRayReconstructionAsync(int width,int height,bool reversedZ=false,
+        CancellationToken cancellationToken=default) =>
+        BeginProbe(width,height,reversedZ,cancellationToken,FrameRenderer.SupportsRayGuides);
+
+    Task<ReconstructionCatalog> BeginProbe(int width,int height,bool reversedZ,
+        CancellationToken cancellationToken,bool? guides)
     {
         if (cancellationToken.IsCancellationRequested)
             return Task.FromCanceled<ReconstructionCatalog>(cancellationToken);
@@ -106,7 +117,7 @@ public sealed class ReconstructionModules
             // Always start the delegate, even if canceled before scheduling.
             return Task.Run(() =>
             {
-                try { return Probe(width,height,reversedZ,device,cancellationToken); }
+                try { return Probe(width,height,reversedZ,device,cancellationToken,guides); }
                 finally { if (device!=0) Marshal.Release(device); }
             });
         }
@@ -117,16 +128,21 @@ public sealed class ReconstructionModules
         }
     }
 
-    ReconstructionCatalog Probe(int width,int height,bool reversedZ,nint? device,CancellationToken cancel)
+    ReconstructionCatalog Probe(int width,int height,bool reversedZ,nint? device,CancellationToken cancel,bool? guides)
     {
         var options=new List<ReconstructionOption>();
         using var control=new ReconstructionController(new FrameRenderer { ReversedZ=reversedZ,ProbeDevice=device });
-        foreach (var method in Enum.GetValues<ReconstructionMethod>())
-        foreach (var preset in Enum.GetValues<ReconstructionPreset>())
+        void Check(ReconstructionSettings setting)
         {
-            var setting=new ReconstructionSettings(method,preset);
-            if (!setting.IsValid) continue;
+            if (!setting.IsValid) return;
             cancel.ThrowIfCancellationRequested();
+            var method=setting.Method;
+            if (setting.RayReconstruction && guides==false)
+            {
+                options.Add(new(setting,ReconstructionAvailability.Unavailable,0,0,null,
+                    "Device cannot render reflection guides"));
+                return;
+            }
             bool builtIn=method is ReconstructionMethod.Taa or ReconstructionMethod.Off;
             bool ok=Select(control,setting,width,height);
             var state=builtIn ? ReconstructionAvailability.BuiltIn :
@@ -136,6 +152,12 @@ public sealed class ReconstructionModules
             options.Add(new(setting,state,ok ? control.RenderWidth : 0,ok ? control.RenderHeight : 0,
                 control.InputRange,control.Reason));
         }
+        foreach (var method in Enum.GetValues<ReconstructionMethod>())
+        foreach (var preset in Enum.GetValues<ReconstructionPreset>())
+            Check(new(method,preset));
+        if (guides.HasValue)
+            foreach (var preset in Enum.GetValues<ReconstructionPreset>())
+                Check(new(ReconstructionMethod.Dlss,preset) { RayReconstruction=true });
         return new(width,height,reversedZ,options);
     }
 }

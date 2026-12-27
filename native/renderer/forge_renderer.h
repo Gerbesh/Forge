@@ -101,8 +101,10 @@ int32_t forge_render_lit(uint32_t width, uint32_t height,
 #define FORGE_STATUS_REFLECTIONS (1u << 1)
 #define FORGE_STATUS_RAY_AMBIENT (1u << 2)
 #define FORGE_STATUS_RAY_INDIRECT (1u << 5)
-/* Prepared device status. Bit 0 means inline ray support. Bits 1, 2, 3, 4 and 11
-   reflect the active mode on the shared renderer after a successful draw. */
+#define FORGE_SUPPORTS_RAY_GUIDES (1u << 6)
+/* Prepared device status. Bit 0 means inline ray support. Bit 6 means the
+   device can render the additional reflection guides, independent of SDK
+   availability. Bits 1..5 and 11 describe the last successful draw. */
 uint32_t forge_renderer_ray_status(void);
 /* Bits 0-2: 0 color, 1 normals, 2 depth, 3 AO, 4 lighting.
    Bits 3 and 4: optional hard or soft directional ray shadows, 3D only.

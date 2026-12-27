@@ -75,6 +75,9 @@ public sealed partial class FrameRenderer
     [DllImport("forge_renderer")] static extern uint forge_renderer_ray_status();
     /// <summary>Query after Prepare or Draw on the shared device.</summary>
     public static bool SupportsRayShadows => (forge_renderer_ray_status() & 1) != 0;
+    /// <summary>Device can produce the extra reflection targets. Check the
+    /// reconstruction module separately before offering guided modes.</summary>
+    public static bool SupportsRayGuides => (forge_renderer_ray_status() & 64) != 0;
     /// <summary>Effective mode on the shared device after a successful draw, including fallback.</summary>
     public static RayShadowMode ActiveRayShadows => (RayShadowMode)(forge_renderer_ray_status() & 24);
     /// <summary>True when the shared renderer activated the reflection pass on the last draw.</summary>

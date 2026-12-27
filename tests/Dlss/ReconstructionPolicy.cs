@@ -153,6 +153,12 @@ internal static class ReconstructionPolicy
         Invalid(()=>modules.Probe(0,1080));
         if (!modules.ProbeAsync(1920,1080,cancellationToken:new(true)).IsCanceled)
             throw new Exception("Pre-canceled catalog started loading");
+        var extended=modules.ProbeWithRayReconstructionAsync(1920,1080,true).GetAwaiter().GetResult();
+        var guidedModes=extended.Options.Where(o=>o.Settings.RayReconstruction).ToArray();
+        if (extended.Options.Count!=24 || guidedModes.Length!=5 || guidedModes.Any(o=>
+            o.Available || o.Settings.Method!=ReconstructionMethod.Dlss || o.Reason.Length==0 ||
+            o.RenderWidth!=0 || o.RenderHeight!=0 || extended.Supports(o.Settings)))
+            throw new Exception("Unavailable guided settings advertised to the host");
         var catalog=modules.Probe(1920,1080,true);
         if (!catalog.ReversedZ || catalog.OutputWidth!=1920 || catalog.OutputHeight!=1080 ||
             catalog.Options.Count!=19 || catalog.Options.Count(o=>o.Available)!=2 ||
