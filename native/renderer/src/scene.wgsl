@@ -15,6 +15,8 @@ struct Scene {
     lens: array<vec4f, 2>,
     columns: array<vec4u, 256>,
     rows: array<vec4u, 256>,
+    filters: vec4u,
+    mirrors: array<vec4u, 64>,
 };
 @group(0) @binding(0) var<uniform> scene: Scene;
 struct RigidTransform {
@@ -65,14 +67,18 @@ fn apply_transform(input: Vertex) -> Vertex {
 @vertex fn vertex(input: Vertex) -> Interpolated {
     return project_vertex(input);
 }
+fn linear_tint(tint: vec3f) -> vec3f {
+    let c = max(tint, vec3f(0.));
+    return select(pow((c + 0.055) / 1.055, vec3f(2.4)), c / 12.92, c <= vec3f(0.04045));
+}
+
 fn project_vertex(input: Vertex) -> Interpolated {
     let v = apply_transform(input);
     var p: Interpolated;
     p.world = (v.point - scene.origin_scale.xyz) * scene.origin_scale.w;
     p.pos = scene.clip * vec4f(p.world, 1.);
     p.normal = v.normal;
-    let c = max(v.tint, vec3f(0.));
-    p.color = select(pow((c + 0.055) / 1.055, vec3f(2.4)), c / 12.92, c <= vec3f(0.04045));
+    p.color = linear_tint(v.tint);
     p.id = v.id;
     if ((scene.options.x & SHADOW_ID_FLAGS) != 0u) {
         p.id &= 0x3fffffffu;
@@ -133,26 +139,12 @@ fn surface_normal(raw: vec3f) -> vec3f {
     return n;
 }
 
-// The ordinary entry points do not export light, so they need no fourth attachment.
-fn illuminate(p: Interpolated, n: vec3f, unlit: bool) -> Captured {
-    let base = p.color;
-    var out: Captured;
-    out.id = p.id;
-    out.normal = vec4f(n * 0.5 + 0.5, 1.);
-    if (unlit) {
-        out.color = vec4f(base, 1.);
-        out.normal.a = 0.;
-        out.light = vec4f(0., 0., 0., max(base.x,max(base.y,base.z)));
-        return out;
-    }
+// Secondary hits can lie outside the camera, so the primary pixel's light
+// tile cannot reject any lights for them. The sphere test still applies.
+fn irradiance(p: Interpolated, n: vec3f, ndl: f32, vis: f32, secondary: bool) -> vec3f {
     let sun = scene.sun.xyz;
-    let ndl = max(dot(sun,n), 0.);
-    let vis = light_visibility(p.world, n, ndl);
-    // The lower half is reserved for unlit pixels (see contact in composite).
-    out.normal.a = 0.5 + 0.5 * vis;
     let hemi = mix(vec3f(0.325,0.28,0.24), vec3f(0.51,0.565,0.66), n.y * 0.5 + 0.5);
     // Cool reflected sky on the far side of the silhouette, warm key light.
-    let edge = pow(clamp(1. - abs(dot(n, scene.eye.xyz)),0.,1.), 4.);
     let sky = hemi + vec3f(0.09,0.115,0.15) * max(dot(n,-sun),0.);
     // Multipliers affect radiance only. A light switched off keeps its direction.
     let direct = scene.sun_rgb_intensity.rgb * scene.sun_rgb_intensity.w;
@@ -162,8 +154,10 @@ fn illuminate(p: Interpolated, n: vec3f, unlit: bool) -> Captured {
     let active_lights = scene.columns[tile.x] & scene.rows[tile.y];
     for (var group = 0u; group*32u < u32(scene.sun.w); group++) {
         var bits = active_lights[group];
+        if (secondary) { bits=0xffffffffu; }
         while (bits != 0u) {
             let i = group*32u + firstTrailingBit(bits);
+            if (i>=u32(scene.sun.w)) { break; }
             bits &= bits-1u;
             let light = scene.lamps[2u*i];
             let delta = light.xyz - p.world;
@@ -191,14 +185,44 @@ fn illuminate(p: Interpolated, n: vec3f, unlit: bool) -> Captured {
             }
         }
     }
+    return diffuse;
+}
+
+fn surface_lighting(base: vec3f, n: vec3f, eye: vec3f, ndl: f32, vis: f32, diffuse: vec3f) -> vec3f {
+    let direct = scene.sun_rgb_intensity.rgb * scene.sun_rgb_intensity.w;
+    let ambient = scene.ambient_rgb_exposure.rgb;
+    let sun = scene.sun.xyz;
+    let edge = pow(clamp(1. - abs(dot(n, eye)),0.,1.), 4.);
+    let half_vec = normalize(sun + eye + vec3f(0.,1.e-6,0.));
+    let spec = pow(max(dot(n,half_vec),0.), 18.) * vis * ndl;
+    return (base * diffuse + vec3f(0.025 * spec) * direct
+        + edge * vec3f(0.011,0.015,0.02) * ambient) * scene.ambient_rgb_exposure.w;
+}
+
+// The ordinary entry points do not export light, so they need no fourth attachment.
+fn illuminate(p: Interpolated, n: vec3f, unlit: bool) -> Captured {
+    let base = p.color;
+    var out: Captured;
+    out.id = p.id;
+    out.normal = vec4f(n * 0.5 + 0.5, 1.);
+    if (unlit) {
+        out.color = vec4f(base, 1.);
+        out.normal.a = 0.;
+        out.light = vec4f(0., 0., 0., max(base.x,max(base.y,base.z)));
+        return out;
+    }
+    let sun = scene.sun.xyz;
+    let ndl = max(dot(sun,n), 0.);
+    let vis = light_visibility(p.world, n, ndl);
+    // The lower half is reserved for unlit pixels (see contact in composite).
+    out.normal.a = 0.5 + 0.5 * vis;
+    let diffuse = irradiance(p,n,ndl,vis,false);
     if (scene.eye.w == 4.) {
         out.color = vec4f(diffuse * scene.ambient_rgb_exposure.w, 1.);
         return out;
     }
-    let half_vec = normalize(sun + scene.eye.xyz + vec3f(0.,1.e-6,0.));
-    let spec = pow(max(dot(n,half_vec),0.), 18.) * vis * ndl;
-    let lit = (base * diffuse + vec3f(0.025 * spec) * direct
-        + edge * vec3f(0.011,0.015,0.02) * ambient) * scene.ambient_rgb_exposure.w;
+    var lit = surface_lighting(base,n,scene.eye.xyz,ndl,vis,diffuse);
+    // FORGE_REFLECTIONS
     out.light = vec4f(diffuse * scene.ambient_rgb_exposure.w, max(lit.x,max(lit.y,lit.z)));
     // A soft shoulder preserves detail in bright painted surfaces.
     let rolled = vec3f(1.) - 0.25 * exp(-4. * max(lit - 0.75, vec3f(0.)));

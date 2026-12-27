@@ -1,4 +1,4 @@
-//! Optional inline shadow rays. The base shader never requires ray capabilities.
+//! Optional inline shadows and reflections. The base shader never requires ray capabilities.
 //! Keep immutable geometry resident, including casters outside the camera frustum.
 use super::*;
 use crate::graph::{NO_DIRECTIONAL_SHADOWS, RAY_POINTS, RAYS, SHADOW_FLAGS};
@@ -168,45 +168,112 @@ fn palette(v: &[u8], count: usize) -> Option<usize> {
     (index < count).then_some(index)
 }
 
-// Mirror apply_transform and shadow in scene.wgsl. The C ABI allows unaligned input.
-// NoCast is evaluated on the resolved ID. Invisible shadow-only geometry stays.
-fn append(points: &mut Vec<[f32; 3]>, tri: &[u8], transforms: &[u8], flags: bool) {
-    let model = |v: &[u8]| palette(v, transforms.len() / 80).map(|i| &transforms[i * 80..][..80]);
-    if flags
-        && model(tri).map_or_else(
-            || vertex_id(tri),
-            |m| bytemuck::pod_read_unaligned(&m[76..]),
-        ) & 0x40000000
-            != 0
-    {
-        return;
+// Instances are partitioned by visibility. A non-caster is still visible
+// in a mirror, and invisible proxy geometry must never appear in one.
+const SHADOW: u8 = 1;
+const MIRROR: u8 = 2;
+const MASKS: [u8; 3] = [SHADOW | MIRROR, MIRROR, SHADOW];
+pub(super) const REFLECTIONS: u32 = 2; // ray_status bit, not a draw flag
+
+#[derive(Default)]
+struct Batch {
+    points: Vec<[f32; 3]>,
+    // Three original sRGB floats (including values above one for emitters)
+    // and one packed world normal. 6M vertices fit in a 128 MiB binding.
+    vertices: Vec<[u32; 4]>,
+}
+
+fn read3(src: &[u8]) -> Vec3 {
+    Vec3::from_array(bytemuck::pod_read_unaligned(&src[..12]))
+}
+
+fn pack_normal(n: Vec3) -> u32 {
+    let v = (n.normalize_or_zero() * 127.).round().as_ivec3();
+    u32::from_le_bytes([v.x as u8, v.y as u8, v.z as u8, 0])
+}
+
+#[derive(Default)]
+struct Staging {
+    bins: [Batch; 3],
+    flags: bool,
+    mirrors: bool,
+}
+
+impl Staging {
+    fn clear(&mut self, flags: bool, mirrors: bool) {
+        self.flags = flags;
+        self.mirrors = mirrors;
+        for bin in &mut self.bins {
+            bin.points.clear();
+            bin.vertices.clear();
+        }
     }
-    for v in tri.as_chunks::<STRIDE>().0 {
-        let p: [f32; 3] = bytemuck::pod_read_unaligned(&v[..12]);
-        points.push(if let Some(m) = model(v) {
-            let matrix = Mat4::from_cols_array(&bytemuck::pod_read_unaligned(&m[..64]));
-            matrix.transform_point3(Vec3::from_array(p)).to_array()
+
+    fn append(&mut self, tri: &[u8], transforms: &[u8]) {
+        let model =
+            |v: &[u8]| palette(v, transforms.len() / 80).map(|i| &transforms[i * 80..][..80]);
+        let id = if self.flags {
+            model(tri).map_or_else(
+                || vertex_id(tri),
+                |m| bytemuck::pod_read_unaligned(&m[76..]),
+            )
         } else {
-            p
-        });
+            0
+        };
+        let bin = match id >> 30 {
+            0 => 0,
+            1 if self.mirrors => 1,
+            2 => 2,
+            _ => return,
+        };
+        let batch = &mut self.bins[bin];
+        let visible = self.mirrors && MASKS[bin] & MIRROR != 0;
+        for v in tri.as_chunks::<STRIDE>().0 {
+            let p = read3(v);
+            let rigid = model(v).map(|m| {
+                (
+                    Mat4::from_cols_array(&bytemuck::pod_read_unaligned(&m[..64])),
+                    m,
+                )
+            });
+            let world = rigid.map_or(p, |(matrix, _)| matrix.transform_point3(p));
+            batch.points.push(world.to_array());
+            if visible {
+                let mut n = read3(&v[12..]);
+                let mut tint = read3(&v[24..]);
+                if let Some((matrix, m)) = rigid {
+                    n = matrix.transform_vector3(n);
+                    let color = read3(&m[64..]);
+                    if color.x >= 0. {
+                        tint = color;
+                    }
+                }
+                batch.vertices.push([
+                    tint.x.to_bits(),
+                    tint.y.to_bits(),
+                    tint.z.to_bits(),
+                    pack_normal(n),
+                ]);
+            }
+        }
     }
 }
 
 #[derive(Default)]
 struct Casters {
-    meshes: [Option<Mesh>; 2],
-    key: (u64, usize, usize, bool),
+    meshes: [[Option<Mesh>; 3]; 2],
+    hits: [Option<Buffer>; 2],
+    key: (u64, usize, usize, bool, bool),
     ranges: Vec<[u32; 2]>,
     moving: Vec<usize>,
-    points: Vec<[f32; 3]>,
+    stage: Staging,
     dirty: [bool; 2],
     placement: [f32; 4],
 }
 
 impl Casters {
-    fn fixed(&mut self, data: &Input<'_>, flags: bool) {
+    fn fixed(&mut self, data: &Input<'_>) {
         self.moving.clear();
-        self.points.clear();
         let count = data.transforms.len() / 80;
         let mut add = |start: usize, len: usize| {
             for offset in (start..start + len).step_by(TRIANGLE) {
@@ -219,7 +286,7 @@ impl Casters {
                 {
                     self.moving.push(offset);
                 } else {
-                    append(&mut self.points, t, &[], flags);
+                    self.stage.append(t, &[]);
                 }
             }
         };
@@ -232,55 +299,78 @@ impl Casters {
         }
     }
 
-    fn upload(&mut self, gpu: &Gpu, data: Input<'_>) -> bool {
+    fn update(&mut self, gpu: &Gpu, bank: usize, immutable: bool) {
+        let bins = &self.stage.bins;
+        for (mesh, bin) in self.meshes[bank].iter_mut().zip(bins) {
+            Mesh::upload(mesh, &gpu.device, &gpu.queue, &bin.points, immutable);
+        }
+        let storage = &mut self.hits[bank];
+        if self.stage.mirrors {
+            // Fixed and changing triangles have separate storage. Even an
+            // empty bank needs a valid binding when the other one is visible.
+            let bytes = bins
+                .iter()
+                .map(|b| b.vertices.len() as u64 * 16)
+                .sum::<u64>()
+                .max(16);
+            if storage.as_ref().is_none_or(|b| b.size() < bytes) {
+                *storage = Some(buffer(
+                    &gpu.device,
+                    "ray hit materials",
+                    bytes.next_power_of_two(),
+                    BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                ));
+            }
+            let mut offset = 0;
+            for batch in bins {
+                if !batch.vertices.is_empty() {
+                    let bytes = bytemuck::cast_slice(&batch.vertices);
+                    gpu.queue
+                        .write_buffer(storage.as_ref().unwrap(), offset, bytes);
+                    offset += bytes.len() as u64;
+                }
+            }
+        } else {
+            *storage = None;
+        }
+        self.dirty[bank] = true;
+    }
+
+    fn upload(&mut self, gpu: &Gpu, data: Input<'_>, mirrors: bool) -> bool {
         let flags = gpu.flags & SHADOW_FLAGS != 0;
         let key = (
             data.revision,
             data.fixed.len(),
             data.transforms.len(),
             flags,
+            mirrors,
         );
         if key != self.key
             || self.ranges != data.ranges
             || (data.revision == 0 && !data.fixed.is_empty())
         {
-            self.fixed(&data, flags);
-            Mesh::upload(
-                &mut self.meshes[0],
-                &gpu.device,
-                &gpu.queue,
-                &self.points,
-                data.revision != 0,
-            );
+            self.stage.clear(flags, mirrors);
+            self.fixed(&data);
+            self.update(gpu, 0, data.revision != 0);
             self.key = key;
             self.ranges.clear();
             self.ranges.extend_from_slice(data.ranges);
-            self.dirty[0] = true;
         }
-
-        self.points.clear();
+        self.stage.clear(flags, mirrors);
         for &offset in &self.moving {
-            append(
-                &mut self.points,
-                &data.fixed[offset..][..TRIANGLE],
-                data.transforms,
-                flags,
-            );
+            self.stage
+                .append(&data.fixed[offset..][..TRIANGLE], data.transforms);
         }
         for tri in data.streamed.as_chunks::<TRIANGLE>().0 {
-            append(&mut self.points, tri, data.transforms, flags);
+            self.stage.append(tri, data.transforms);
         }
-        if self.meshes[1].is_some() || !self.points.is_empty() {
-            Mesh::upload(
-                &mut self.meshes[1],
-                &gpu.device,
-                &gpu.queue,
-                &self.points,
-                false,
-            );
-            self.dirty[1] = true;
+        if self.meshes[1].iter().any(Option::is_some)
+            || self.stage.bins.iter().any(|bin| !bin.points.is_empty())
+            || self.hits[1].is_some() != mirrors
+        {
+            self.update(gpu, 1, false);
         }
-        self.meshes.iter().any(Option::is_some)
+        self.meshes.iter().flatten().any(Option::is_some)
     }
 
     fn encode(&mut self, encoder: &mut CommandEncoder, top: &mut TlasPackage, placement: [f32; 4]) {
@@ -288,16 +378,22 @@ impl Casters {
             return;
         }
         let [x, y, z, s] = placement;
-        // Row-major 3x4 world -> render-local. A camera rebase only changes the TLAS.
         let local = [s, 0., 0., -x * s, 0., s, 0., -y * s, 0., 0., s, -z * s];
-        let mut builds = Vec::with_capacity(2);
-        for (i, mesh) in self.meshes.iter().enumerate() {
-            top[i] = mesh.as_ref().map(|m| {
-                if self.dirty[i] {
-                    builds.push(m.build());
-                }
-                TlasInstance::new(&m.blas, local, 0, 255)
-            });
+        let mut builds = Vec::with_capacity(6);
+        for (bank, meshes) in self.meshes.iter().enumerate() {
+            let mut first = 0;
+            for (i, mesh) in meshes.iter().enumerate() {
+                top[bank * MASKS.len() + i] = mesh.as_ref().map(|m| {
+                    if self.dirty[bank] {
+                        builds.push(m.build());
+                    }
+                    // Low bit selects the buffer. Remaining bits give the
+                    // primitive base inside that buffer, never a TLAS slot.
+                    let index = first * 2 + bank as u32;
+                    first += m.desc.vertex_count / 3;
+                    TlasInstance::new(&m.blas, local, index, MASKS[i])
+                });
+            }
         }
         encoder.build_acceleration_structures(&builds, [top as &TlasPackage]);
         self.placement = placement;
@@ -305,15 +401,13 @@ impl Casters {
     }
 }
 
-pub(super) struct Shadows {
+struct RayPipelines {
     lighting: RenderPipeline,
     capture: RenderPipeline,
-    casters: Casters,
-    top: TlasPackage,
 }
 
-impl Shadows {
-    pub(super) fn new(device: &Device) -> Result<Self, String> {
+impl RayPipelines {
+    fn new(device: &Device, reflections: bool) -> Result<Self, String> {
         let mut code = include_str!("scene.wgsl")
             .replace("fn light_visibility(", "fn raster_visibility(")
             .replace(
@@ -321,6 +415,10 @@ impl Shadows {
                 "weight *= point_visibility(p.world, n, delta, d2, cosine * radiance.w);",
             );
         code.push_str(include_str!("ray_shadow.wgsl"));
+        if reflections {
+            code = code.replace("// FORGE_REFLECTIONS", "lit = reflect_surface(p,n,lit);");
+            code.push_str(include_str!("ray_reflection.wgsl"));
+        }
         device.push_error_scope(ErrorFilter::Validation);
         let shader = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("inline shadow queries"),
@@ -346,9 +444,28 @@ impl Shadows {
             &[COLOR, NORMAL, COLOR],
             None,
         );
+
+        if let Some(e) = pollster::block_on(device.pop_error_scope()) {
+            return Err(format!("ray lighting: {e}"));
+        }
+        Ok(Self { lighting, capture })
+    }
+}
+
+pub(super) struct Shadows {
+    shadows: RayPipelines,
+    reflections: Option<RayPipelines>,
+    casters: Casters,
+    top: TlasPackage,
+}
+
+impl Shadows {
+    pub(super) fn new(device: &Device) -> Result<Self, String> {
+        let shadows = RayPipelines::new(device, false)?;
+        device.push_error_scope(ErrorFilter::Validation);
         let top = TlasPackage::new(device.create_tlas(&CreateTlasDescriptor {
             label: Some("opaque shadow instances"),
-            max_instances: 2,
+            max_instances: 6,
             flags: AccelerationStructureFlags::PREFER_FAST_BUILD,
             update_mode: AccelerationStructureUpdateMode::Build,
         }));
@@ -356,11 +473,22 @@ impl Shadows {
             return Err(format!("ray lighting: {e}"));
         }
         Ok(Self {
-            lighting,
-            capture,
+            shadows,
+            reflections: None,
             casters: Casters::default(),
             top,
         })
+    }
+
+    pub(super) fn prepare_reflections(&mut self, device: &Device) -> Result<(), String> {
+        if self.reflections.is_none() {
+            self.reflections = Some(RayPipelines::new(device, true)?);
+        }
+        Ok(())
+    }
+
+    pub(super) fn has_reflections(&self) -> bool {
+        self.reflections.is_some()
     }
 
     pub fn encode(&mut self, encoder: &mut CommandEncoder, placement: [f32; 4]) {
@@ -369,12 +497,14 @@ impl Shadows {
 
     pub fn lighting(&self, gpu: &Gpu, s: &Surface, capture: bool) -> Pass {
         let g = s.gbuffer.as_ref().unwrap();
-        let pipeline = if capture {
-            &self.capture
+        let reflect = gpu.active_rays & REFLECTIONS != 0;
+        let p = if reflect {
+            self.reflections.as_ref().unwrap()
         } else {
-            &self.lighting
+            &self.shadows
         };
-        let entries = [
+        let pipeline = if capture { &p.capture } else { &p.lighting };
+        let base = [
             (0, gpu.uniform.as_entire_binding()),
             (2, BindingResource::TextureView(&gpu.shadow_map.view)),
             (3, BindingResource::Sampler(&gpu.comparison)),
@@ -384,10 +514,27 @@ impl Shadows {
             (7, self.top.as_binding()),
         ]
         .map(|(binding, resource)| BindGroupEntry { binding, resource });
+        let mut expanded;
+        let entries: &[BindGroupEntry] = if reflect {
+            expanded = base.to_vec();
+            expanded.push(BindGroupEntry {
+                binding: 8,
+                resource: BindingResource::TextureView(&s.ids.view),
+            });
+            for (i, b) in self.casters.hits.iter().enumerate() {
+                expanded.push(BindGroupEntry {
+                    binding: 9 + i as u32,
+                    resource: b.as_ref().unwrap().as_entire_binding(),
+                });
+            }
+            &expanded
+        } else {
+            &base
+        };
         let group = gpu.device.create_bind_group(&BindGroupDescriptor {
             label: Some("ray lighting"),
             layout: &pipeline.get_bind_group_layout(0),
-            entries: &entries,
+            entries,
         });
         Pass {
             pipeline: pipeline.clone(),
@@ -404,6 +551,7 @@ impl Gpu {
     pub(super) fn prepare_rays(
         &mut self,
         has_lamps: bool,
+        mirrors: bool,
         data: Input<'_>,
     ) -> Result<bool, String> {
         self.active_rays = 0;
@@ -414,6 +562,9 @@ impl Gpu {
         if !has_lamps {
             requested &= !RAY_POINTS;
         }
+        if mirrors {
+            requested |= REFLECTIONS;
+        }
         if requested == 0 || !self.device.features().contains(FEATURES) {
             return Ok(false);
         }
@@ -421,7 +572,10 @@ impl Gpu {
             Some(s) => s,
             None => Shadows::new(&self.device)?,
         };
-        if state.casters.upload(self, data) {
+        if mirrors {
+            state.prepare_reflections(&self.device)?;
+        }
+        if state.casters.upload(self, data, mirrors) {
             self.active_rays = requested;
         }
         self.rays = Some(state);

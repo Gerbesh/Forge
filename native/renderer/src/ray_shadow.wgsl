@@ -4,7 +4,7 @@
 fn shadow_ray(start: vec3f, direction: vec3f, limit: f32) -> f32 {
     var q: ray_query;
     // Terminate on the first hit. All submitted triangles are opaque.
-    rayQueryInitialize(&q, casters, RayDesc(4u, 255u, 0., limit, start, direction));
+    rayQueryInitialize(&q, casters, RayDesc(4u, 1u, 0., limit, start, direction));
     while rayQueryProceed(&q) {}
     return select(0., 1., rayQueryGetCommittedIntersection(&q).kind == 0u);
 }

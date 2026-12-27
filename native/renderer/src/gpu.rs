@@ -27,7 +27,9 @@ const DEFERRED: u32 = 64;
 const CULLING: u32 = 128;
 const PARTICLES: u32 = 256;
 const RAY_SHADOWS: u32 = 512;
-pub const OPTIONAL: u32 = 15 | TEMPORAL | SPATIAL | DEFERRED | CULLING | PARTICLES | RAY_SHADOWS;
+const RAY_REFLECTIONS: u32 = 1024;
+pub const OPTIONAL: u32 =
+    15 | TEMPORAL | SPATIAL | DEFERRED | CULLING | PARTICLES | RAY_SHADOWS | RAY_REFLECTIONS;
 use crate::Phase;
 use crate::graph::{FrameGraph, NO_TIMES, PASS_COUNT, Profile, Stage};
 use glam::{Mat4, Vec3};
@@ -53,7 +55,9 @@ pub const MAX_LIGHTS: usize = 128;
 const OPTIONS: usize = 3 * 16 + 5 * 4 + MAX_LIGHTS * 8;
 const MASKS: usize = OPTIONS + 16;
 const FILTERS: usize = MASKS + 2 * 256 * 4;
-const UNIFORM_FLOATS: usize = FILTERS + 4;
+pub const MAX_REFLECTORS: usize = 64;
+const MIRRORS: usize = FILTERS + 4;
+const UNIFORM_FLOATS: usize = MIRRORS + MAX_REFLECTORS * 4;
 
 fn bin_lights(data: &mut [f32; UNIFORM_FLOATS], count: usize, vp: Mat4, width: u32, height: u32) {
     if count == 0 {
@@ -115,6 +119,7 @@ pub struct Lights<'a> {
     pub origin_scale: [f32; 4],
     pub sun: Vec3,
     pub lamps: &'a [[f32; 8]],
+    pub mirrors: &'a [[u32; 4]],
 }
 const ATTRS: [VertexAttribute; 4] = vertex_attr_array![
     0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Uint32];
@@ -602,7 +607,8 @@ impl Gpu {
             Phase::Spatial.publish();
             self.scalers.spatial(&self.device)?;
         }
-        let trace = mask & RAY_SHADOWS != 0 && self.device.features().contains(ray::FEATURES);
+        let trace = mask & (RAY_SHADOWS | RAY_REFLECTIONS) != 0
+            && self.device.features().contains(ray::FEATURES);
         if (trace || mask & DEFERRED != 0) && self.deferred.is_none() {
             Phase::Deferred.publish();
             self.deferred = Some(deferred::Pipelines::new(self)?);
@@ -610,6 +616,12 @@ impl Gpu {
         if trace && self.rays.is_none() {
             Phase::RayShadows.publish();
             self.rays = Some(ray::Shadows::new(&self.device)?);
+        }
+        if trace && mask & RAY_REFLECTIONS != 0 {
+            self.rays
+                .as_mut()
+                .unwrap()
+                .prepare_reflections(&self.device)?;
         }
         if mask & CULLING != 0 && self.supports_culling() {
             Phase::Culling.publish();
@@ -629,6 +641,11 @@ impl Gpu {
             | (u32::from(self.culler.is_some()) * CULLING)
             | (u32::from(self.particles.is_some()) * PARTICLES)
             | (u32::from(self.rays.is_some()) * RAY_SHADOWS)
+            | (u32::from(
+                self.rays
+                    .as_ref()
+                    .is_some_and(ray::Shadows::has_reflections),
+            ) * RAY_REFLECTIONS)
     }
 
     pub fn new(grade: &str) -> Result<Self, String> {
@@ -950,6 +967,7 @@ impl Gpu {
         }: Geometry<'_>,
         vp: Mat4,
         Lights {
+            mirrors,
             lens,
             parameters,
             lighting,
@@ -1012,6 +1030,10 @@ impl Gpu {
         let focused =
             lens[4] > 0. && (lens[1] > 0. || lens[3] > 0.) && self.flags & crate::graph::VIEW == 0;
 
+        // Keep the material table in the frame key, including ID zero. An edit
+        // changes lighting without invalidating the geometry acceleration data.
+        data[FILTERS + 1] = f32::from_bits(mirrors.len() as u32);
+        data[MIRRORS..MIRRORS + mirrors.len() * 4].copy_from_slice(bytemuck::cast_slice(mirrors));
         data[56..64].copy_from_slice(&lighting);
         data[64..68].copy_from_slice(&origin_scale);
         data[OPTIONS] = f32::from_bits(
@@ -1148,6 +1170,7 @@ impl Gpu {
         }
         let trace = self.prepare_rays(
             !lamps.is_empty(),
+            !mirrors.is_empty() && self.flags & crate::graph::VIEW == 0,
             ray::Input {
                 fixed: prefix,
                 ranges,
@@ -1611,6 +1634,7 @@ fn direct_resize_skips_staging_and_offscreen_grows_on_demand() {
                 origin_scale: [0., 0., 0., 1.],
                 sun: Vec3::Y,
                 lamps: &[],
+                mirrors: &[],
             },
             outputs,
         )

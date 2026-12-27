@@ -57,7 +57,9 @@ static class RayTests
 
     public static void Check(int w, int h, bool require, bool profile)
     {
-        FrameRenderer.Prepare(WarmupPipelines.RayShadows);
+        FrameRenderer.Prepare(WarmupPipelines.RayReflections);
+        if(FrameRenderer.CachedPipelines.HasFlag(WarmupPipelines.RayReflections) != FrameRenderer.SupportsRayShadows)
+            throw new Exception("Reflection pipeline warmup disagrees with device capabilities");
         if(FrameRenderer.CachedPipelines.HasFlag(WarmupPipelines.RayShadows) != FrameRenderer.SupportsRayShadows)
             throw new Exception("Ray warmup and device capabilities disagree");
         Vector3 center=new(144,0,-72);
@@ -91,6 +93,9 @@ static class RayTests
         {
             Require(!require && FrameRenderer.ActiveRayShadows==RayShadowMode.Off &&
                 reference.AsSpan().SequenceEqual(r.Pixels),"Missing ray support or wrong raster fallback");
+            r.Reflectors=new Reflector[]{new(5,.9f)};
+            Draw();
+            Require(!FrameRenderer.ActiveRayReflections && reference.AsSpan().SequenceEqual(r.Pixels),"Reflection fallback");
             r.RayPointShadows=true;
             r.Lights=[new(center+Vector3.UnitY*2,5,Vector3.One,1)];
             Draw();
@@ -136,6 +141,7 @@ static class RayTests
         Draw();
         Require(FrameRenderer.ActiveRayShadows==RayShadowMode.Off && Visibility(0)>.99f,"Disabled sun shadows");
         CheckPointLights(w,h,center,floor,high);
+        ReflectionTests.Check(w,h,center);
         if(!profile) return;
         r.DirectionalShadows=true;
         r.CaptureLayers=false;

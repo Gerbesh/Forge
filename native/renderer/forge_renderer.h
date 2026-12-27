@@ -53,6 +53,7 @@ int32_t forge_render_ui(uint32_t width, uint32_t height, const ForgeUiItem *item
 #define FORGE_WARM_CULLING               128u /* skipped on unsupported adapters */
 #define FORGE_WARM_PARTICLES             256u
 #define FORGE_WARM_RAY_SHADOWS           512u /* includes deferred, skipped if unsupported */
+#define FORGE_WARM_RAY_REFLECTIONS      1024u /* includes shadow queries and deferred */
 int32_t forge_renderer_prepare_pipelines(const uint8_t *grade, uint32_t grade_len,
         const uint8_t *pixel, uint32_t pixel_len, uint32_t mask, uint32_t *created);
 /* Same cold-start contract, with an optional post-HUD filter body (UTF-8,
@@ -97,7 +98,8 @@ int32_t forge_render_lit(uint32_t width, uint32_t height,
 #define FORGE_RAY_HARD (1u << 3)
 #define FORGE_RAY_SOFT (1u << 4)
 #define FORGE_RAY_POINTS (1u << 11)
-/* Prepared device status. Bit 0 means inline ray support. Bits 3, 4 and 11
+#define FORGE_STATUS_REFLECTIONS (1u << 1)
+/* Prepared device status. Bit 0 means inline ray support. Bits 1, 3, 4 and 11
    reflect the active mode on the shared renderer after a successful draw. */
 uint32_t forge_renderer_ray_status(void);
 /* Bits 0-2: 0 color, 1 normals, 2 depth, 3 AO, 4 lighting.
@@ -295,6 +297,28 @@ int32_t forge_render_particles(uint32_t width, uint32_t height,
                          uint8_t *normal_visibility, uint16_t *diffuse_peak,
                          const ForgeMotion *motion,
                          const ForgeParticleEmitter *emitters, uint32_t emitter_count);
+/* One bounce on visible object IDs, after removing any opted-in shadow flags.
+   Up to 64 unique IDs. Reflectance in (0,1], roughness in [0,1], range in
+   world units [0,1e12] (zero = unlimited). Pass NULL and zero for no mirrors. */
+typedef struct ForgeReflector {
+    uint32_t id;
+    float reflectance, roughness, range;
+} ForgeReflector;
+int32_t forge_render_reflections(uint32_t width, uint32_t height,
+                         const ForgeVertex *vertices, uint32_t vertex_count,
+                         const float *view_projection, uint8_t *bgra,
+                         uint32_t *ids, float *depth, const float *lighting,
+                         uint32_t flags, const uint8_t *grade, uint32_t grade_len,
+                         const float *origin_scale, const float *sun,
+                         const float *points, uint32_t point_count,
+                         uint32_t fixed_count, uint64_t revision, const float *grade_parameters,
+                         uint32_t tex_width, uint32_t tex_height, const uint8_t *rgba, uint64_t texture_revision,
+                         const ForgeRigidTransform *transforms, uint32_t transform_count, const float *lens,
+                         const uint32_t (*ranges)[2], uint32_t range_count,
+                         uint8_t *normal_visibility, uint16_t *diffuse_peak,
+                         const ForgeMotion *motion,
+                         const ForgeParticleEmitter *emitters, uint32_t emitter_count,
+                         const ForgeReflector *materials, uint32_t material_count);
 /* Explicit synchronous capture. RGBA16Float: previous minus current XY
    (render pixels, Y down), previous depth, validity. Expires on next draw. */
 int32_t forge_renderer_read_motion(uint64_t token, uint32_t width, uint32_t height, uint16_t *out);

@@ -6,6 +6,12 @@ namespace Forge;
 /// <summary>Optional inline directional shadow queries. Off retains conventional shadows.</summary>
 public enum RayShadowMode : uint { Off, Hard = 8, Soft = 16 }
 
+/// <summary>Reflective coating for a visible object ID, after resolving transforms and
+/// optional shadow flags. Reflectance in (0,1], roughness in [0,1], range in world
+/// units (zero means unlimited). The visible surface keeps its own ID and depth.</summary>
+[StructLayout(LayoutKind.Sequential)]
+public readonly record struct Reflector(uint Id, float Reflectance, float Roughness=0, float Range=0);
+
 /// <summary>Diagnostic modes bypass color grading, bloom and depth of field.</summary>
 public enum FrameView : byte { Color, Normals, Depth, AmbientOcclusion, Lighting }
 
@@ -44,18 +50,20 @@ public readonly record struct DepthOfField(float NearLimit, float NearTransition
 /// Returned pixel buffers are valid until Draw is called again. Pixel coordinates start at the top left.</summary>
 public sealed partial class FrameRenderer
 {
-    [DllImport("forge_renderer")] static extern unsafe int forge_render_particles(uint w, uint h,
+    [DllImport("forge_renderer")] static extern unsafe int forge_render_reflections(uint w, uint h,
         Vertex* v, uint count, float* camera, byte* pixels, uint* ids, float* depth,
         float* light, uint flags, byte* grade, uint gradeLength, float* originScale,
         float* sun, PointLight* lamps, uint lampCount,uint fixedCount,ulong revision,Vector4* parameters,
         uint texWidth, uint texHeight, byte* rgba, ulong textureRevision, RigidTransform* transforms, uint transformCount, DepthOfField* lens,
         DrawRange* ranges,uint rangeCount, NormalVisibility* normals, DiffusePeak* lightMap,MotionDescriptor* motion,
-        ParticleEmitter* emitters, uint emitterCount);
+        ParticleEmitter* emitters, uint emitterCount, Reflector* materials, uint materialCount);
     [DllImport("forge_renderer")] static extern uint forge_renderer_ray_status();
     /// <summary>Query after Prepare or Draw on the shared device.</summary>
     public static bool SupportsRayShadows => (forge_renderer_ray_status() & 1) != 0;
     /// <summary>Effective mode on the shared device after a successful draw, including fallback.</summary>
     public static RayShadowMode ActiveRayShadows => (RayShadowMode)(forge_renderer_ray_status() & 24);
+    /// <summary>True when the shared renderer activated the reflection pass on the last draw.</summary>
+    public static bool ActiveRayReflections => (forge_renderer_ray_status() & 2) != 0;
     /// <summary>True when the shared renderer traced local lights on the last draw.</summary>
     public static bool ActiveRayPointShadows => (forge_renderer_ray_status() & 2048) != 0;
 
@@ -124,6 +132,9 @@ public sealed partial class FrameRenderer
     /// <summary>One visibility ray per contributing point light on supported devices.
     /// Independent of the sun. Disabled by default.</summary>
     public bool RayPointShadows { get; set; }
+    /// <summary>Up to 64 distinct IDs for one-bounce ray reflections.
+    /// Unsupported devices keep the ordinary material.</summary>
+    public ReadOnlyMemory<Reflector> Reflectors { get; set; }
     /// <summary>Render directional shadows. Disable per frame for a fill light
     /// without changing cached vertex IDs or exposing shadow-only geometry.</summary>
     public bool DirectionalShadows { get; set; } = true;
@@ -416,6 +427,8 @@ public sealed partial class FrameRenderer
         if (picking && ids.Length != n) { ids = new uint[n]; depth = new float[n]; }
         motionToken=0;
         var emitters = ParticleEmitters.Span;
+        var mirrors = Reflectors.Span;
+        fixed (Reflector* materials=mirrors)
         fixed (Vertex* v = buffer) fixed (byte* px = bgra) fixed (uint* map = ids)
         fixed (float* z = depth) fixed (float* light = Lighting)
         fixed (byte* grade = gradeBytes) fixed (PointLight* lamps = points)
@@ -429,7 +442,7 @@ public sealed partial class FrameRenderer
         {
             motion.Models=models;
             motion.Positions=positions;
-            if (forge_render_particles((uint)width, (uint)height, v, (uint)count, (float*)&vp, direct ? null : px,
+            if (forge_render_reflections((uint)width, (uint)height, v, (uint)count, (float*)&vp, direct ? null : px,
                     picking ? map : null, picking ? z : null, light,
                     (uint)View | (uint)RayShadows | (DirectionalShadows ? 0u : 32u) | (GpuCulling ? 64u : 0u) | (!SpatialSmoothing || direct && temporal ? 128u : 0u) |
                     (RayPointShadows ? 2048u : 0u) | (DeferredLighting ? 32768u : 0u) | (ReversedZ ? 16384u : 0u) |
@@ -438,7 +451,7 @@ public sealed partial class FrameRenderer
                     (uint)gradeBytes.Length, (float*)&normalization, (float*)&sun, lamps, (uint)points.Length,
                     (uint)staticCount, revision, &parameters, texWidth, texHeight, rgba, textureRevision,
                     transform, (uint)transforms.Length, &lens,runs,(uint)ranges.Count,
-                    capture ? normal : null, capture ? hdr : null,prior==null?null:&motion,sources,(uint)emitters.Length) != 0)
+                    capture ? normal : null, capture ? hdr : null,prior==null?null:&motion,sources,(uint)emitters.Length,materials,(uint)mirrors.Length) != 0)
                 throw new InvalidOperationException(Marshal.PtrToStringUTF8(forge_renderer_error()));
         }
         prior?.Commit(vp,normalization,ReversedZ,transforms,!TransformKeys.IsEmpty);

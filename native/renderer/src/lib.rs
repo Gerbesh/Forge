@@ -944,11 +944,114 @@ pub unsafe extern "C" fn forge_render_particles(
     emitters: *const gpu::particles::Emitter,
     emitter_count: u32,
 ) -> i32 {
+    unsafe {
+        forge_render_reflections(
+            width,
+            height,
+            vertices,
+            count,
+            view_projection,
+            bgra,
+            ids,
+            depth,
+            lighting,
+            flags,
+            grade,
+            grade_len,
+            origin_scale,
+            sun,
+            points,
+            point_count,
+            fixed_count,
+            revision,
+            grade_parameters,
+            tex_width,
+            tex_height,
+            rgba,
+            texture_revision,
+            transforms,
+            transform_count,
+            lens,
+            ranges,
+            range_count,
+            normal_visibility,
+            diffuse_peak,
+            motion,
+            emitters,
+            emitter_count,
+            std::ptr::null(),
+            0,
+        )
+    }
+}
+
+/// # Safety
+/// As for forge_render_particles. A nonzero material count requires as many
+/// readable ForgeReflector records. The array need not outlive this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn forge_render_reflections(
+    width: u32,
+    height: u32,
+    vertices: *const Vertex,
+    count: u32,
+    view_projection: *const f32,
+    bgra: *mut u8,
+    ids: *mut u32,
+    depth: *mut f32,
+    lighting: *const f32,
+    flags: u32,
+    grade: *const u8,
+    grade_len: u32,
+    origin_scale: *const f32,
+    sun: *const f32,
+    points: *const f32,
+    point_count: u32,
+    fixed_count: u32,
+    revision: u64,
+    grade_parameters: *const f32,
+    tex_width: u32,
+    tex_height: u32,
+    rgba: *const u8,
+    texture_revision: u64,
+    transforms: *const u8,
+    transform_count: u32,
+    lens: *const f32,
+    ranges: *const [u32; 2],
+    range_count: u32,
+    normal_visibility: *mut u8,
+    diffuse_peak: *mut u16,
+    motion: *const gpu::motion::Descriptor,
+    emitters: *const gpu::particles::Emitter,
+    emitter_count: u32,
+    materials: *const [u32; 4],
+    material_count: u32,
+) -> i32 {
     PROFILE.set(graph::NO_TIMES);
     VISIBILITY.set(Visibility::OFF);
     REUSED.set(false);
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
         let emitters = unsafe { gpu::particles::inputs(emitters, emitter_count) }?;
+        let mut mirrors = [[0u32; 4]; gpu::MAX_REFLECTORS];
+        if material_count as usize > mirrors.len()
+            || (material_count != 0 && (materials.is_null() || flags & graph::FLAT != 0))
+        {
+            return Err("Expected up to 64 reflection materials for a 3D frame".into());
+        }
+        let mirrors = &mut mirrors[..material_count as usize];
+        for (i, dst) in mirrors.iter_mut().enumerate() {
+            *dst = unsafe { materials.add(i).read_unaligned() };
+            let [_, strength, roughness, range] = dst.map(f32::from_bits);
+            if !(strength > 0. && strength <= 1.)
+                || !(0. ..=1.).contains(&roughness)
+                || !(0. ..=1.0e12).contains(&range)
+            {
+                return Err("Invalid reflection strength, roughness or range".into());
+            }
+        }
+        mirrors.sort_unstable_by_key(|m| m[0]);
+        if mirrors.windows(2).any(|p| p[0][0] == p[1][0]) {
+            return Err("Repeated reflection material ID".into());
+        }
         let lens = if lens.is_null() {
             [0.; 5]
         } else {
@@ -1153,6 +1256,7 @@ pub unsafe extern "C" fn forge_render_particles(
             },
             matrix,
             gpu::Lights {
+                mirrors,
                 lens,
                 parameters,
                 lighting,

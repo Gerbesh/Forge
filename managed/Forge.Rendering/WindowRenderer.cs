@@ -15,7 +15,7 @@ public enum WarmupPipelines : uint
 {
     None=0, ForwardMotion=1, ForwardMotionReversed=2,
     DeferredMotion=4, DeferredMotionReversed=8,
-    Temporal=16, Spatial=32, Deferred=64, Culling=128, Particles=256, RayShadows=512
+    Temporal=16, Spatial=32, Deferred=64, Culling=128, Particles=256, RayShadows=512, RayReflections=1024
 }
 
 /// <summary>Centre, full width and height in clip space. Z is the depth mask
