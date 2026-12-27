@@ -286,6 +286,36 @@ void Pressure()
         Require(r.LastNativeStatus==NativePassStatus.Applied,"No recovery after GPU completion");
         Console.WriteLine($"{provider} {w}x{h} budget={budget} us applied={applied} busy={busy}");
     }
+
+    // Render faster than display refresh with no per-present waiting. Probe
+    // just the slot that the upcoming frame would recycle, before Submit.
+    using var pacer=new WindowFramePacer();
+    Require(FrameRenderer.PollNativeSlot(),"Readback left the recorder busy");
+    r.Dx12SlotWaitMicros=r.VulkanSlotWaitMicros=0;
+    var start=live.Statistics;
+    const int gated=96;
+    int waits=0;
+    for (int i=0;i<gated;i++)
+    {
+        if (!FrameRenderer.PollNativeSlot())
+        {
+            waits++;
+            long t=Stopwatch.GetTimestamp();
+            while (!FrameRenderer.PollNativeSlot())
+            {
+                var left=TimeSpan.FromSeconds(1)-Stopwatch.GetElapsedTime(t);
+                Require(left>TimeSpan.Zero,"Recorder did not release its next slot");
+                if (pacer.WaitNativeSlotIdle(left)==IdleFrameWait.Dispatch)
+                    System.Windows.Forms.Application.DoEvents();
+            }
+        }
+        Draw(33+i);
+        Require(r.LastNativeStatus==NativePassStatus.Applied,"A ready slot declined the next frame");
+    }
+    r.Capture(pixels);
+    Require(FrameRenderer.PollNativeSlot() && live.Statistics.Evaluations==start.Evaluations+gated &&
+        live.Statistics.Resets==start.Resets,"Slot polling changed reconstruction history");
+    Console.WriteLine($"{provider} {w}x{h} gated={gated} waits={waits} busy=0");
 }
 
 void Dynamic()

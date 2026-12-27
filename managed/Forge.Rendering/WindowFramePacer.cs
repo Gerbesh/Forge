@@ -1,5 +1,6 @@
 using Microsoft.Win32.SafeHandles;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 
@@ -7,7 +8,7 @@ namespace Forge;
 
 public enum IdleFrameWait
 {
-    /// <summary>The requested interval has elapsed.</summary>
+    /// <summary>The wait is complete. The host can proceed.</summary>
     Ready,
     /// <summary>Return to the host message pump. A message is queued.</summary>
     Dispatch,
@@ -78,6 +79,26 @@ public sealed class WindowFramePacer : IDisposable
         // posting anything. Returning to WaitMessage then loses this deadline.
         nint* message=stackalloc nint[8]; // MSG, for either pointer width
         return PeekMessageW(message,0,0,0,0) ? IdleFrameWait.Dispatch : IdleFrameWait.Recheck;
+    }
+
+    /// <summary>Before sampling input, wait up to the remaining budget for the
+    /// next native slot. Ready means the slot is available or the deadline
+    /// expired. Present retains its normal busy fallback. On Dispatch pump
+    /// messages, on Recheck revalidate host state. Keep the original deadline
+    /// across interruptions. Has the same reentrancy rules as WaitIdle.</summary>
+    public IdleFrameWait WaitNativeSlotIdle(TimeSpan remaining)
+    {
+        ObjectDisposedException.ThrowIf(timer.IsClosed,this);
+        if (remaining>TimeSpan.FromSeconds(1)) throw new ArgumentOutOfRangeException(nameof(remaining));
+        long start=Stopwatch.GetTimestamp();
+        while (remaining>TimeSpan.Zero && !FrameRenderer.PollNativeSlot())
+        {
+            var left=remaining-Stopwatch.GetElapsedTime(start);
+            if (left<=TimeSpan.Zero) break;
+            var status=WaitIdle(TimeSpan.FromTicks(Math.Min(left.Ticks,TimeSpan.TicksPerMillisecond/2)));
+            if (status!=IdleFrameWait.Ready) return status;
+        }
+        return IdleFrameWait.Ready;
     }
 
     public void Dispose()=>timer.Dispose();

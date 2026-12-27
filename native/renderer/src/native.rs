@@ -102,13 +102,16 @@ impl NativePass {
         clock: &mut markers::Clock<'_>,
     ) -> Result<bool, String> {
         clock.split(|m| &mut m.resources);
-        let result = match &mut self.recorder {
+        let result = self.slot_ready(wait_us);
+        clock.split(|m| &mut m.slot_wait);
+        result
+    }
+    pub(super) fn slot_ready(&mut self, wait_us: u32) -> Result<bool, String> {
+        match &mut self.recorder {
             #[cfg(windows)]
             Recorder::Dx12(p) => p.available(wait_us),
             Recorder::Vulkan(p) => p.available(wait_us),
-        };
-        clock.split(|m| &mut m.slot_wait);
-        result
+        }
     }
     #[cfg(windows)]
     pub(super) fn try_drain(&mut self, backend: Backend) -> Result<bool, String> {

@@ -2142,6 +2142,27 @@ pub unsafe extern "C" fn forge_renderer_poll_queue_idle(idle: *mut u32) -> i32 {
     })
 }
 
+/// Probe just the next native recorder slot. This does not reserve the slot,
+/// pump the whole queue, create a device, or invalidate temporal history.
+#[unsafe(no_mangle)]
+pub extern "C" fn forge_renderer_poll_native_slot() -> i32 {
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        let mut gpu = crate::GPU.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pass) = gpu.as_mut().and_then(|g| g.native.as_mut()) {
+            match pass.slot_ready(0) {
+                Ok(true) => {}
+                Ok(false) => return 2,
+                Err(e) => {
+                    crate::ERROR.set(crate::message(&e));
+                    return 1;
+                }
+            }
+        }
+    }
+    0
+}
+
 /// Wait for accepted recorder work without invalidating reconstruction history.
 #[unsafe(no_mangle)]
 pub extern "C" fn forge_renderer_wait_native() -> i32 {

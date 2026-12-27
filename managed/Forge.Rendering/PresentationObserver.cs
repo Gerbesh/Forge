@@ -44,6 +44,20 @@ public sealed partial class FrameRenderer
         return idle!=0;
     }
 
+    [DllImport("forge_renderer")]
+    static extern int forge_renderer_poll_native_slot();
+
+    /// <summary>Check just the next DX12 or Vulkan recorder slot between frames.
+    /// True if available or inactive. Does not wait for GPU work, reserve the
+    /// slot, or invalidate history. Serialize with the host's presentations.</summary>
+    public static bool PollNativeSlot()
+    {
+        int status=forge_renderer_poll_native_slot();
+        if (status==2) return false;
+        CheckWindow(status);
+        return true;
+    }
+
     /// <summary>Opt in to synchronous CPU phase timings without waiting for GPU queries.</summary>
     public bool ProfilePresentation { get; set; }
     public PresentationTiming? LastPresentation { get; private set; }

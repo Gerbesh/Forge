@@ -592,6 +592,9 @@ int32_t forge_renderer_present_dx12_wait(const ForgeWindowFrame *frame,
         uint32_t world_width, uint32_t world_height, uint64_t hud_revision,
         const uint8_t *code, uint32_t length, const uint8_t *foreground, const float params[16],
         const ForgeTemporal *temporal, ForgeDx12Effect *effect, uint32_t wait_us);
+/* Probe only the next D3D12 or Vulkan recorder slot, without waiting,
+   reserving it or clearing history. 0 ready or inactive, 2 busy, 1 error. */
+int32_t forge_renderer_poll_native_slot(void);
 /* Wait for the active D3D12 or Vulkan recorder before reading its own
    staging resources. Preserves temporal history. Drain before unloading. */
 int32_t forge_renderer_wait_native(void);
