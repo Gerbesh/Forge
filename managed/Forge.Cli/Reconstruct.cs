@@ -5,7 +5,7 @@ namespace Forge;
 // Direct command only. Neither MCP requests nor game data can specify DLLs.
 internal static class Reconstruct
 {
-    internal const string Usage="reconstruct --method off|taa|dlaa|dlss|xess|fsr [--preset native|quality|balanced|performance|ultraperformance|ultraquality|ultraqualityplus] [--module PATH] [--app-id GUID] [--ray-shadows off|hard|soft] [--reflections on|off] [--output FILE]";
+    internal const string Usage="reconstruct --method off|taa|dlaa|dlss|xess|fsr [--preset native|quality|balanced|performance|ultraperformance|ultraquality|ultraqualityplus] [--module PATH] [--app-id GUID] [--ray-shadows off|hard|soft] [--reflections on|off] [--ray-reconstruction on|off] [--output FILE]";
 
     internal static (ReconstructionSettings Settings,string? Module,Guid Project) Parse(Args a)
     {
@@ -37,11 +37,18 @@ internal static class Reconstruct
             throw new ArgumentException("Built-in methods require native size and no module");
         if (method!=ReconstructionMethod.Xess && preset is ReconstructionPreset.UltraQuality or ReconstructionPreset.UltraQualityPlus)
             throw new ArgumentException("Ultra Quality presets require XeSS");
-        return (new(method,preset),module,id);
+        return (new(method,preset){RayReconstruction=a.Get("ray-reconstruction")=="on"},module,id);
     }
 
     internal static (RayShadowMode Shadows, bool Reflections) RayOptions(Args args)
     {
+        if (args.Get("ray-reconstruction") is not (null or "on" or "off") ||
+            (args.Has("ray-reconstruction") && !args.Has("method")))
+            throw new ArgumentException("Expected direct --method and --ray-reconstruction on|off");
+        if (args.Get("ray-reconstruction")=="on" &&
+            (args.Get("method") is not ("dlss" or "dlaa") || args.Get("reflections")!="on" ||
+             args.Has("streamline-module") || args.Has("gpu-budget-ms")))
+            throw new ArgumentException("Ray reconstruction requires standalone --method dlss|dlaa --reflections on without a dynamic budget");
         if(args.Has("reflections") && (!args.Has("method") || args.Get("reflections") is not ("on" or "off")))
             throw new ArgumentException("Expected direct --method and --reflections on|off");
         if(args.Has("ray-shadows") && !args.Has("method"))
@@ -66,7 +73,7 @@ internal static class Reconstruct
     internal static object Run(Args a,IGame game,StudioDesign design)
     {
         a.Expect(1,"project","session","locale","light","bloom","method","preset","module","app-id",
-            "output","width","height","frames","angle","shading","ray-shadows","reflections");
+            "output","width","height","frames","angle","shading","ray-shadows","reflections","ray-reconstruction");
         if (game.Flat) throw new NotSupportedException("Reconstruction requires a 3D project");
         string? algorithm=a.Get("method");
         var (settings,module,id)=Parse(a);
@@ -90,8 +97,10 @@ internal static class Reconstruct
         float span=shot.Span*Math.Max(1f,(float)w/h/1.82f);
         float angle=a.Int("angle",0)*MathF.PI/180;
         var offset=Vector3.Transform(shot.Offset,Matrix4x4.CreateRotationY(angle));
-        var camera=Matrix4x4.CreateLookAt(shot.Focus+offset,shot.Focus,Vector3.UnitY)
-            * Matrix4x4.CreateOrthographic(span,span*h/w,.1f,150);
+        var view=Matrix4x4.CreateLookAt(shot.Focus+offset,shot.Focus,Vector3.UnitY);
+        var projection=Matrix4x4.CreateOrthographic(span,span*h/w,.1f,150);
+        var camera=view*projection;
+        if (settings.RayReconstruction) r.RayCamera=(view,projection);
         var lens=FsrCamera.Orthographic(.1f,150,span*h/w,offset.Length());
         float scale=Math.Min(1,10/span);
         if (game is IStreamedScene scene)
@@ -130,7 +139,8 @@ internal static class Reconstruct
                 width=w, height=h, sourceWidth=control.RenderWidth, sourceHeight=control.RenderHeight,
                 rayShadowsRequested=shadows.ToString(), rayShadowsActive=FrameRenderer.ActiveRayShadows.ToString(),
                 reflectionsRequested=reflections, reflectionsActive=FrameRenderer.ActiveRayReflections,
-                reflectorCount=design.Reflectors.Length,
+                reflectorCount=design.Reflectors.Length, rayReconstructionRequested=settings.RayReconstruction,
+                rayReconstructionActive=r.Dx12Effect.RayGuides && control.LastFrame?.Status==NativePassStatus.Applied,
                 actual=Label(control.LastFrame!.Value.Actual), fallbackFrames=fallback, frames, output };
         }
         finally { FrameRenderer.Shutdown(); }

@@ -50,13 +50,15 @@ public abstract unsafe partial class ReconstructionSession
         internal readonly ReconstructionMethod Method;
         internal readonly string Library;
         internal readonly Guid Project;
+        internal readonly bool Guided;
         bool consumed;
         internal bool Retiring { get; private set; }
         internal bool Closing { get; private set; }
 
         internal NativeLoad(ReconstructionMethod method,string library,Guid project,int width,int height,
-            int mode,bool reversed,ReconstructionSession? active)
+            int mode,bool reversed,ReconstructionSession? active,bool guided=false)
         {
+            Guided=guided;
             Method=method;
             Library=library;
             Project=project;
@@ -79,7 +81,7 @@ public abstract unsafe partial class ReconstructionSession
                     try
                     {
                         Load(library,method==ReconstructionMethod.Dlss ? project : null,method,width,height,mode,reversed,
-                            device,out var binding,out string reason);
+                            device,out var binding,out string reason,guided);
                         return (binding,reason);
                     }
                     finally { Marshal.Release(device); }
@@ -153,7 +155,7 @@ public abstract unsafe partial class ReconstructionSession
             try
             {
                 return Method switch {
-                    ReconstructionMethod.Dlss=>new DlssSession(renderer,result.Binding),
+                    ReconstructionMethod.Dlss=>new DlssSession(renderer,result.Binding,Guided),
                     ReconstructionMethod.Xess=>new XessSession(renderer,result.Binding),
                     ReconstructionMethod.Fsr=>FsrSession.FromBinding(renderer,result.Binding),
                     _=>throw new InvalidOperationException("Unexpected reconstruction method")

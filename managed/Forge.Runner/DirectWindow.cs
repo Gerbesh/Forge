@@ -53,6 +53,8 @@ internal sealed class DirectWindow : IDisposable
     }
     readonly Reflector[] coatings;
     bool useReflections, reflectionsActive;
+    readonly bool rayReconstruction;
+    int guidedFrames;
     readonly string? module;
     readonly Guid app;
     readonly ReconstructionMethod vendor;
@@ -113,6 +115,7 @@ internal sealed class DirectWindow : IDisposable
     internal DirectWindow(nint window,Args args,StudioDesign design,StreamlineOutput? stream)
     {
         (requested,module,app)=Reconstruct.Parse(args);
+        rayReconstruction=requested.RayReconstruction;
         budget=ResolutionBudget.Parse(args);
         MotionSamples=args.Int("motion-samples",1);
         vendor=requested.Method;
@@ -144,7 +147,10 @@ internal sealed class DirectWindow : IDisposable
         if (stream!=null && vendor==ReconstructionMethod.Dlss)
             module=stream.Live==null ? null : stream.Library;
         if (GraphicsMenu.Enabled(args)) Menu=new GraphicsMenu(args,app,design.Locale);
-        control=new ReconstructionController(r) { BackgroundReconstruction=Menu!=null, BackgroundDlss=args.Get("background-dlss")=="on" };
+        bool background=args.Get("background-dlss")=="on";
+        control=new ReconstructionController(r) {
+            BackgroundReconstruction=Menu!=null || (rayReconstruction && background), BackgroundDlss=background
+        };
         desired=LatencyOptions(args);
         if (desired is { } mode)
         {
@@ -298,6 +304,7 @@ internal sealed class DirectWindow : IDisposable
         if(coatings.Length==0) return;
         useReflections=!useReflections;
         r.Reflectors=useReflections ? coatings : default;
+        if (rayReconstruction && requested.Method==ReconstructionMethod.Dlss) configured=false;
         Invalidate();
     }
 
@@ -364,6 +371,8 @@ internal sealed class DirectWindow : IDisposable
     void Configure(UiRect view)
     {
         if (configured && !ReconstructionReady && control.OutputWidth==view.Width && control.OutputHeight==view.Height) return;
+        if (rayReconstruction && requested.Method==ReconstructionMethod.Dlss)
+            requested=requested with { RayReconstruction=useReflections };
         bool external=requested.Method is not (ReconstructionMethod.Off or ReconstructionMethod.Taa);
         long start=Stopwatch.GetTimestamp();
         if (Menu!=null)
@@ -417,7 +426,9 @@ internal sealed class DirectWindow : IDisposable
         float extent=span*view.Height/view.Width;
         var offset=Vector3.Transform(shot.Offset,Matrix4x4.CreateRotationY(angle));
         viewMatrix=Matrix4x4.CreateLookAt(shot.Focus+offset,shot.Focus,Vector3.UnitY);
-        projection=viewMatrix*Matrix4x4.CreateOrthographic(span,extent,.1f,150);
+        var lens=Matrix4x4.CreateOrthographic(span,extent,.1f,150);
+        if (rayReconstruction) r.RayCamera=(viewMatrix,lens);
+        projection=viewMatrix*lens;
         camera=FsrCamera.Orthographic(.1f,150,extent,offset.Length());
         dirty=false;
         prior=key;
@@ -541,6 +552,7 @@ internal sealed class DirectWindow : IDisposable
         {
             firstAppliedMs??=Stopwatch.GetElapsedTime(firstSelect).TotalMilliseconds;
             applied++;
+            if (r.Dx12Effect.RayGuides) guidedFrames++;
         }
         if (outstanding>0) outstanding--;
         string label=result.Actual switch {
@@ -551,6 +563,7 @@ internal sealed class DirectWindow : IDisposable
             ReconstructionMethod.Taa=>"TAA",
             _=>"Off"
         };
+        if (r.Dx12Effect.RayGuides && result.Status==NativePassStatus.Applied) label+=" RR";
         Title="   /   "+label+(control.Preparing ? requested.Method switch {
             ReconstructionMethod.Fsr=>" (loading FSR)",
             ReconstructionMethod.Xess=>" (loading XeSS)",
@@ -584,6 +597,8 @@ internal sealed class DirectWindow : IDisposable
     internal object Report()=>new {
         requested=requested.Method.ToString(), preset=requested.Preset.ToString(), vsyncRequested=sync,
         reflectionsRequested=useReflections, reflectionsActive, reflectorCount=coatings.Length,
+        rayReconstructionRequested=requested.RayReconstruction, guidedFrames,
+        rayReconstructionActive=r.Dx12Effect.RayGuides && control.LastFrame?.Status==NativePassStatus.Applied,
         rayShadowsRequested=r.RayShadows.ToString(), rayShadowsActive=activeRays.ToString(),
         graphics=Menu?.Report(),backgroundReconstruction=control.BackgroundReconstruction,
         preparing=control.Preparing,backgroundDlss=control.BackgroundDlss, preparingFrames, preparingDlss=control.PreparingDlss,

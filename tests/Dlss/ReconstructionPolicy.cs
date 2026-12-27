@@ -139,6 +139,13 @@ internal static class ReconstructionPolicy
         foreach (var modes in new[]{Enum.GetNames<DlssMode>(),Enum.GetNames<XessMode>(),Enum.GetNames<FsrMode>()})
             if (!modes.Skip(1).SequenceEqual(Enum.GetNames<ReconstructionPreset>()[1..modes.Length]))
                 throw new Exception("Preset order must match the native mode IDs");
+        foreach (var method in Enum.GetValues<ReconstructionMethod>())
+        {
+            var ordinary=new ReconstructionSettings(method);
+            var guided=ordinary with { RayReconstruction=true };
+            if (guided==ordinary || guided.IsValid!=(method==ReconstructionMethod.Dlss))
+                throw new Exception("Guided settings must select a distinct NVIDIA feature");
+        }
         Invalid(()=>new ReconstructionModules("relative.dll",Guid.NewGuid()));
         Invalid(()=>new ReconstructionModules(Path.GetFullPath("local.dll")));
         var absent=Path.Combine(Path.GetTempPath(),Guid.NewGuid()+".dll");
@@ -177,6 +184,9 @@ internal static class ReconstructionPolicy
             if (DlssSession.TryEnable(view,path,project,2560,1440,mode,out var nv,out var reason) ||
                 nv != null || string.IsNullOrEmpty(reason))
                 throw new Exception($"Missing DLSS module accepted for {mode}");
+        if (DlssSession.TryEnableRayReconstruction(view,path,project,1920,1080,DlssMode.Quality,out var rr,out var why)
+            || rr!=null || string.IsNullOrEmpty(why) || view.Dx12Effect.Record!=0)
+            throw new Exception("Missing DLSS ray reconstruction module altered the live renderer");
         Invalid(()=>DlssSession.TryEnable(view,path,Guid.Empty,1920,1080,DlssMode.Dlaa,out _,out _));
         Invalid(()=>XessSession.TryEnable(view,"relative.dll",1920,1080,XessMode.NativeAA,out _,out _));
         Invalid(()=>XessSession.TryEnable(view,path,0,1080,XessMode.NativeAA,out _,out _));

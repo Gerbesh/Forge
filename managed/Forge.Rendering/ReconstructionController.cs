@@ -8,10 +8,13 @@ public enum ReconstructionPreset { Native, Quality, Balanced, Performance, Ultra
 public readonly record struct ReconstructionSettings(ReconstructionMethod Method,
     ReconstructionPreset Preset = ReconstructionPreset.Native)
 {
+    /// <summary>Use the reflection-guided NVIDIA feature. Requires DXR reflectors, RayCamera
+    /// and the dual-runtime module. This changes the feature even at the same preset.</summary>
+    public bool RayReconstruction { get; init; }
     // The three Forge reconstruction adapters use the same zero-based ABI
     // order, including Native = 0. Only XeSS exposes entries 5 and 6.
     internal int ModeId=>(int)Preset;
-    public bool IsValid => Enum.IsDefined(Method) && Enum.IsDefined(Preset) && Method switch {
+    public bool IsValid => (!RayReconstruction || Method==ReconstructionMethod.Dlss) && Enum.IsDefined(Method) && Enum.IsDefined(Preset) && Method switch {
         ReconstructionMethod.Off or ReconstructionMethod.Taa => Preset==ReconstructionPreset.Native,
         ReconstructionMethod.Xess => true,
         _ => Preset is not (ReconstructionPreset.UltraQuality or ReconstructionPreset.UltraQualityPlus)
@@ -144,7 +147,9 @@ public sealed class ReconstructionController : IDisposable
             (method!=ReconstructionMethod.Dlss && projectId!=Guid.Empty))
             throw new ArgumentException("Only a DLSS module requires a stable project GUID",nameof(projectId));
 
-        bool reuse=session!=null && Requested.Method==method && module==path && projectId==project;
+        bool guided=settings.RayReconstruction;
+        bool reuse=session!=null && Requested.Method==method && Requested.RayReconstruction==guided &&
+            module==path && projectId==project;
         bool? present=external ? module!=null && File.Exists(module) : null;
         bool asyncLoad=BackgroundReconstruction || (BackgroundDlss && method==ReconstructionMethod.Dlss);
         // Never install a synchronous recorder over a retiring native pass.
@@ -156,7 +161,7 @@ public sealed class ReconstructionController : IDisposable
         if (!reuse && BackgroundReconstruction && session!=null)
         {
             loading=new(Requested.Method,path!,project,OutputWidth,OutputHeight,Requested.ModeId,
-                renderer.ReversedZ,session);
+                renderer.ReversedZ,session,Requested.RayReconstruction);
             session=null;
         }
         else if (!reuse) Release();
@@ -173,14 +178,14 @@ public sealed class ReconstructionController : IDisposable
             // One outstanding job per controller. A changed provider may take
             // over only after the previous job and its retired frames finish.
             bool changed=loading!=null && (loading.Closing || loading.Method!=method ||
-                loading.Library!=module || loading.Project!=projectId);
+                loading.Library!=module || loading.Project!=projectId || loading.Guided!=guided);
             if (changed && (BackgroundReconstruction ? loading!.TryClose() : loading!.Ready))
             {
                 loading.Dispose();
                 loading=null;
                 changed=false;
             }
-            loading??=new(method,module!,projectId,width,height,settings.ModeId,renderer.ReversedZ,session);
+            loading??=new(method,module!,projectId,width,height,settings.ModeId,renderer.ReversedZ,session,guided);
             session=null;
             if (changed || !loading.PreparedFor(width,height,settings.ModeId,renderer.ReversedZ))
             {
@@ -201,7 +206,9 @@ public sealed class ReconstructionController : IDisposable
             if (session is DlssSession nv) ok=nv.TryConfigure(width,height,mode,out reason);
             else
             {
-                ok=DlssSession.TryEnable(renderer,module!,projectId,width,height,mode,out var next,out reason);
+                ok=guided
+                    ? DlssSession.TryEnableRayReconstruction(renderer,module!,projectId,width,height,mode,out var next,out reason)
+                    : DlssSession.TryEnable(renderer,module!,projectId,width,height,mode,out next,out reason);
                 session=next;
             }
         }
