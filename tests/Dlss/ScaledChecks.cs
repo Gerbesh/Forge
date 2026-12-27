@@ -12,7 +12,7 @@ internal static class ScaledChecks
         int frames=0,applied=0;
         var water=renderer.Reflectors;
         if(water.IsEmpty)throw new ArgumentException("Supply --reflections to the guided scale test");
-        void Settle(int scale,bool dynamic=false,bool retain=false)
+        void Settle(int scale,bool dynamic=false,bool retain=false,bool uninterrupted=false)
         {
             bool requested=view.RayReconstruction &&
                 (!renderer.Reflectors.IsEmpty || renderer.RayIndirect.Radius>0);
@@ -23,6 +23,8 @@ internal static class ScaledChecks
                 if(watch.Elapsed.TotalSeconds>60)throw new TimeoutException("Guided switch");
                 var previous=view.Current.Settings;
                 var input=view.Begin(ReconstructionMethod.Dlss,w,h,w*scale/100,h*scale/100,dynamic);
+                if(uninterrupted && (view.Preparing || input.Settings!=previous))
+                    throw new Exception("Unavailable ray feature interrupted ordinary DLSS");
                 if(retain && (view.Preparing || input.Settings!=previous ||
                     (input.Width,input.Height)!=(w*scale/100,h*scale/100)))
                     throw new Exception($"Recreated an in-range feature at {scale}%");
@@ -54,7 +56,14 @@ internal static class ScaledChecks
         }
         renderer.Reflectors=default;
         renderer.RayIndirect=new(2.4f);
-        Settle(67);
+        bool missing=!available && !File.Exists(Path.Combine(Path.GetDirectoryName(library)!,"nvngx_dlssd.dll"));
+        if(missing)
+        {
+            view.RayReconstruction=false;
+            Settle(67);
+            view.RayReconstruction=true;
+        }
+        Settle(67,uninterrupted:missing);
         Settle(100);
         renderer.ReversedZ=true;
         Settle(67);
@@ -73,7 +82,7 @@ internal static class ScaledChecks
         view.RayReconstruction=false;
         Settle(67);
         view.RayReconstruction=true;
-        Settle(67);
+        Settle(67,uninterrupted:missing);
         renderer.Reflectors=default;
         Settle(67);
         Console.WriteLine($"Guided support {available}, {applied} applied frames in {frames} presentations, {w}x{h}");

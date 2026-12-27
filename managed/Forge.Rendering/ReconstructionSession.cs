@@ -238,7 +238,7 @@ public abstract unsafe partial class ReconstructionSession : IDisposable
     {
         binding = default;
         var (prefix,runtime)=method switch {
-            ReconstructionMethod.Dlss=>("forge_dlss_",rayGuides?"nvngx_dlssd.dll":"nvngx_dlss.dll"),
+            ReconstructionMethod.Dlss=>("forge_dlss_",DlssRuntime(rayGuides)),
             ReconstructionMethod.Fsr=>("forge_fsr_","amd_fidelityfx_upscaler_dx12.dll"),
             ReconstructionMethod.Xess=>("forge_xess_","libxess.dll"),
             _=>throw new ArgumentOutOfRangeException(nameof(method))

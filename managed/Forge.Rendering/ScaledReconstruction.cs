@@ -170,7 +170,16 @@ public sealed class ScaledReconstruction : IDisposable
             }
         }
         if (resize || unavailable!=settings) unavailable=null;
-        else
+        // Check the optional runtime before Select retires ordinary DLSS.
+        // Cache a miss for this request, keeping file I/O out of steady frames.
+        if (settings.RayReconstruction && unavailable==null &&
+            (!configured || resize || settings!=controller.Requested) &&
+            modules.Library(method) is string library && !ReconstructionSession.HasDlssRuntime(library,true))
+        {
+            unavailable=settings;
+            guideError="Ray Reconstruction runtime missing";
+        }
+        if (unavailable!=null)
         {
             settings=settings with { RayReconstruction=false };
             RayFallbackReason=guideError;

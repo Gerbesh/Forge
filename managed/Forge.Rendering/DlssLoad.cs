@@ -27,10 +27,15 @@ public abstract unsafe partial class ReconstructionSession
     internal bool Matches(int width,int height,int mode) =>
         width==OutputWidth && height==OutputHeight && mode==ModeId && renderer.ReversedZ==reversed;
 
+    static string DlssRuntime(bool guided) => guided ? "nvngx_dlssd.dll" : "nvngx_dlss.dll";
+
+    internal static bool HasDlssRuntime(string library,bool guided) =>
+        File.Exists(Path.Combine(Path.GetDirectoryName(library)!,DlssRuntime(guided)));
+
     internal nint GuidanceSwitch(string library,bool guided) =>
         (!vulkan || !guided || FrameRenderer.VulkanGuidesAvailable) &&
         NativeLibrary.TryGetExport(module,vulkan ? "forge_vk_dlss_switch" : "forge_dlss_switch",out var address) &&
-        File.Exists(Path.Combine(Path.GetDirectoryName(library)!,guided ? "nvngx_dlssd.dll" : "nvngx_dlss.dll"))
+        HasDlssRuntime(library,guided)
             ? address : 0;
 
     // The controller owns this session exclusively. Retire queued work before
