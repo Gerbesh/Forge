@@ -16,14 +16,16 @@ internal static class WindowsGraphics
         new("fsr",["ForgeFsr.dll","amd_fidelityfx_loader_dx12.dll","amd_fidelityfx_upscaler_dx12.dll"],
             "amd_fidelityfx_framegeneration_dx12.dll"),
         new("xess",["ForgeXess.dll","libxess.dll"]),
+        new("vulkan-xess",["ForgeXessVulkan.dll","libxess.dll","XeSS-LICENSE.txt"]),
         new("reflex",["ForgeReflex.dll","NVAPI-License.txt"]),
         new("dxc",["dxcompiler.dll","dxil.dll"])
     ];
 
     static string DirectoryFor(string root,Provider p)=>Path.Combine(root,"runtimes","graphics",p.Name);
-    // Both NVIDIA bridges ship identically named companions. Preserve the
+    // Vulkan and DX12 bridges ship identically named companions. Preserve the
     // original manifest keys for existing DX12 packages.
-    static string Key(Provider p,string file)=>p.Name=="vulkan-dlss" ? p.Name+"/"+file : file;
+    static string Key(Provider p,string file)=>Vulkan(p.Name) ? p.Name+"/"+file : file;
+    static bool Vulkan(string name)=>name.StartsWith("vulkan-",StringComparison.Ordinal);
     static string Digest(string file)
     {
         using var stream=File.OpenRead(file);
@@ -39,7 +41,7 @@ internal static class WindowsGraphics
         bool nvidia=args.Has("dlss-module") || args.Has("vulkan-dlss-module");
         if (!enabled)
         {
-            if (nvidia || args.Has("app-id") || args.Has("xess-module") || args.Has("reflex-module") ||
+            if (nvidia || args.Has("app-id") || args.Has("xess-module") || args.Has("vulkan-xess-module") || args.Has("reflex-module") ||
                 args.Has("fsr-module") || args.Has("dxc-dir") || args.Has("motion-samples"))
                 throw new ArgumentException("Enable --graphics-menu on to package graphics modules");
             return null;
@@ -152,7 +154,8 @@ internal static class WindowsGraphics
 
         // Bind only after wgpu has chosen a device, including a fallback.
         ReconstructionModules Resolve(GraphicsBackend backend)=>backend switch {
-            GraphicsBackend.Vulkan=>new(modules.GetValueOrDefault("vulkan-dlss"),package.AppId),
+            GraphicsBackend.Vulkan=>new(modules.GetValueOrDefault("vulkan-dlss"),package.AppId,
+                modules.GetValueOrDefault("vulkan-xess")),
             GraphicsBackend.Dx12=>new(modules.GetValueOrDefault("dlss"),package.AppId,
                 modules.GetValueOrDefault("xess"),modules.GetValueOrDefault("fsr")),
             _=>new()
@@ -160,8 +163,8 @@ internal static class WindowsGraphics
         string? preferred=null;
         if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WGPU_BACKEND")))
         {
-            if (modules.Keys.Any(name=>name!="vulkan-dlss")) preferred="dx12";
-            else if (modules.ContainsKey("vulkan-dlss")) preferred="vulkan";
+            if (modules.Keys.Any(name=>!Vulkan(name))) preferred="dx12";
+            else if (modules.Keys.Any(Vulkan)) preferred="vulkan";
             else if (compiler) preferred="dx12";
         }
         return new(new Args(options.ToArray()),preferred,modules.GetValueOrDefault("reflex"),Resolve);

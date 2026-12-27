@@ -14,7 +14,7 @@ from isolated_player import Desktop, require
 from window_player_test import ROOT, check_png, wait
 
 
-def package(work, guided, modules, dxc, vulkan, reflex=None):
+def package(work, guided, modules, dxc, vulkan, reflex=None, vulkan_xess=None):
     cli = ROOT / "out/cli/forge.exe"
     project = work / "canal"
     flags = ["--project", project, "--release", "--graphics-menu", "on"]
@@ -44,6 +44,10 @@ def package(work, guided, modules, dxc, vulkan, reflex=None):
         run("build", "windows", "--project", project, "--release", "--reflex-module", reflex, reject=True)
         run("build", "windows", *flags, "--reflex-module", guided, reject=True)
         flags += ["--reflex-module", reflex]
+    if vulkan_xess:
+        run("build", "windows", "--project", project, "--release", "--vulkan-xess-module", vulkan_xess, reject=True)
+        run("build", "windows", *flags, "--xess-module", vulkan_xess, reject=True)
+        flags += ["--vulkan-xess-module", vulkan_xess]
     if dxc:
         flags += ["--dxc-dir", dxc]
     player = Path(run("build", "windows", *flags)["exe"]).parent.resolve(strict=True)
@@ -54,6 +58,8 @@ def package(work, guided, modules, dxc, vulkan, reflex=None):
     for dll in ("nvngx_dlss.dll", "nvngx_dlssd.dll"):
         assert (dll in files) == bool(guided)
         assert ("vulkan-dlss/" + dll in files) == bool(vulkan)
+    for name in ("ForgeXessVulkan.dll", "libxess.dll", "XeSS-LICENSE.txt"):
+        assert ("vulkan-xess/" + name in files) == bool(vulkan_xess)
     for name in ("ForgeReflex.dll", "NVAPI-License.txt"):
         assert (name in files) == bool(reflex)
         if reflex:
@@ -235,13 +241,30 @@ def exercise(work, executable, save, size, stage, guided, modules, backend):
             if backend:
                 assert menu["backend"] == backend and f" / {backend} / " in result["device"], result["device"]
             if menu["backend"] == "Vulkan" and menu["options"]:
-                assert all(o["state"] == "NotConfigured" for o in menu["options"]
-                           if o["method"] in ("Fsr", "Xess"))
+                absent = ("Fsr",) if stage in ("xe-first", "xe-restore") else ("Fsr", "Xess")
+                assert all(o["state"] == "NotConfigured" for o in menu["options"] if o["method"] in absent)
             print(tag, result["device"], result["tick"], result["reconstruction"]["label"], flush=True)
             return result
 
         expect("/   F3")
-        if stage.startswith("latency"):
+        if stage.startswith("xe-"):
+            if stage == "xe-first":
+                key(114, 61)
+                expect("/   Graphics")
+                click(1360, 352)
+                click(1320, 668)
+                wait(settings.exists, timeout=10)
+            broken = stage == "xe-damaged"
+            expect("/   TAA " if broken else "XeSS Quality")
+            current = capture("selected")["reconstruction"]
+            assert current["actual"] == ("Taa" if broken else "Xess")
+            if broken:
+                assert current["graphics"]["profile"]["adjustment"] == "Method"
+            else:
+                assert current["applied"] > 0 and not current["fallback"]
+                if stage == "xe-restore":
+                    assert current["graphics"]["profile"]["restored"]
+        elif stage.startswith("latency"):
             check_latency(stage, save, key, click, capture, expect)
         elif stage == "first":
             before = capture("start")
@@ -387,8 +410,25 @@ def exercise(work, executable, save, size, stage, guided, modules, backend):
         assert (save / "play.json").exists()
 
 
-def run(work, guided, modules, dxc, vulkan, generation, reflex):
-    exe, save = package(work, guided, modules, dxc, vulkan, reflex)
+def run(work, guided, modules, dxc, vulkan, generation, reflex, vulkan_xess=None):
+    exe, save = package(work, guided, modules, dxc, vulkan, reflex, vulkan_xess)
+    if vulkan_xess:
+        os.environ.pop("WGPU_BACKEND", None)
+        exercise(work, exe, save, "1920x1080", "xe-first", False, None, "Vulkan")
+        profile = save / "graphics/forge-graphics.v1.json"
+        original = profile.read_bytes()
+        plugin = exe.parent / "runtimes/graphics/vulkan-xess/libxess.dll"
+        data = plugin.read_bytes()
+        try:
+            plugin.write_bytes(data + b"changed")
+            os.environ["WGPU_BACKEND"] = "vulkan"
+            exercise(work, exe, save, "2560x1440", "xe-damaged", False, None, "Vulkan")
+            assert profile.read_bytes() == original
+        finally:
+            plugin.write_bytes(data)
+        exercise(work, exe, save, "2560x1440", "xe-restore", False, None, "Vulkan")
+        assert profile.read_bytes() == original
+        return
     if reflex:
         os.environ["WGPU_BACKEND"] = "dx12"
         exercise(work, exe, save, "1920x1080", "latency", guided, modules, "Dx12")
@@ -461,6 +501,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--guided", type=Path)
     parser.add_argument("--vulkan-guided", type=Path)
+    parser.add_argument("--vulkan-xess", type=Path, help="Standalone Vulkan XeSS package without NVIDIA project ID")
     parser.add_argument("--modules", type=Path)
     extra = parser.add_mutually_exclusive_group()
     extra.add_argument("--generation", action="store_true")
@@ -468,6 +509,8 @@ if __name__ == "__main__":
     parser.add_argument("--dxc-dir", type=Path)
     parser.add_argument("--output", type=Path)
     a = parser.parse_args()
+    if a.vulkan_xess and (a.guided or a.vulkan_guided or a.modules):
+        parser.error("--vulkan-xess exercises a Vulkan-only, XeSS-only installation")
     if a.reflex and not a.modules:
         parser.error("--reflex requires --modules with FSR interpolation")
     if a.generation and not a.modules:
@@ -483,4 +526,5 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="Forge Windows ") as temp:
         run(a.output.resolve() if a.output else Path(temp), a.guided.resolve() if a.guided else None,
             a.modules.resolve() if a.modules else None, a.dxc_dir.resolve() if a.dxc_dir else None,
-            a.vulkan_guided.resolve() if a.vulkan_guided else None, a.generation, a.reflex.resolve() if a.reflex else None)
+            a.vulkan_guided.resolve() if a.vulkan_guided else None, a.generation, a.reflex.resolve() if a.reflex else None,
+            a.vulkan_xess.resolve() if a.vulkan_xess else None)

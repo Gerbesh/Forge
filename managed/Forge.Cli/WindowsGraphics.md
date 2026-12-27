@@ -25,6 +25,7 @@ out/cli/forge.exe build windows --project canal --release --graphics-menu on --m
   --dlss-module .work/rr/ForgeDlss.dll --app-id $env:FORGE_APP_ID `
   --vulkan-dlss-module .work/vk/ForgeDlssVulkan.dll `
   --fsr-module .work/fsr/ForgeFsr.dll --xess-module .work/xess/ForgeXess.dll `
+  --vulkan-xess-module .work/xess-vulkan/ForgeXessVulkan.dll `
   --reflex-module .work/reflex/ForgeReflex.dll `
   --dxc-dir $env:FORGE_DXC_DIR
 ```
@@ -34,15 +35,16 @@ out/cli/forge.exe build windows --project canal --release --graphics-menu on --m
 | `--dlss-module` | Direct3D 12, `ForgeDlss.dll`, `nvngx_dlss.dll` и при наличии `nvngx_dlssd.dll` |
 | `--vulkan-dlss-module` | Vulkan, `ForgeDlssVulkan.dll`, `nvngx_dlss.dll` и при наличии `nvngx_dlssd.dll` |
 | `--fsr-module` | `ForgeFsr.dll`, `amd_fidelityfx_loader_dx12.dll`, `amd_fidelityfx_upscaler_dx12.dll` и при наличии `amd_fidelityfx_framegeneration_dx12.dll` |
-| `--xess-module` | `ForgeXess.dll`, `libxess.dll` |
+| `--xess-module` | Direct3D 12, `ForgeXess.dll`, `libxess.dll` |
+| `--vulkan-xess-module` | Vulkan, `ForgeXessVulkan.dll`, `libxess.dll`, `XeSS-LICENSE.txt` |
 | `--reflex-module` | `ForgeReflex.dll`, `NVAPI-License.txt` |
 | `--dxc-dir` | `dxcompiler.dll`, `dxil.dll` |
 
 Укажите проверенные входные каталоги. Сборщик берёт перечисленные зависимости из папки соответствующего модуля, помещает их в `runtimes/graphics` и добавляет SHA-256 в `build.json`. Изменённую группу плеер пропускает. Контрольные суммы помогают обнаружить повреждение файлов. Подлинность всего пакета проверяется отдельно в [процессе выпуска](../../tools/delivery.md). Перед распространением проверьте условия и уведомления поставщиков для включённых библиотек. Тестовые сборки с этими файлами остаются локальными.
 
-Можно включить один или оба модуля DLSS. Сборщик сохраняет их в папках `dlss` и `vulkan-dlss` и проверяет каждую группу отдельно при запуске. Если есть модули масштабирования для Direct3D 12 или Reflex, плеер предпочитает этот API. При наличии только модуля Vulkan плеер предпочитает Vulkan. Чтобы выбрать API вручную, перед запуском задайте `$env:WGPU_BACKEND='vulkan'` или `$env:WGPU_BACKEND='dx12'`. Для смены API перезапустите игру.
+Можно включить по одному или по два модуля DLSS и [XeSS](../../native/xess/README.md). Папки `dlss`, `vulkan-dlss`, `xess` и `vulkan-xess` проверяются отдельно при запуске. Для сборки только с XeSS идентификатор приложения не нужен. Если есть модули масштабирования для Direct3D 12 или Reflex, плеер предпочитает этот API. При наличии только модуля Vulkan плеер предпочитает Vulkan. Чтобы выбрать API вручную, перед запуском задайте `$env:WGPU_BACKEND='vulkan'` или `$env:WGPU_BACKEND='dx12'`. Для смены API перезапустите игру.
 
-Меню показывает фактический API и видеокарту. Плеер проверяет режимы доступного для этого API модуля DLSS, включая DLAA. Для Ray Reconstruction требуются [модуль с поддержкой восстановления](../../native/dlss/README.md), аппаратная трассировка и материалы отражений сцены. FSR и XeSS в этом плеере доступны на Direct3D 12. При недоступности сохранённого метода плеер использует TAA и оставляет профиль для следующего запуска.
+Меню показывает фактический API и видеокарту. Плеер проверяет режимы доступного для этого API модуля DLSS, включая DLAA. Для Ray Reconstruction требуются [модуль с поддержкой восстановления](../../native/dlss/README.md), аппаратная трассировка и материалы отражений сцены. XeSS работает на обоих API. Для FSR требуется Direct3D 12. При недоступности сохранённого метода плеер использует TAA и оставляет профиль для следующего запуска.
 
 ### NVIDIA Reflex
 
@@ -70,8 +72,9 @@ out/cli/forge.exe build windows --project canal --release --graphics-menu on --m
 
 ```powershell
 python -B tests/windows_graphics.py
+python -B tests/windows_graphics.py --vulkan-xess .work/xess-vulkan/ForgeXessVulkan.dll
 python -B tests/windows_graphics.py --guided .work/rr/ForgeDlss.dll --vulkan-guided .work/vk/ForgeDlssVulkan.dll `
   --modules .work --dxc-dir $env:FORGE_DXC_DIR
 ```
 
-Тест собирает игру и запускает её на отдельном рабочем столе в Full HD и QHD. Расширенный сценарий требует совместимой видеокарты и обоих модулей NVIDIA с Ray Reconstruction. Он проверяет общий профиль игры на двух API, сохранение прогресса, переход на TAA при повреждении отдельной библиотеки, переключение между DLAA и DLSS Quality на Vulkan и возврат на Direct3D 12. С параметром `--modules` он также проверяет FSR и XeSS. Для проверки генерации кадров добавьте `--generation` к расширенному сценарию. Тест проверит вывод промежуточных кадров при движении, остановку на паузе, переход между тремя модулями и восстановление выбора. Для проверки Reflex вместо `--generation` укажите `--reflex .work/reflex/ForgeReflex.dll`. Сценарий проверяет метки драйвера, статистику на паузе, переход между генерацией и Reflex и восстановление профиля после запуска на Vulkan. Для сохранения результатов укажите `--output` с путём к новой папке. В ней останется и локальная копия пакета.
+Тест собирает игру и запускает её на отдельном рабочем столе в Full HD и QHD. Сценарий `--vulkan-xess` проверяет выбор XeSS через меню, временный переход на TAA при повреждении библиотеки и восстановление настроек после её возврата. Расширенный сценарий требует совместимой видеокарты и обоих модулей NVIDIA с Ray Reconstruction. Он проверяет общий профиль игры на двух API, сохранение прогресса, переход на TAA при повреждении отдельной библиотеки, переключение между DLAA и DLSS Quality на Vulkan и возврат на Direct3D 12. С параметром `--modules` он также проверяет FSR и XeSS. Для проверки генерации кадров добавьте `--generation` к расширенному сценарию. Тест проверит вывод промежуточных кадров при движении, остановку на паузе, переход между тремя модулями и восстановление выбора. Для проверки Reflex вместо `--generation` укажите `--reflex .work/reflex/ForgeReflex.dll`. Сценарий проверяет метки драйвера, статистику на паузе, переход между генерацией и Reflex и восстановление профиля после запуска на Vulkan. Для сохранения результатов укажите `--output` с путём к новой папке. В ней останется и локальная копия пакета.
