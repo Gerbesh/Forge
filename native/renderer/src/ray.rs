@@ -363,9 +363,15 @@ impl Casters {
                     if self.dirty[bank] {
                         builds.push(m.build());
                     }
-                    // Low bit selects the buffer. Remaining bits give the
-                    // primitive base inside that buffer, never a TLAS slot.
-                    let index = first * 2 + bank as u32;
+                    // Bit 0 selects the hit buffer. Encode the mask class and
+                    // primitive base together so the diffuse query can reuse
+                    // a visible caster for both visibility and radiance.
+                    let tag = match MASKS[i] {
+                        SHADOW => 1,         // proxy, no hit attributes
+                        MIRROR => first + 2, // visible non-caster
+                        _ => 0,              // visible casters always come first
+                    };
+                    let index = tag * 2 + bank as u32;
                     first += m.desc.vertex_count / 3;
                     TlasInstance::new(&m.blas, local, index, MASKS[i])
                 });
@@ -437,7 +443,7 @@ impl RayPipelines {
             code.push_str(include_str!("ray_reflection.wgsl"));
             code = code.replace(
                 "// FORGE_GI_RAY",
-                "if (reach > 2.*bias) { bounced += indirect_bounce(start,ray,reach); }",
+                "if (reach > 0.) { return indirect_bounce(origin,ray,reach,radius); }",
             );
             code.push_str(include_str!("ray_indirect.wgsl"));
         }

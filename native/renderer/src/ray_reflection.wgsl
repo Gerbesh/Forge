@@ -25,7 +25,9 @@ struct MaterialHit { tint: vec3f, normal: vec3f }
 
 fn hit_material(instance: u32, primitive: u32, uv: vec2f) -> MaterialHit {
     let moving = (instance & 1u) != 0u;
-    let first = ((instance >> 1u) + primitive) * 3u;
+    // Visible casters start at zero. Non-caster bases are biased by two.
+    let base = max(2u,instance >> 1u) - 2u;
+    let first = (base + primitive) * 3u;
     let a = hit_vertex(first,moving);
     let b = hit_vertex(first+1u,moving);
     let c = hit_vertex(first+2u,moving);

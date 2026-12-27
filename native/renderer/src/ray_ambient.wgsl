@@ -23,9 +23,18 @@ fn ambient_blocker(origin: vec3f, direction: vec3f, radius: f32) -> f32 {
     rayQueryInitialize(&q,casters,RayDesc(0u,mask,0.,radius,origin,direction));
     while rayQueryProceed(&q) {}
     if (rayQueryGetCommittedIntersection(&q).kind == 0u) { return 0.; }
-    let fraction = rayQueryGetCommittedIntersection(&q).t / radius;
+    return ambient_weight(rayQueryGetCommittedIntersection(&q).t,radius);
+}
+
+fn ambient_weight(distance_to_hit: f32, radius: f32) -> f32 {
+    let fraction = distance_to_hit / radius;
     let falloff = 1. - fraction*fraction;
     return falloff*falloff;
+}
+
+fn hemisphere_sample(origin: vec3f, ray: vec3f, reach: f32, radius: f32) -> vec4f {
+    // FORGE_GI_RAY
+    return vec4f(vec3f(0.),ambient_blocker(origin,ray,radius));
 }
 
 struct IndirectTargets {
@@ -52,18 +61,18 @@ fn trace_hemisphere(pos: vec4f) -> IndirectTargets {
     let noise = fract(52.982 * fract(dot(floor(pos.xy),vec2f(.06711056,.00583715))));
     let angle = noise * 6.2831853;
     var disk = vec2f(cos(angle),sin(angle));
-    var total = 0.;
-    var bounced = vec3f(0.);
+    var total = vec4f(0.);
+    let gi = select(0.,reach,reach > 2.*bias);
+    let ao = select(0.,radius,radius > 2.*bias);
     let start = point + n*bias;
     for (var i=0u;i<6u;i++) {
         let r2 = (f32(i)+.5)/6.;
         let ray = (u*disk.x + v*disk.y)*sqrt(r2) + n*sqrt(1.-r2);
-        if (radius > 2.*bias) { total += ambient_blocker(start,ray,radius); }
-        // FORGE_GI_RAY
+        total += hemisphere_sample(start,ray,gi,ao);
         disk = mat2x2f(vec2f(-.7373689,.6754903),vec2f(-.6754903,-.7373689))*disk;
     }
-    result.ao = vec4f(oct*.5+.5,total/6.,1.);
-    result.radiance = vec4f(bounced/6.,1.);
+    result.ao = vec4f(oct*.5+.5,total.w/6.,1.);
+    result.radiance = vec4f(total.xyz/6.,1.);
     return result;
 }
 

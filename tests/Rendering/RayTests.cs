@@ -19,9 +19,9 @@ static class RayTests
         r.Lighting[3]=0;
         r.SetScene(floor,center,.65f);
         // Change just the colour of the streamed wall beyond the right edge.
-        Vertex[] Wall(Vector3 tint,uint flags=0)
+        Vertex[] Wall(Vector3 tint,uint flags=0,float x=5.04f)
         {
-            Vertex At(float z,float y)=>new(center+new Vector3(5.04f,y,z),-Vector3.UnitX,tint,flags|23);
+            Vertex At(float z,float y)=>new(center+new Vector3(x,y,z),-Vector3.UnitX,tint,flags|23);
             return [At(-2,-.25f),At(2,-.25f),At(2,2),At(2,2),At(-2,2),At(-2,-.25f)];
         }
         int probe=h/2*w+w-9;
@@ -78,6 +78,26 @@ static class RayTests
         var shaded=Sample(red);
         if(!FrameRenderer.ActiveRayAmbient || both.X<shaded.X+.025f || both.Y!=shaded.Y || shaded.Y>=open.Y)
             throw new Exception("Indirect and ambient terms are not independent");
+        // A proxy can occlude the sky without tinting a surface. A visible
+        // non-caster can tint it without hiding an actual occluder behind it.
+        var proxy=Wall(Vector3.UnitZ,FrameRenderer.ShadowOnly);
+        var thin=Wall(Vector3.UnitZ,FrameRenderer.NoShadow);
+        var far=Wall(Vector3.UnitX,0,5.25f);
+        r.RayIndirect=new(1);
+        var distant=Sample(far);
+        var covered=Sample([..proxy,..far]);
+        var glass=Sample([..thin,..far]);
+        if(covered.Y!=shaded.Y || covered.X<shaded.X+.01f || covered.Z!=shaded.Z ||
+            glass.Y!=distant.Y || glass.Z<distant.Z+.01f || glass.X>=distant.X)
+            throw new Exception($"Overlapping masks changed AO or GI {covered} {glass} {distant} {shaded}");
+        r.RayAmbient=new(.85f){ExcludeShadowOnly=true};
+        if(Sample([..proxy,..far])!=distant || Sample([..thin,..far])!=glass)
+            throw new Exception("Cutaway occluded visible materials");
+        r.RayIndirect=new(.02f);
+        if(Sample(red)!=shaded)throw new Exception("GI exceeded the shorter bounce radius");
+        r.RayIndirect=new(1);
+        r.RayAmbient=new(.02f);
+        if(Sample(red)!=lit)throw new Exception("AO exceeded the shorter occlusion radius");
         r.RayAmbient=default;
         r.RayIndirect=new(1);
         r.Lighting[4]=r.Lighting[5]=r.Lighting[6]=0;
