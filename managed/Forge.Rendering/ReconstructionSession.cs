@@ -96,7 +96,7 @@ public abstract unsafe partial class ReconstructionSession : IDisposable
     }
 
     private protected ReconstructionSession(FrameRenderer renderer, Binding binding,string rangeSymbol,
-        bool supportsPairs=false,bool supportsDynamicPairs=false,bool rayGuides=false)
+        bool rayGuides=false)
     {
         var (module, config, record, read, close, configure) = binding;
         this.renderer = renderer;
@@ -105,7 +105,7 @@ public abstract unsafe partial class ReconstructionSession : IDisposable
         this.read = (delegate* unmanaged[Cdecl]<nint, State*, void>)read;
         this.close = (delegate* unmanaged[Cdecl]<nint, void>)close;
         effect = new Dx12Effect(record, config.Session) {
-            Reconstruct = true, SupportsPairs = supportsPairs, SupportsDynamicPairs = supportsDynamicPairs, RayGuides=rayGuides
+            Reconstruct = true, RayGuides=rayGuides
         };
         this.configure = (delegate* unmanaged[Cdecl]<Config*, int>)configure;
         previousTemporal = renderer.TemporalReconstruction;
@@ -124,6 +124,12 @@ public abstract unsafe partial class ReconstructionSession : IDisposable
         OptimalHeight = config.State.Height;
         if (effect.DynamicInput) renderer.Dx12Effect = effect = effect with { DynamicInput=false };
         UseSize(OptimalWidth,OptimalHeight,false);
+    }
+
+    // Optional capabilities may change when the native feature is recreated.
+    private protected void SetPairSupport(bool pairs,bool dynamicPairs)
+    {
+        renderer.Dx12Effect = effect = effect with { SupportsPairs=pairs, SupportsDynamicPairs=dynamicPairs };
     }
 
     private protected void UseSize(int width,int height,bool dynamicInput)

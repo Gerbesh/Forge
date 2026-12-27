@@ -28,7 +28,7 @@ public sealed unsafe partial class FsrSession
         capture=(delegate* unmanaged[Cdecl]<nint,Half*,ulong,int>)read;
     }
 
-    /// <summary>Null for a standard upscaler-only build.</summary>
+    /// <summary>Null when the current FSR configuration has no generator.</summary>
     public string? InterpolationProvider => interpolationProvider==null ? null :
         Marshal.PtrToStringUTF8(interpolationProvider(Context));
 
@@ -52,7 +52,7 @@ public sealed unsafe partial class FsrSession
         bool captureIntermediate=false,float sharpness=0)
     {
         nint context=Context;
-        if (setPose==null) throw new NotSupportedException("FSR interpolation module required");
+        if (!available) throw new NotSupportedException("FSR interpolation unavailable for this configuration");
         ValidateView(view);
         if (!Matrix4x4.Invert(view,out var world) || !float.IsFinite(world.Translation.LengthSquared()))
             throw new ArgumentException("Invalid camera transform",nameof(view));

@@ -11,12 +11,13 @@ ROOT = Path(__file__).resolve().parents[1]
 EXE = ROOT / "tests/Dlss/bin/Release/net10.0-windows/Dlss.exe"
 
 
-def check(module, height, output):
+def check(module, height, output, upscale_only):
     size = f"{height*16//9}x{height}"
     print(f"Testing {size}", flush=True)
     with ExitStack() as stack:
         desktop = Desktop(stack, size)
-        args = [EXE, "--pair-layers", module.resolve(), ROOT / "samples/line", height, output.resolve()]
+        mode = "--pair-fallback" if upscale_only else "--pair-layers"
+        args = [EXE, mode, module.resolve(), ROOT / "samples/line", height, output.resolve()]
         proc, stream = stack.enter_context(desktop.process(list(map(str, args))))
         if not desktop.finished(proc, 150_000):
             raise TimeoutError(size)
@@ -27,10 +28,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--module", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--expect-upscale-only", action="store_true")
     a = parser.parse_args()
     if sys.platform != "win32" or not EXE.exists() or not a.module.is_file():
         parser.error("Build tests/Dlss in Release and the FSR interpolation module on Windows first")
     os.environ["WGPU_BACKEND"] = "dx12"
     a.output.mkdir(parents=True, exist_ok=False)
     for h in (1080, 1440):
-        check(a.module, h, a.output)
+        check(a.module, h, a.output, a.expect_upscale_only)

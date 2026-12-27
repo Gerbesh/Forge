@@ -48,14 +48,25 @@ public sealed unsafe partial class FsrSession : ReconstructionSession
     readonly delegate* unmanaged[Cdecl]<nint, FrameInfo*, void> frame;
     readonly delegate* unmanaged[Cdecl]<nint, nint> provider;
 
-    FsrSession(FrameRenderer renderer, Binding binding, nint frame, nint provider) : base(renderer,binding,"forge_fsr_range",
-        NativeLibrary.TryGetExport(binding.Library,"forge_fsr_present_pair_v3",out _),
-        NativeLibrary.TryGetExport(binding.Library,"forge_fsr_present_pair_v5",out _))
+    FsrSession(FrameRenderer renderer, Binding binding, nint frame, nint provider) : base(renderer,binding,"forge_fsr_range")
     {
         source=renderer;
         BindInterpolation(binding.Library);
+        pairs=NativeLibrary.TryGetExport(binding.Library,"forge_fsr_present_pair_v3",out _);
+        dynamicPairs=NativeLibrary.TryGetExport(binding.Library,"forge_fsr_present_pair_v5",out _);
+        UpdateInterpolation();
         this.frame = (delegate* unmanaged[Cdecl]<nint, FrameInfo*, void>)frame;
         this.provider = (delegate* unmanaged[Cdecl]<nint, nint>)provider;
+    }
+
+    readonly bool pairs,dynamicPairs;
+    bool available;
+
+    void UpdateInterpolation()
+    {
+        requested=false;
+        available=interpolationProvider!=null && interpolationProvider(Context)!=0;
+        SetPairSupport(available && pairs,available && dynamicPairs);
     }
 
     public FsrMode Mode => (FsrMode)ModeId;
@@ -71,7 +82,11 @@ public sealed unsafe partial class FsrSession : ReconstructionSession
             NativeLibrary.GetExport(b.Library,"forge_fsr_provider"));
 
     public bool TryConfigure(int width,int height,FsrMode mode,out string reason)
-        => Configure(width,height,mode,out reason);
+    {
+        if (!Configure(width,height,mode,out reason)) return false;
+        UpdateInterpolation();
+        return true;
+    }
 
     /// <summary>Supply actual time between rendered frames, independent of
     /// simulation speed. Zero sharpness disables RCAS. Values persist until

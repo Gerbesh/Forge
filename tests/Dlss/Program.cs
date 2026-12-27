@@ -10,9 +10,9 @@ if (args is ["--streamline" or "--streamline-foreground",var slModule,var slRoot
     return;
 }
 
-if (args is ["--pair-layers",var pairLibrary,var projectPath,var layerHeight,var destination])
+if (args is ["--pair-layers" or "--pair-fallback",var pairLibrary,var projectPath,var layerHeight,var destination])
 {
-    InterpolationChecks.Layers(pairLibrary,projectPath,int.Parse(layerHeight),destination);
+    InterpolationChecks.Layers(pairLibrary,projectPath,int.Parse(layerHeight),destination,args[0]=="--pair-layers");
     return;
 }
 

@@ -26,7 +26,7 @@ internal static class InterpolationChecks
         return (byte)Math.Clamp((int)(srgb*255+.5f),0,255);
     }
 
-    internal static void Layers(string dll,string root,int h,string output)
+    internal static void Layers(string dll,string root,int h,string output,bool expectGenerator)
     {
         int w=h*16/9;
         using var form=WindowFixture.Open(root,h,out var mesh);
@@ -42,6 +42,29 @@ internal static class InterpolationChecks
             if (!FsrSession.TryEnable(r,dll,w,h,FsrMode.Quality,out var fsr,out string reason))
                 throw new Exception(reason);
             using var session=fsr;
+            if(!expectGenerator)
+            {
+                var view=Matrix4x4.CreateLookAt(focus+offset,focus,Vector3.UnitY);
+                foreach(var mode in new[]{FsrMode.Quality,FsrMode.Performance,FsrMode.Quality})
+                {
+                    if(fsr.Mode!=mode) Check(fsr.TryConfigure(w,h,mode,out reason),reason);
+                    Check(fsr.InterpolationProvider==null && !r.Dx12Effect.SupportsPairs &&
+                        !r.Dx12Effect.SupportsDynamicPairs,"Advertised missing generator");
+                    try
+                    {
+                        fsr.SetInterpolationFrame(camera,view,16,false);
+                        throw new Exception("Unavailable generator accepted a pose");
+                    }
+                    catch(NotSupportedException) { }
+                    fsr.SetFrame(camera,16);
+                    r.Submit(fsr.RenderWidth,fsr.RenderHeight,view*projection);
+                    r.PresentScaled(w,h,form.Handle,true);
+                    Check(r.LastDx12Status==Dx12Status.Applied && !r.LastIntermediatePresented,
+                        $"Expected ordinary FSR at {mode}, got {r.LastDx12Status}");
+                }
+                Console.WriteLine($"{w}x{h} FSR without interpolation, reconfiguration OK");
+                return;
+            }
             Check(fsr.InterpolationProvider!=null,"Missing interpolation provider");
             var hud=new byte[w*h*4];
             var front=new byte[hud.Length];
