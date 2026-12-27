@@ -98,7 +98,9 @@ def windows(args, resolution, *, audio_file=None):
 @contextmanager
 def linux(args, resolution, player_env=None, *, audio_file=None):
     # Start our own X server, never issue input to an inherited DISPLAY.
-    with subprocess.Popen(['Xvfb', '-displayfd', '1', '-screen', '0', '3200x1800x24', '-nolisten', 'tcp'],
+    # Each xdotool search can be the last client before SDL opens its display.
+    # Keep this per-launch server alive across those disconnects until finally.
+    with subprocess.Popen(['Xvfb', '-displayfd', '1', '-noreset', '-screen', '0', '3200x1800x24', '-nolisten', 'tcp'],
                           stdout=subprocess.PIPE) as xvfb:
         try:
             display = xvfb.stdout.readline().strip()
@@ -111,6 +113,12 @@ def linux(args, resolution, player_env=None, *, audio_file=None):
                 assert xvfb.poll() is None
                 return subprocess.run(['xdotool', *map(str, cmd)], env=env, text=True,
                                       capture_output=True, timeout=6)
+            # Verify that clients can connect before launching the player.
+            def ready():
+                result = tool('getdisplaygeometry')
+                return result.stdout.strip() if not result.returncode else None
+
+            assert wait(ready, timeout=6) == '3200 1800'
             child = {**env, **(player_env or {})}
             if audio_file is not None:
                 # The only audio-enabled subprocess is forced onto SDL's file driver.
