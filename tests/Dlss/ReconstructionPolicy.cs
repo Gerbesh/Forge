@@ -222,6 +222,18 @@ internal static class ReconstructionPolicy
             Expect(GraphicsProfile.Read(dir,out _)==GraphicsProfileStatus.Invalid);
             Expect(new GraphicsProfile(taa,light).TrySave(dir) && File.ReadAllText(file)==valid);
             Expect(GraphicsProfile.Read(dir,out var disabled)==GraphicsProfileStatus.Loaded && disabled==new GraphicsProfile(taa,light));
+            string previous=File.ReadAllText(v2);
+            var lowLatency=guided with { Reflex=ReflexMode.Boost };
+            Expect(!(pair with { Reflex=ReflexMode.On }).TrySave(dir));
+            Expect(!(lowLatency with { Reflex=(ReflexMode)9 }).TrySave(dir));
+            Expect(lowLatency.TrySave(dir) && File.ReadAllText(v2)==previous && File.ReadAllText(file)==valid);
+            Expect(GraphicsProfile.Read(dir,out var boost)==GraphicsProfileStatus.Loaded && boost==lowLatency);
+            Expect(boost.Resolve(catalog,true,true)==(disabled with { Reflex=ReflexMode.Boost }));
+            string v3=Directory.GetFiles(dir).Single(f=>f!=file && f!=v2);
+            File.WriteAllText(v3,previous);
+            Expect(GraphicsProfile.Read(dir,out _)==GraphicsProfileStatus.Invalid);
+            Expect(pair.TrySave(dir) && GraphicsProfile.Read(dir,out var again)==GraphicsProfileStatus.Loaded && again==pair);
+            Expect(File.ReadAllText(v2)==previous && File.ReadAllText(file)==valid);
         }
         finally
         {

@@ -38,7 +38,7 @@ internal sealed partial class DirectWindow
         BoardPaints++;
     }
 
-    internal void PresentBoard(UiRect view,bool reuse,uint gapMicros)
+    internal void PresentBoard(UiRect view,bool reuse,uint gapMicros,bool playing)
     {
         if (reuse) BoardReuses++;
         else
@@ -48,7 +48,7 @@ internal sealed partial class DirectWindow
             for (int i=0;i<view.Height;i++)
                 background.AsSpan(((view.Y+i)*width+view.X)*4,row).CopyTo(overlay.AsSpan(i*row));
         }
-        Present(view,gapMicros,null,0,overlay);
+        Present(view,gapMicros,null,0,overlay,playing);
     }
 
     internal Bitmap PaintSettings(OrderPanel panel,UiRect rect,float scale)
@@ -77,7 +77,7 @@ internal sealed partial class Player
     {
         if (World.Flat) return;
         graphicsDirectory=options.Args.Get("graphics-profile");
-        DirectWindow Start()=>new(Handle,options.Args,Design,null,options.Modules) { MenuKey="F3" };
+        DirectWindow Start()=>new(Handle,options.Args,Design,null,options.Modules,options.Reflex) { MenuKey="F3" };
         if (options.PreferredBackend!=null) Environment.SetEnvironmentVariable("WGPU_BACKEND",options.PreferredBackend);
         try { output=Start(); }
         catch (InvalidOperationException) when (options.PreferredBackend!=null)
@@ -97,13 +97,21 @@ internal sealed partial class Player
         base.OnInvalidated(e);
     }
 
+    void BeginGraphicsInput(double seconds)
+    {
+        if (paused || output is not { Pacing:true } window || WindowState==FormWindowState.Minimized) return;
+        // Don't open a driver frame on an idle timer tick that won't paint.
+        double next=elapsed+Math.Min(.25,seconds)*speed*session.Hz;
+        if (next*window.MotionSamples>=motionSample+1) window.BeforeInput();
+    }
+
     // Only the camera or actor pose has changed. A previously requested UI
     // update must still win when Windows coalesces several invalidations.
     void UpdateSamples()
     {
         if (output==null || WindowState==FormWindowState.Minimized) return;
         int target=Math.Min(output.MotionSamples-1,(int)(elapsed*output.MotionSamples));
-        if (motionSample==target && !output.Settling) return;
+        if (motionSample==target && !output.Settling && !output.Sampled) return;
         motionSample=target;
         sceneOnly=!GraphicsOpen;
         try { Invalidate(); }
@@ -130,11 +138,12 @@ internal sealed partial class Player
         }
         window.Prepare(World,SceneRect,selected,angle,zoom,motionSample);
         window.Submit();
-        uint gap=paused || GraphicsOpen || !window.Menu!.Generate ? 0u :
+        bool playing=!paused && !GraphicsOpen;
+        uint gap=!playing || !window.Menu!.Generate ? 0u :
             (uint)Math.Min(32000,500000/session.Hz/window.MotionSamples);
-        window.PresentBoard(SceneRect,reuse,gap);
+        window.PresentBoard(SceneRect,reuse,gap,playing);
         if (Metrics?.Timing==true) Metrics.Render(Stopwatch.GetElapsedTime(start));
-        string title=World.Info.Name+window.Title+"   /  Forge";
+        string title=World.Info.Name+window.Title+window.LatencyTitle+"   /  Forge";
         if (Text!=title) Text=title;
     }
 
@@ -160,6 +169,7 @@ internal sealed partial class Player
         }
         else
         {
+            output.SnapshotLatency();
             resumeAfterGraphics=!paused;
             paused=true;
             dragging=false;
@@ -218,7 +228,7 @@ internal sealed partial class Player
         if (Environment.GetEnvironmentVariable("FORGE_QA_RESOLUTION")!=null)
             Wire.Atomic(path+".json",JsonSerializer.SerializeToUtf8Bytes(new {
                 width=w,height=h,World.Tick,selected,device=FrameRenderer.Device,
-                locale=Design.Locale,light=Design.Light,output.BoardPaints,output.BoardReuses,reconstruction=output.Report()
+                locale=Design.Locale,light=Design.Light,output.BoardPaints,output.BoardReuses,reconstruction=output.Report(),reflex=output.LatencyReport()
             },Wire.Json));
     }
 }

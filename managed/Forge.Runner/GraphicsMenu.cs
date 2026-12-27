@@ -31,7 +31,26 @@ internal sealed class GraphicsMenu : IDisposable
         Layout=null;
     }
     readonly bool rays=FrameRenderer.SupportsRayShadows;
-    bool lightingTab, editing;
+    bool lightingTab, latencyTab, editing;
+    internal bool SupportsReflex { get; init; }
+    internal ReflexMode Reflex { get; private set; }
+    ReflexMode reflexChoice;
+    bool confirmed,failed;
+    ReflexStatistics gameLatency;
+    internal void UpdateGameLatency(ReflexStatistics stats)
+    {
+        if (stats.Measured==gameLatency.Measured) return;
+        gameLatency=stats;
+        dirty=true;
+    }
+
+    internal void ReflexState(ReflexMode mode,bool active,bool unavailable)
+    {
+        if ((Reflex,confirmed,failed)==(mode,active,unavailable)) return;
+        if (mode!=Reflex || unavailable) gameLatency=default;
+        (Reflex,confirmed,failed)=(mode,active,unavailable);
+        dirty=true;
+    }
     readonly bool pairedWindow;
     bool generation,waiting,attached;
     int generated;
@@ -115,18 +134,19 @@ internal sealed class GraphicsMenu : IDisposable
     {
         restore=null;
         if (Profile?.Poll()==true) { dirty=true; return Visible; }
-        if (pending?.IsCompleted!=true || Profile?.Ready==false) return false;
+        if (pending?.IsCompleted!=true || Profile?.Ready==false) return Visible && dirty;
         var result=pending.GetAwaiter().GetResult();
         pending=null;
         if (result.OutputWidth==view.Width && result.OutputHeight==view.Height)
         {
             catalog=result;
-            restore=Profile?.Restore(result,rays,hasReflectors,CanGenerate);
+            restore=Profile?.Restore(result,rays,hasReflectors,CanGenerate,SupportsReflex);
             if (Visible && !editing && restore is { } saved)
             {
                 choice=saved.Mode;
                 lighting=saved.Light;
                 generation=saved.FrameGeneration;
+                reflexChoice=saved.Reflex;
             }
         }
         else Start(view);
@@ -177,7 +197,8 @@ internal sealed class GraphicsMenu : IDisposable
         choice=requested;
         appliedLighting=lighting=light;
         generation=Generate;
-        lightingTab=editing=false;
+        reflexChoice=Reflex;
+        latencyTab=lightingTab=editing=false;
         Focus="method"+choice.Method;
         Layout=null;
     }
@@ -194,7 +215,7 @@ internal sealed class GraphicsMenu : IDisposable
         if (action=="apply")
         {
             if (!Supports(choice) || Profile!=null && Checking) return null;
-            var selected=new GraphicsProfile(choice,lighting) { FrameGeneration=generation && CanGenerate(choice) };
+            var selected=new GraphicsProfile(choice,lighting) { FrameGeneration=generation && CanGenerate(choice), Reflex=reflexChoice };
             Profile?.Request(selected);
             editing=false;
             dirty=true;
@@ -203,9 +224,17 @@ internal sealed class GraphicsMenu : IDisposable
         }
         dirty=true;
         Focus=action;
-        if (action is not ("picture" or "lighting")) editing=true;
-        if (action is "picture" or "lighting")
+        if (action is not ("picture" or "lighting" or "latency")) editing=true;
+        if (action is "picture" or "lighting" or "latency")
+        {
             lightingTab=action=="lighting";
+            latencyTab=action=="latency";
+        }
+        else if (action.StartsWith("reflex",StringComparison.Ordinal) && SupportsReflex)
+        {
+            reflexChoice=Enum.Parse<ReflexMode>(action[6..]);
+            if (reflexChoice!=ReflexMode.Off) generation=false;
+        }
         else if (action.StartsWith("method",StringComparison.Ordinal))
         {
             var preset=choice.Method is ReconstructionMethod.Taa or ReconstructionMethod.Off
@@ -227,7 +256,10 @@ internal sealed class GraphicsMenu : IDisposable
             if (!lighting.Reflections) choice=choice with { RayReconstruction=false };
         }
         else if (action=="generation" && CanGenerate(choice))
+        {
             generation=!generation;
+            if (generation) reflexChoice=ReflexMode.Off;
+        }
         else if (action is "plain" or "guided")
             choice=choice with { RayReconstruction=action=="guided" };
         if (!CanGenerate(choice)) generation=false;
@@ -276,7 +308,7 @@ internal sealed class GraphicsMenu : IDisposable
         UiNode Option(string id,string label,bool selected=false,bool enabled=true)
         {
             focus.Add(id);
-            string caption=selected && id is not ("apply" or "picture" or "lighting") ? "●  "+label : label;
+            string caption=selected && id is not ("apply" or "picture" or "lighting" or "latency") ? "●  "+label : label;
             return Button(id,caption,0) with { Size=15,PadX=4,Enabled=enabled,
                 Fill=!enabled ? "#132530" : selected ? mint : "#1D3442",
                 Color=!enabled ? "#869EAB" : selected ? ink : "#EAF3F6" };
@@ -319,6 +351,43 @@ internal sealed class GraphicsMenu : IDisposable
                 Text(id+"Label",label,18,15,"#EAF3F6",true),
                 new UiNode(id+"Options","row"){ Gap=7,Children=options }
             ] };
+        UiNode[] LatencyPage()
+        {
+            bool preview=Reflex!=reflexChoice;
+            string feedback=preview ? T("Select Apply to change mode","Нажмите «Применить» для смены") :
+                failed ? T("Driver did not confirm Reflex","Нет подтверждения от драйвера") :
+                Reflex==ReflexMode.Off ? T("Reflex is off","Reflex выключен") :
+                confirmed ? T("Low latency confirmed","Низкая задержка подтверждена") :
+                T("Waiting for the driver…","Ожидаем ответ драйвера…");
+            string help=reflexChoice==ReflexMode.Boost
+                ? T("Boost requests higher GPU clocks and can increase power use.",
+                    "Boost запрашивает более высокие частоты видеокарты. Энергопотребление может вырасти.")
+                : T("Reflex adjusts when each frame starts to reduce the time between input and rendering.",
+                    "Reflex выбирает момент начала кадра, чтобы сократить задержку между вводом и отрисовкой.");
+            string conflict=Generate && reflexChoice!=ReflexMode.Off
+                ? T("Applying Reflex will turn off FSR Frame Generation.","При включении Reflex генерация кадров FSR отключится.")
+                : T("Reflex and FSR Frame Generation cannot run together.","Reflex и генерация кадров FSR работают по отдельности.");
+            string measurements=reflexChoice==ReflexMode.Off ? T("Measurement off","Замеры выключены") :
+                !preview && gameLatency is { Samples:>0, MedianMs:double median, P95Ms:double tail }
+                    ? T(FormattableString.Invariant($"Median {median:F1} ms   ·   P95 {tail:F1} ms"),
+                        FormattableString.Invariant($"Медиана {median:F1} мс   ·   P95 {tail:F1} мс").Replace('.',','))
+                    : T("No gameplay samples yet","Пока нет игровых замеров");
+            return [
+                Section("lowLatency","NVIDIA Reflex",
+                    Option("reflexOff",T("Off","Выкл."),reflexChoice==ReflexMode.Off),
+                    Option("reflexOn",T("On","Вкл."),reflexChoice==ReflexMode.On),
+                    Option("reflexBoost","Boost",reflexChoice==ReflexMode.Boost)),
+                Text("driver",feedback,26,15,preview || failed ? "#FFD092" : confirmed ? mint : pale,true),
+                new UiNode("statistics","column") { Length=78,Gap=3,PadX=10,PadY=10,Fill="#132530",Radius=8,
+                    Children=[
+                        Text("scope",T("Simulation to GPU completion","От старта симуляции до конца рендера"),25,14),
+                        Text("delay",measurements,0,15,"#EAF3F6",true)
+                    ] },
+                Text("description",help,85,16) with { Wrap=true },
+                Text("conflict",conflict,0,15,Generate ? "#FFD092" : pale) with { Wrap=true },
+                Text("saved",notice ?? "",28,15,"#FFD092")
+            ];
+        }
         UiNode[] LightPage()
         {
             string off=T("Off","Выкл."), on=T("On","Вкл.");
@@ -365,7 +434,8 @@ internal sealed class GraphicsMenu : IDisposable
             generated==0 ? T("Waiting for motion","Ожидание движения") :
             T("Extra frames","Добавлено кадров")+"   "+generated;
         if (generation && canGenerate)
-            info=Generate && choice==display.Mode ? frameInfo : T("Requires VSync","Требуется VSync");
+            info=Reflex!=ReflexMode.Off ? T("Turns off Reflex","Отключит Reflex") :
+                Generate && choice==display.Mode ? frameInfo : T("Requires VSync","Требуется VSync");
         UiNode[] PicturePage()=>[
             Text("method",T("Reconstruction","Сглаживание и масштаб"),23,16,"#EAF3F6",true),
             Row("builtin",Mode(ReconstructionMethod.Taa),Mode(ReconstructionMethod.Off)),
@@ -378,19 +448,22 @@ internal sealed class GraphicsMenu : IDisposable
                 : Array.Empty<UiNode>()),
             Text("info",notice ?? info,30,15,Checking || notice!=null ? "#FFD092" : pale)
         ];
-        var candidate=new GraphicsProfile(choice,lighting) { FrameGeneration=generation && canGenerate };
-        bool changed=choice!=display.Mode || lighting!=appliedLighting || candidate.FrameGeneration!=Generate ||
+        var candidate=new GraphicsProfile(choice,lighting) { FrameGeneration=generation && canGenerate, Reflex=reflexChoice };
+        bool changed=failed || reflexChoice!=Reflex || choice!=display.Mode || lighting!=appliedLighting || candidate.FrameGeneration!=Generate ||
             Profile?.Changed(candidate)==true;
         bool canApply=(changed || fallback && !display.Loading) && Supports(choice) && (Profile==null || !Checking);
         var root=new UiNode("graphics","column") { PadX=17,PadY=17,Gap=10,Fill=ink,Radius=10,
             Children=[
-                Row("tabs",Option("picture",T("Image","Изображение"),!lightingTab),
-                    Option("lighting",T("Lighting","Освещение"),lightingTab)) with { Length=34 },
+                Row("tabs",[
+                    Option("picture",T("Image",SupportsReflex ? "Экран" : "Изображение"),!lightingTab && !latencyTab),
+                    Option("lighting",T("Lighting",SupportsReflex ? "Свет" : "Освещение"),lightingTab),
+                    .. (SupportsReflex ? new[]{Option("latency","Reflex",latencyTab)} : Array.Empty<UiNode>())
+                ]) with { Length=34 },
                 Text("device",adapter,22,16),
                 new UiNode("live","column") { Length=66,Gap=3,PadX=12,PadY=8,Fill="#132F35",Radius=8,
                     Children=[Text("mode",status,25,17,fallback ? "#FFD092" : mint,true),
                         Text("size",$"{display.Width} × {display.Height}   →   {display.OutWidth} × {display.OutHeight}",0,15)] },
-                .. (lightingTab ? LightPage() : PicturePage()),
+                .. (latencyTab ? LatencyPage() : lightingTab ? LightPage() : PicturePage()),
                 Row("footer",Option("back",T("Back","Назад")+"   Esc"),
                     Option("apply",T("Apply","Применить"),true,canApply))
             ]};
@@ -401,6 +474,7 @@ internal sealed class GraphicsMenu : IDisposable
 
     internal object Report(ReconstructionSettings current)=>new {backend=FrameRenderer.Backend.ToString(),checks,edits,checking=Checking,profile=Profile?.Report(),width=catalog?.OutputWidth,
         height=catalog?.OutputHeight,rays,hasReflectors,fixedResolution,
+        reflex=new { supported=SupportsReflex,selected=Reflex.ToString(),confirmed,failed,gameLatency },
         frameGeneration=new { supported=CanGenerate(current),enabled=Generate,waiting,attached,generated },
         guided=catalog?.Options.Where(o=>o.Settings.RayReconstruction).Select(o=>new {
             preset=o.Settings.Preset.ToString(),state=o.Availability.ToString(),generation=CanGenerate(o.Settings),o.Reason}),

@@ -16,6 +16,7 @@ internal static class WindowsGraphics
         new("fsr",["ForgeFsr.dll","amd_fidelityfx_loader_dx12.dll","amd_fidelityfx_upscaler_dx12.dll"],
             "amd_fidelityfx_framegeneration_dx12.dll"),
         new("xess",["ForgeXess.dll","libxess.dll"]),
+        new("reflex",["ForgeReflex.dll","NVAPI-License.txt"]),
         new("dxc",["dxcompiler.dll","dxil.dll"])
     ];
 
@@ -38,7 +39,7 @@ internal static class WindowsGraphics
         bool nvidia=args.Has("dlss-module") || args.Has("vulkan-dlss-module");
         if (!enabled)
         {
-            if (nvidia || args.Has("app-id") || args.Has("xess-module") ||
+            if (nvidia || args.Has("app-id") || args.Has("xess-module") || args.Has("reflex-module") ||
                 args.Has("fsr-module") || args.Has("dxc-dir") || args.Has("motion-samples"))
                 throw new ArgumentException("Enable --graphics-menu on to package graphics modules");
             return null;
@@ -105,7 +106,7 @@ internal static class WindowsGraphics
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
 
-    internal sealed record Options(Args Args,string? PreferredBackend,
+    internal sealed record Options(Args Args,string? PreferredBackend,string? Reflex,
         Func<GraphicsBackend,ReconstructionModules> Modules);
 
     internal static Options? Open(Project project,string? save)
@@ -163,7 +164,7 @@ internal static class WindowsGraphics
             else if (modules.ContainsKey("vulkan-dlss")) preferred="vulkan";
             else if (compiler) preferred="dx12";
         }
-        return new(new Args(options.ToArray()),preferred,Resolve);
+        return new(new Args(options.ToArray()),preferred,modules.GetValueOrDefault("reflex"),Resolve);
     }
 #endif
 }

@@ -147,6 +147,8 @@ internal sealed partial class Player : Form
         if (note != "" && Environment.TickCount64 > clearNote) { note = ""; Invalidate(); }
 #if !PLAYER
         if (measuring || sketch != null || sourcePane != null) return;
+#else
+        BeginGraphicsInput(seconds);
 #endif
         ReadControllers();
 #if PLAYER

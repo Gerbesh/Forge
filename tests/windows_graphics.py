@@ -14,7 +14,7 @@ from isolated_player import Desktop, require
 from window_player_test import ROOT, check_png, wait
 
 
-def package(work, guided, modules, dxc, vulkan):
+def package(work, guided, modules, dxc, vulkan, reflex=None):
     cli = ROOT / "out/cli/forge.exe"
     project = work / "canal"
     flags = ["--project", project, "--release", "--graphics-menu", "on"]
@@ -40,6 +40,10 @@ def package(work, guided, modules, dxc, vulkan):
         flags += ["--app-id", app_id]
     if modules:
         flags += ["--fsr-module", modules / "fsr/ForgeFsr.dll", "--xess-module", modules / "xess/ForgeXess.dll"]
+    if reflex:
+        run("build", "windows", "--project", project, "--release", "--reflex-module", reflex, reject=True)
+        run("build", "windows", *flags, "--reflex-module", guided, reject=True)
+        flags += ["--reflex-module", reflex]
     if dxc:
         flags += ["--dxc-dir", dxc]
     player = Path(run("build", "windows", *flags)["exe"]).parent.resolve(strict=True)
@@ -50,6 +54,10 @@ def package(work, guided, modules, dxc, vulkan):
     for dll in ("nvngx_dlss.dll", "nvngx_dlssd.dll"):
         assert (dll in files) == bool(guided)
         assert ("vulkan-dlss/" + dll in files) == bool(vulkan)
+    for name in ("ForgeReflex.dll", "NVAPI-License.txt"):
+        assert (name in files) == bool(reflex)
+        if reflex:
+            assert (player / "runtimes/graphics/reflex" / name).read_bytes() == (reflex.parent / name).read_bytes()
     assert info["files"] == sum(f.is_file() for f in player.rglob("*"))
     assert not any((player / f).exists() for f in ["SDL2.dll", "SDL2_ttf.dll", "forge.exe", "code"])
     assert str(work) not in json.dumps(info)
@@ -67,6 +75,105 @@ def package(work, guided, modules, dxc, vulkan):
     save = folder / "profiles" / profile
     save.mkdir(parents=True)
     return dest / "ForgePlayer.exe", save
+
+
+def check_latency(stage, save, key, click, capture, expect):
+    profile = save / "graphics/forge-graphics.v3.json"
+
+    def saved(mode, pairs=False):
+        if not profile.exists():
+            return False
+        d = json.loads(profile.read_bytes())
+        return d["Reflex"] == mode and d["FrameGeneration"] == pairs
+
+    def active(mode, tag):
+        expect("Reflex " + mode)
+        wait(lambda: saved(mode), timeout=10)
+        data = capture(tag)
+        stats = data["reflex"]
+        driver = stats["driver"]
+        assert stats["active"] == stats["requested"] == mode and stats["current"]["confirmed"]
+        assert driver["driverEnabled"] and driver["gameSleep"] and not driver["error"]
+        assert driver["frames"] > 0 and driver["markers"] == 6 * driver["frames"] == 6 * driver["sleeps"]
+        r = data["reconstruction"]
+        state = r["graphics"]["reflex"]
+        assert not r["generationRequested"] and state["supported"] and state["selected"] == mode
+        assert state["confirmed"] and not state["failed"]
+        if tag != "run":
+            assert state["gameLatency"]["samples"] == 0
+        return data
+
+    if stage in ("latency-damaged", "latency-vulkan"):
+        key(114, 61)
+        expect("/   Graphics")
+        data = capture("fallback")
+        g = data["reconstruction"]["graphics"]
+        assert not data.get("reflex") and not g["reflex"]["supported"]
+        assert g["profile"]["adjustment"] == "Reflex" and not g["profile"]["writes"]
+        return
+    if stage == "latency":
+        key(114, 61)
+        expect("/   Graphics")
+        click(1350, 118)
+        data = capture("initial")
+        assert data["reconstruction"]["graphics"]["reflex"]["supported"] and not data.get("reflex")
+        assert not profile.exists()
+        click(1240, 290)
+        click(1320, 668)
+        assert active("On", "low")["reflex"]["current"]["simulationToGpu"]["samples"] == 0
+        key(27, 1)
+        key(68, 32)
+        # Get past the driver's first history window before opening the menu.
+        time.sleep(1.6)
+        key(114, 61)
+        expect("/   Graphics")
+        data = active("On", "run")
+        assert data["tick"] > 0 and data["reflex"]["current"]["simulationToGpu"]["samples"] > 0
+        # Reports may arrive late. The menu must catch up while paused and
+        # presenting more menu frames must not change the gameplay percentiles.
+        click(1350, 118)
+        time.sleep(.7)
+        timing = capture("timing")
+        snapshot = timing["reconstruction"]["graphics"]["reflex"]["gameLatency"]
+        assert snapshot["p95Ms"] >= snapshot["medianMs"] > 0
+        assert snapshot["samples"] == timing["reflex"]["current"]["simulationToGpu"]["samples"]
+        assert capture("still")["reconstruction"]["graphics"]["reflex"]["gameLatency"] == snapshot
+        click(1350, 290)
+        click(1320, 668)
+        assert active("Boost", "boost")["reflex"]["previous"][-1]["mode"] == "On"
+        return
+    data = active("Boost", "restored")
+    assert data["reconstruction"]["graphics"]["profile"]["restored"]
+    key(113, 60)
+    key(114, 61)
+    expect("/   Graphics")
+    click(1140, 352)
+    click(1230, 575)
+    capture("preview")
+    click(1320, 668)
+    expect("DLSS Quality")
+    expect("FG 0")
+    wait(lambda: saved("Off", True), timeout=10)
+    key(27, 1)
+    key(32, 57)
+    time.sleep(.5)
+    key(114, 61)
+    expect("/   Graphics")
+    paired = capture("paired")
+    assert not paired.get("reflex") and paired["reconstruction"]["intermediates"] > 0
+    click(1350, 118)
+    click(1240, 290)
+    assert capture("switch")["locale"] == "en"
+    click(1320, 668)
+    single = active("On", "exclusive")
+    assert single["reconstruction"]["actual"] == "Dlss"
+    assert single["reconstruction"]["intermediates"] == paired["reconstruction"]["intermediates"]
+    click(1140, 290)
+    click(1320, 668)
+    wait(lambda: saved("Off"), timeout=10)
+    data = capture("off")
+    assert not data.get("reflex") and not data["reconstruction"]["generationRequested"]
+    assert data["reconstruction"]["graphics"]["reflex"]["selected"] == "Off"
 
 
 def exercise(work, executable, save, size, stage, guided, modules, backend):
@@ -134,7 +241,9 @@ def exercise(work, executable, save, size, stage, guided, modules, backend):
             return result
 
         expect("/   F3")
-        if stage == "first":
+        if stage.startswith("latency"):
+            check_latency(stage, save, key, click, capture, expect)
+        elif stage == "first":
             before = capture("start")
             assert before["tick"] == 0 and not settings.exists()
             click(785, 34)
@@ -278,8 +387,27 @@ def exercise(work, executable, save, size, stage, guided, modules, backend):
         assert (save / "play.json").exists()
 
 
-def run(work, guided, modules, dxc, vulkan, generation):
-    exe, save = package(work, guided, modules, dxc, vulkan)
+def run(work, guided, modules, dxc, vulkan, generation, reflex):
+    exe, save = package(work, guided, modules, dxc, vulkan, reflex)
+    if reflex:
+        os.environ["WGPU_BACKEND"] = "dx12"
+        exercise(work, exe, save, "1920x1080", "latency", guided, modules, "Dx12")
+        file = save / "graphics/forge-graphics.v3.json"
+        original = file.read_bytes()
+        os.environ["WGPU_BACKEND"] = "vulkan"
+        exercise(work, exe, save, "2560x1440", "latency-vulkan", guided, modules, "Vulkan")
+        assert file.read_bytes() == original
+        os.environ["WGPU_BACKEND"] = "dx12"
+        plugin = exe.parent / "runtimes/graphics/reflex/ForgeReflex.dll"
+        data = plugin.read_bytes()
+        try:
+            plugin.write_bytes(data + b"changed")
+            exercise(work, exe, save, "1920x1080", "latency-damaged", guided, modules, "Dx12")
+            assert file.read_bytes() == original
+        finally:
+            plugin.write_bytes(data)
+        exercise(work, exe, save, "2560x1440", "latency-restore", guided, modules, "Dx12")
+        return
     if guided or vulkan:
         os.environ.pop("WGPU_BACKEND", None)
     backend = "Dx12" if guided else "Vulkan" if vulkan else None
@@ -334,10 +462,14 @@ if __name__ == "__main__":
     parser.add_argument("--guided", type=Path)
     parser.add_argument("--vulkan-guided", type=Path)
     parser.add_argument("--modules", type=Path)
-    parser.add_argument("--generation", action="store_true")
+    extra = parser.add_mutually_exclusive_group()
+    extra.add_argument("--generation", action="store_true")
+    extra.add_argument("--reflex", type=Path, help="Reflex module with device discovery")
     parser.add_argument("--dxc-dir", type=Path)
     parser.add_argument("--output", type=Path)
     a = parser.parse_args()
+    if a.reflex and not a.modules:
+        parser.error("--reflex requires --modules with FSR interpolation")
     if a.generation and not a.modules:
         parser.error("--generation requires --modules with FSR interpolation")
     if a.modules and not a.guided:
@@ -351,4 +483,4 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="Forge Windows ") as temp:
         run(a.output.resolve() if a.output else Path(temp), a.guided.resolve() if a.guided else None,
             a.modules.resolve() if a.modules else None, a.dxc_dir.resolve() if a.dxc_dir else None,
-            a.vulkan_guided.resolve() if a.vulkan_guided else None, a.generation)
+            a.vulkan_guided.resolve() if a.vulkan_guided else None, a.generation, a.reflex.resolve() if a.reflex else None)

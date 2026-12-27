@@ -25,7 +25,15 @@ internal sealed partial class DirectWindow : IDisposable
 
     internal bool PollGraphics(UiRect view)
     {
-        if (Menu==null || !Menu.Poll(view,out var restore)) return false;
+        if (Menu==null) return false;
+        if (!Menu.Visible) snapshotPolls=0;
+        else if (snapshotPolls>0 && Environment.TickCount64>=nextSnapshot)
+        {
+            snapshotPolls--;
+            nextSnapshot=Environment.TickCount64+(40L << (4-snapshotPolls));
+            ReadLatencySnapshot();
+        }
+        if (!Menu.Poll(view,out var restore)) return false;
         if (restore.HasValue) ApplyGraphics(restore.Value);
         return true;
     }
@@ -42,7 +50,8 @@ internal sealed partial class DirectWindow : IDisposable
             r.Reflectors=useReflections ? coatings : default;
             Invalidate();
         }
-        Menu!.SetGeneration(selected.FrameGeneration && Menu.CanGenerate(selected.Mode));
+        if (Menu!.SupportsReflex) SetMenuLatency(selected.Reflex);
+        Menu.SetGeneration(selected.Reflex==ReflexMode.Off && selected.FrameGeneration && Menu.CanGenerate(selected.Mode));
         SelectMode(selected.Mode);
     }
 
@@ -63,6 +72,7 @@ internal sealed partial class DirectWindow : IDisposable
     readonly Guid app;
     readonly ReconstructionMethod vendor;
     ReconstructionSettings requested;
+    readonly string? menuReflex;
     ReflexController? latency;
     readonly uint latencyInterval;
     readonly Queue<LatencyPeriod> latencyHistory=new();
@@ -120,7 +130,7 @@ internal sealed partial class DirectWindow : IDisposable
     float frameMs;
 
     internal DirectWindow(nint window,Args args,StudioDesign design,StreamlineOutput? stream,
-        Func<GraphicsBackend,ReconstructionModules>? resolveModules=null)
+        Func<GraphicsBackend,ReconstructionModules>? resolveModules=null,string? reflexLibrary=null)
     {
         (requested,module,app)=Reconstruct.Parse(args);
         rayReconstruction=requested.RayReconstruction;
@@ -152,8 +162,14 @@ internal sealed partial class DirectWindow : IDisposable
         stream?.Attach(handle,sync);
         if (stream!=null && vendor==ReconstructionMethod.Dlss)
             module=stream.Live==null ? null : stream.Library;
-        if (GraphicsMenu.Enabled(args)) Menu=new GraphicsMenu(args,app,design.Locale,coatings.Length>0,
-            resolveModules?.Invoke(FrameRenderer.Backend));
+        if (GraphicsMenu.Enabled(args))
+        {
+            if (reflexLibrary!=null && FrameRenderer.Backend==GraphicsBackend.Dx12 &&
+                !args.Has("reflex") && ReflexSession.TryProbe(reflexLibrary,out _))
+                menuReflex=reflexLibrary;
+            Menu=new GraphicsMenu(args,app,design.Locale,coatings.Length>0,
+                resolveModules?.Invoke(FrameRenderer.Backend)) { SupportsReflex=menuReflex!=null };
+        }
         bool background=args.Get("background-dlss")=="on";
         control=new ReconstructionController(r) {
             BackgroundReconstruction=Menu!=null || (rayReconstruction && background), BackgroundDlss=background
@@ -204,9 +220,33 @@ internal sealed partial class DirectWindow : IDisposable
         if (latency!=null) desired=desired==ReflexMode.Off ? enabledMode : ReflexMode.Off;
     }
 
+    // The menu releases the driver session entirely on Off. The explicit
+    // --reflex off benchmark keeps measuring its baseline as before.
+    void SetMenuLatency(ReflexMode mode)
+    {
+        snapshotPolls=0;
+        if (mode==ReflexMode.Off || sampling && desired!=mode)
+        {
+            latency?.Dispose();
+            latency=null;
+            sampling=false;
+        }
+        reason="";
+        desired=mode==ReflexMode.Off ? null : mode;
+        if (desired!=null)
+        {
+            r.PresentIntermediates=false;
+            latency??=new ReflexController(r,menuReflex!);
+        }
+        Menu!.ReflexState(mode,latency?.Active==mode && latency.Confirmed,false);
+    }
+
+    bool LatencyPending=>latency!=null &&
+        (desired!=latency.Active || (!latency.Confirmed && latency.Frames<MaxConfirmationFrames));
+
     void DisableLatency(string operation)
     {
-        reason=$"{operation} failed ({latency!.Reason})";
+        reason=latency!.Reason.Length==0 ? operation : $"{operation} failed ({latency.Reason})";
         latency.Dispose();
         latency=null;
         sampling=false;
@@ -249,6 +289,31 @@ internal sealed partial class DirectWindow : IDisposable
         $"   /   Reflex unconfirmed {latency.Active}";
 
     LatencyPeriod CurrentPeriod()=>new(latency!.Active.ToString()!,latency.Confirmed,latency.Statistics());
+
+    int snapshotPolls;
+    long nextSnapshot;
+
+    internal void SnapshotLatency()
+    {
+        if (menuReflex==null || latency?.Active==null) return;
+        // The driver can deliver the first GPU timestamps after the menu
+        // opened. Poll briefly from the window timer without forcing swaps.
+        snapshotPolls=5;
+        nextSnapshot=Environment.TickCount64+20;
+        ReadLatencySnapshot();
+    }
+
+    void ReadLatencySnapshot()
+    {
+        if (latency?.Active is not { } mode || latency.InFrame) return;
+        if (!latency.Refresh())
+        {
+            DisableLatency("Refresh");
+            Menu!.ReflexState(mode,false,true);
+            return;
+        }
+        Menu!.UpdateGameLatency(latency.Statistics());
+    }
 
     internal object? LatencyReport()
     {
@@ -506,12 +571,11 @@ internal sealed partial class DirectWindow : IDisposable
         gpuRequests++;
     }
 
-    internal bool Settling=>outstanding>0 || control.GenerationPreparing || (latency!=null &&
-        (desired!=latency.Active || (!latency.Confirmed && latency.Frames<MaxConfirmationFrames)));
+    internal bool Settling=>outstanding>0 || control.GenerationPreparing || LatencyPending;
 
     internal string MenuKey { get; init; }="F2";
     internal string Title { get; private set; }="";
-    internal void Present(UiRect view,uint gapMicros,FrameTimeline? trace,ulong ticket,ReadOnlySpan<byte> hud=default)
+    internal void Present(UiRect view,uint gapMicros,FrameTimeline? trace,ulong ticket,ReadOnlySpan<byte> hud=default,bool measureLatency=true)
     {
         r.ProfilePresentation=trace!=null || queuePolicy!=null;
         double poll=0;
@@ -540,7 +604,13 @@ internal sealed partial class DirectWindow : IDisposable
         pumpMs=0;
         // F8 is processed after Sleep. Only advertise the new mode after
         // presenting a frame that actually started in that mode, even on pause.
-        if (latency!=null && !latency.EndFrame()) DisableLatency("EndFrame");
+        if (latency!=null && !latency.EndFrame(includeInStatistics:measureLatency)) DisableLatency("EndFrame");
+        if (menuReflex!=null && desired is { } mode)
+        {
+            if (latency is { Confirmed:false, Frames:>=MaxConfirmationFrames })
+                DisableLatency("Driver did not confirm Reflex");
+            Menu!.ReflexState(mode,latency?.Confirmed==true,latency==null);
+        }
         if (r.LastIntermediatePresented)
         {
             intermediates++;
@@ -556,12 +626,14 @@ internal sealed partial class DirectWindow : IDisposable
         }
         var result=control.LastFrame!.Value;
         Menu?.GenerationState(control.Preparing || control.GenerationPreparing,generator!=null,r.LastIntermediatePresented);
-        if (!control.Preparing && !control.GenerationPreparing && Menu?.Profile is { NeedsConfirmation:true } slot)
+        if (!control.Preparing && !control.GenerationPreparing && (menuReflex==null || !LatencyPending) &&
+            Menu?.Profile is { NeedsConfirmation:true } slot)
         {
             bool builtIn=requested.Method is ReconstructionMethod.Taa or ReconstructionMethod.Off;
             bool appliedMode=result.Actual==requested.Method &&
                 (builtIn || result.Status==NativePassStatus.Applied && r.UsesRayGuides==requested.RayReconstruction);
-            slot.Confirm(new(requested,Lighting) { FrameGeneration=Menu.Generate },
+            slot.Confirm(new(requested,Lighting) { FrameGeneration=Menu.Generate, Reflex=Menu.Reflex },
+                (Menu.Reflex==ReflexMode.Off || latency?.Confirmed==true) &&
                 appliedMode && (!Menu.Generate || generator!=null) &&
                 Lighting==new RayLightingSettings(activeRays,rayAmbientActive,rayIndirectActive,reflectionsActive));
         }
