@@ -58,6 +58,29 @@ public sealed partial class FrameRenderer
     DrawRange[] priorRanges=[];
     int rangeCount;
     TemporalFrame submittedTemporal;
+    bool cameraMoved;
+
+    // Compare matched geometry and the centred camera only. Temporal jitter,
+    // a new raster size or an opening menu alone do not warrant an extra swap.
+    internal bool InterpolationMotion(bool animated)
+    {
+        if (!onGpu || PresentedWidth!=0 || !temporal || DebugTemporal || history==null ||
+            submittedTemporal.Previous==0 || LastSceneReused && !animated) return false;
+        if (animated || cameraMoved) return true;
+        for (int i=0;i<history.Count;i++)
+        {
+            var prior=history.Models[i];
+            if (prior!=default && prior!=history.Poses[i].Model) return true;
+        }
+        var previous=PreviousPositions.Span;
+        if (previous.Length==lastCount-staticCount)
+            for (int i=0;i<previous.Length;i++)
+            {
+                var p=previous[i];
+                if (p.W>0 && new Vector3(p.X,p.Y,p.Z)!=buffer[staticCount+i].Position) return true;
+            }
+        return false;
+    }
 
     /// <summary>Accumulate the reprojected 3D image at output resolution during
     /// Present or PresentScaled. Implies MotionVectors. Draw, picking, overlay
@@ -107,8 +130,9 @@ public sealed partial class FrameRenderer
         // This only selects the raster displacement. The renderer still checks
         // *all* inputs (including lighting and grade) before reusing a surface.
         var visible=CollectionsMarshal.AsSpan(ranges);
+        cameraMoved=lastCamera!=vp;
         bool stationary=!resized && submittedTemporal.Current!=0 && old.Origin.W>0 &&
-            lastCamera==vp && revision==priorRevision && visible.SequenceEqual(priorRanges.AsSpan(0,rangeCount)) &&
+            !cameraMoved && revision==priorRevision && visible.SequenceEqual(priorRanges.AsSpan(0,rangeCount)) &&
             old.Count==Transforms.Length && lastCount==staticCount+stream.Length &&
             MemoryMarshal.AsBytes(stream).Length+Transforms.Length*80<=512*1024 &&
             MemoryMarshal.AsBytes(Transforms.Span).SequenceEqual(MemoryMarshal.AsBytes(old.Poses.AsSpan(0,old.Count))) &&

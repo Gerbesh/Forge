@@ -123,16 +123,19 @@ public sealed partial class FrameRenderer
     /// <summary>True only after an extra swap succeeded for the latest source frame.</summary>
     public bool LastIntermediatePresented { get; private set; }
 
+    internal bool CanPresentPair(nint window,bool sync,bool simple) =>
+        PresentIntermediates && Dx12Effect.SupportsPairs && window!=0 && sync &&
+        (simple || RepeatPairOverlays) && NextPresentationObserver==default &&
+        (!Dx12Effect.DynamicInput || Dx12Effect.SupportsDynamicPairs);
+
     uint PassVersion(bool reconstruct,nint window,bool sync,bool simple=true)
     {
         LastIntermediatePresented=false;
         if (!reconstruct) return 1;
         if (Dx12Effect.Record!=0 && Dx12Effect.RayGuides) return 6;
-        bool paired=PresentIntermediates && Dx12Effect.SupportsPairs && window!=0 && sync &&
-            (simple || RepeatPairOverlays) &&
-            NextPresentationObserver==default;
+        bool paired=CanPresentPair(window,sync,simple);
         if (Dx12Effect.Record!=0 && Dx12Effect.DynamicInput)
-            return paired && Dx12Effect.SupportsDynamicPairs ? 5u : 4u;
+            return paired ? 5u : 4u;
         return paired ? 3u : 2u;
     }
 

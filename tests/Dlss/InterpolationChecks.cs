@@ -171,6 +171,37 @@ internal static class InterpolationChecks
                 }
                 previous=current;
             }
+
+            fsr.Dispose();
+            using var scaled=new ScaledReconstruction(r,new ReconstructionModules(fsr:dll));
+            int step=0;
+            for (int i=0;i<18;i++)
+            {
+                if(i==10) r.ResetMotionHistory();
+                bool moving=i is not (4 or 5 or 6);
+                if(moving)step++;
+                int percent=i>=12?63:68;
+                var frame=scaled.Begin(ReconstructionMethod.Fsr,w,h,w*percent/100,h*percent/100,true);
+                for (int wait=0;wait<500 && scaled.Preparing;wait++)
+                {
+                    Thread.Sleep(10);
+                    frame=scaled.Begin(ReconstructionMethod.Fsr,w,h,w*percent/100,h*percent/100,true);
+                }
+                Check(scaled.InterpolationProvider!=null,"Missing scaled generator "+scaled.Reason);
+                var target=focus+right*(step*.24f);
+                var view=Matrix4x4.CreateLookAt(target+offset,target,Vector3.UnitY);
+                r.Submit(frame.Width,frame.Height,view*projection);
+                bool sync=i!=14;
+                r.RepeatPairOverlays=i!=9;
+                bool armed=scaled.SetWindowFrame(camera,view,16,form.Handle,sync,layered:true);
+                bool expected=moving && i is not (0 or 9 or 10 or 14);
+                Check(armed==expected,$"Unexpected generator request at {i}: {armed}");
+                r.PresentScaled(w,h,form.Handle,sync,hud,layered,pixelShader:"return a;");
+                Check(r.LastDx12Status==Dx12Status.Applied &&
+                    r.LastIntermediatePresented==(i is 2 or 3 or 8 or 12 or 13 or 16 or 17),
+                    $"Scaled pair {i}: {r.LastDx12Status} paired={r.LastIntermediatePresented}");
+            }
+            Console.WriteLine($"Scaled pairs at {h} OK, including idle, reset, unsynced and changing raster");
         }
         finally { FrameRenderer.DetachWindow(); FrameRenderer.Shutdown(); }
     }

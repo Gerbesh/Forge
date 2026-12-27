@@ -186,6 +186,28 @@ public sealed class ScaledReconstruction : IDisposable
     public void SetFrame(FsrCamera camera,float elapsedMilliseconds,float sharpness=0)=>
         controller.SetFrame(camera,elapsedMilliseconds,sharpness);
 
+    /// <summary>Available FSR generator for the active configuration.</summary>
+    public string? InterpolationProvider=>controller.InterpolationProvider;
+
+    /// <summary>Call once after Submit and before PresentScaled instead of SetFrame.
+    /// Pass the actual window, sync mode and a right-handed view without projection.
+    /// Mark layered views (quads or filter) and opt into RepeatPairOverlays to pair them.
+    /// Animated permits motion unknown to the renderer, e.g. shader animation.
+    /// True means a pose was requested. Check LastIntermediatePresented after Present
+    /// for the actual result. Unsupported or idle frames use ordinary reconstruction.</summary>
+    public bool SetWindowFrame(FsrCamera camera,System.Numerics.Matrix4x4 view,float elapsedMilliseconds,
+        nint window,bool sync,bool layered=false,bool animated=false,float sharpness=0)
+    {
+        if (Current.Settings.Method==ReconstructionMethod.Fsr &&
+            renderer.CanPresentPair(window,sync,!layered) && renderer.InterpolationMotion(animated))
+        {
+            controller.SetWindowFrame(camera,view,elapsedMilliseconds,sharpness);
+            return true;
+        }
+        controller.SetFrame(camera,elapsedMilliseconds,sharpness);
+        return false;
+    }
+
     public void Dispose()
     {
         if (disposed) return;
