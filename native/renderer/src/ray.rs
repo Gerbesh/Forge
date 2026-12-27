@@ -410,6 +410,7 @@ impl Guides {
 }
 
 struct RayPipelines {
+    coverage: String,
     ambient: RenderPipeline,
     guided: Option<RenderPipeline>,
     lighting: RenderPipeline,
@@ -417,7 +418,12 @@ struct RayPipelines {
 }
 
 impl RayPipelines {
-    fn shader(device: &Device, reflections: bool, guided: bool) -> Result<ShaderModule, String> {
+    fn shader(
+        device: &Device,
+        reflections: bool,
+        guided: bool,
+        coverage: &str,
+    ) -> Result<ShaderModule, String> {
         let mut code = include_str!("scene.wgsl")
             .replace("fn light_visibility(", "fn raster_visibility(")
             .replace(
@@ -459,6 +465,9 @@ impl RayPipelines {
                 );
             code.push_str(include_str!("ray_guides.wgsl"));
         }
+        if reflections && !coverage.is_empty() {
+            code = code.replace("return 1.; // FORGE_COVERAGE", coverage);
+        }
         device.push_error_scope(ErrorFilter::Validation);
         let shader = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("inline shadow queries"),
@@ -469,8 +478,8 @@ impl RayPipelines {
         }
         Ok(shader)
     }
-    fn new(device: &Device, reflections: bool) -> Result<Self, String> {
-        let shader = Self::shader(device, reflections, false)?;
+    fn new(device: &Device, reflections: bool, coverage: &str) -> Result<Self, String> {
+        let shader = Self::shader(device, reflections, false, coverage)?;
         device.push_error_scope(ErrorFilter::Validation);
         let ambient = if reflections {
             pipeline(
@@ -512,6 +521,7 @@ impl RayPipelines {
             return Err(format!("ray lighting: {e}"));
         }
         Ok(Self {
+            coverage: coverage.to_owned(),
             ambient,
             lighting,
             capture,
@@ -523,7 +533,7 @@ impl RayPipelines {
         if self.guided.is_some() {
             return Ok(());
         }
-        let shader = Self::shader(device, true, true)?;
+        let shader = Self::shader(device, true, true, &self.coverage)?;
         device.push_error_scope(ErrorFilter::Validation);
         let [a, b, c, d] = FORMATS;
         let guided = pipeline(
@@ -551,7 +561,7 @@ pub(super) struct Shadows {
 
 impl Shadows {
     pub(super) fn new(device: &Device) -> Result<Self, String> {
-        let shadows = RayPipelines::new(device, false)?;
+        let shadows = RayPipelines::new(device, false, "")?;
         device.push_error_scope(ErrorFilter::Validation);
         let top = TlasPackage::new(device.create_tlas(&CreateTlasDescriptor {
             label: Some("opaque shadow instances"),
@@ -570,10 +580,20 @@ impl Shadows {
         })
     }
 
-    pub(super) fn prepare_reflections(&mut self, device: &Device) -> Result<(), String> {
-        if self.reflections.is_none() {
+    pub(super) fn prepare_reflections(
+        &mut self,
+        device: &Device,
+        coverage: &str,
+    ) -> Result<(), String> {
+        if self.casters.expansion.is_none() {
             self.casters.expansion = Some(materials::pipeline(device)?);
-            self.reflections = Some(RayPipelines::new(device, true)?);
+        }
+        if self
+            .reflections
+            .as_ref()
+            .is_none_or(|p| p.coverage != coverage)
+        {
+            self.reflections = Some(RayPipelines::new(device, true, coverage)?);
         }
         Ok(())
     }
@@ -684,6 +704,14 @@ impl Shadows {
                 binding: 8,
                 resource: BindingResource::TextureView(&s.ids.view),
             });
+            expanded.push(BindGroupEntry {
+                binding: 13,
+                resource: BindingResource::TextureView(&gpu.lookup.view),
+            });
+            expanded.push(BindGroupEntry {
+                binding: 14,
+                resource: BindingResource::Sampler(&gpu.repeat),
+            });
             for (i, b) in self.casters.hits.iter().enumerate() {
                 expanded.push(BindGroupEntry {
                     binding: 9 + i as u32,
@@ -747,7 +775,7 @@ impl Gpu {
             None => Shadows::new(&self.device)?,
         };
         if mirrors || indirect {
-            state.prepare_reflections(&self.device)?;
+            state.prepare_reflections(&self.device, &self.coverage)?;
         }
         if state.casters.upload(self, data, mirrors || indirect) {
             self.active_rays = requested;

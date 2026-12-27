@@ -4,6 +4,13 @@
 @group(0) @binding(9) var<storage,read> fixed_hits: array<vec4u>;
 @group(0) @binding(10) var<storage,read> moving_hits: array<vec4u>;
 
+@group(0) @binding(13) var coating_map: texture_2d<f32>;
+@group(0) @binding(14) var coating_sampler: sampler;
+
+fn coverage(id: u32, world: vec3f, normal: vec3f, grade_texture: texture_2d<f32>, grade_sampler: sampler) -> f32 {
+    return 1.; // FORGE_COVERAGE
+}
+
 fn coating(id: u32) -> vec3f {
     var lo = 0u;
     var hi = scene.filters.y;
@@ -69,8 +76,12 @@ fn bounce(origin: vec3f, direction: vec3f, limit: f32, sky: vec3f) -> vec3f {
 }
 
 fn reflect_surface(p: Interpolated, normal: vec3f, lit: vec3f) -> vec3f {
-    let material = coating(textureLoad(object_ids,vec2i(p.pos.xy),0).x);
+    let id = textureLoad(object_ids,vec2i(p.pos.xy),0).x;
+    let material = coating(id);
     if (material.x == 0.) { return lit; }
+    let world = p.world/scene.origin_scale.w + scene.origin_scale.xyz;
+    let amount = clamp(coverage(id,world,normal,coating_map,coating_sampler),0.,1.);
+    if (amount <= 0.) { return lit; }
     // Derivative of the inverse projection at this pixel. Works with off-axis
     // perspective, parallel rays, jittered matrices and inverted depth.
     let z = scene.world[2];
@@ -104,7 +115,7 @@ fn reflect_surface(p: Interpolated, normal: vec3f, lit: vec3f) -> vec3f {
         }
     }
     let grazing = pow(clamp(1. + dot(incoming,n),0.,1.),5.);
-    let fresnel = mix(material.x, max(material.x,1.-rough),grazing);
+    let fresnel = amount * mix(material.x, max(material.x,1.-rough),grazing);
     // FORGE_REFLECTANCE
     return mix(lit,incoming_light,fresnel);
 }

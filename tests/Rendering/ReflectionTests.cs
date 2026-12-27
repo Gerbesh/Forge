@@ -44,7 +44,29 @@ static class ReflectionTests
         var original=Sample();
         var depth=r.Depth[probe];
         r.Reflectors=new Reflector[]{new(0xffffffff,.2f),new(mirrorId,1),new(0,.3f)};
-        Expect(Sample(),Vector3.UnitX,"offscreen nearest visible hit");
+        var coated=Sample();
+        Expect(coated,Vector3.UnitX,"offscreen nearest visible hit");
+        // A world-space split in one object. Keep geometry, ID and view fixed.
+        r.ReflectionCoverage="""
+            let u = (world.x - scene.grade_parameters.x)*.5 + .25;
+            return textureSampleLevel(grade_texture,grade_sampler,vec2f(u,.5),0.).r * scene.grade_parameters.y;
+            """;
+        r.SetGradeTexture(2,1,new byte[]{0,0,0,255,255,0,0,255});
+        r.GradeParameters=new(center.X,1,0,0);
+        var dry=Sample();
+        if(Math.Abs(dry.X-original.X)>3 || r.Depth[probe]!=depth)
+            throw new Exception($"Dry patch changed lighting or depth {dry} {original}");
+        r.GradeParameters=new(center.X-.5f,1,0,0);
+        var partial=Sample();
+        if(partial.X<=dry.X+5 || partial.X>=coated.X-5)
+            throw new Exception($"Reflection mask lost interpolation {dry} {partial} {coated}");
+        r.SetGradeTexture(1,1,new byte[]{255,0,0,255});
+        if(Sample()!=coated) throw new Exception("Stale coverage texture");
+        r.GradeParameters=default;
+        if(Sample()!=original) throw new Exception("Stale dynamic coverage");
+        r.ReflectionCoverage="";
+        r.SetGradeTexture(0,0,[]);
+        if(Sample()!=coated)throw new Exception("Stale coverage program");
         if(!FrameRenderer.ActiveRayReflections || r.Depth[probe]!=depth ||
             FrameRenderer.ActiveRayShadows!=RayShadowMode.Off) throw new Exception("Reflection state or depth");
         Expect(Sample(near),Vector3.UnitY,"non-caster in another BLAS");

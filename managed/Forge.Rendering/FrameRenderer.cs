@@ -226,7 +226,15 @@ public sealed partial class FrameRenderer
         textureRevision=(ulong)System.Threading.Interlocked.Increment(ref nextRevision);
         canReplay=false;
     }
-    string gradeSource = "";
+    static byte[] MaterialBytes(string grade,string coverage)
+    {
+        if (grade.Contains('\0') || System.Text.Encoding.UTF8.GetByteCount(grade)>16384)
+            throw new ArgumentOutOfRangeException(nameof(grade));
+        if (coverage.Contains('\0') || System.Text.Encoding.UTF8.GetByteCount(coverage)>16384)
+            throw new ArgumentOutOfRangeException(nameof(coverage));
+        return System.Text.Encoding.UTF8.GetBytes(coverage.Length==0 ? grade : grade+"\0"+coverage);
+    }
+    string gradeSource = "", coverageSource = "";
     byte[] gradeBytes = [];
     /// <summary>Optional WGSL body for grade(rgb: vec3f, uv: vec2f) -> vec3f.
     /// Assign grade_alpha (default 1) to store a linear 0..1 mask alongside RGB.
@@ -240,11 +248,26 @@ public sealed partial class FrameRenderer
         {
             ArgumentNullException.ThrowIfNull(value);
             if (value == gradeSource) return;
-            if (System.Text.Encoding.UTF8.GetByteCount(value) > 16384)
-                throw new ArgumentOutOfRangeException(nameof(value), "Grade exceeds 16384 UTF-8 bytes");
-            gradeBytes = System.Text.Encoding.UTF8.GetBytes(value);
+            gradeBytes = MaterialBytes(value,coverageSource);
             gradeSource = value;
             canReplay = false;
+        }
+    }
+
+    /// <summary>Optional WGSL body returning a 0..1 coating mask per reflective pixel.
+    /// Inputs: id (u32), world and normal (vec3f), grade_texture and grade_sampler.
+    /// Use scene.grade_parameters for dynamic values. Zero skips the reflection rays.
+    /// An empty body coats the whole object. Reuse a constant body between frames.</summary>
+    public string ReflectionCoverage
+    {
+        get => coverageSource;
+        set
+        {
+            ArgumentNullException.ThrowIfNull(value);
+            if (value==coverageSource) return;
+            gradeBytes=MaterialBytes(gradeSource,value);
+            coverageSource=value;
+            canReplay=false;
         }
     }
 

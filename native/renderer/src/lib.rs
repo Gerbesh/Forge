@@ -212,7 +212,7 @@ pub unsafe extern "C" fn forge_renderer_prepare_with_filter(
             std::str::from_utf8(unsafe { std::slice::from_raw_parts(ptr, len as usize) })
                 .map_err(|e| e.to_string())
         };
-        let grade = body(grade, grade_len, 16384)?;
+        let grade = body(grade, grade_len, gpu::MATERIAL_BYTES)?;
         let pixel = body(pixel, pixel_len, 32768)?;
         let filter = body(filter, filter_len, 32768)?;
         let mut slot = GPU.lock().unwrap_or_else(|e| e.into_inner());
@@ -1368,7 +1368,7 @@ pub unsafe extern "C" fn forge_render_indirect_lighting(
                     != 0)
             || flags & graph::VIEW > 4
             || flags & graph::RAYS == graph::RAYS
-            || grade_len > 16384
+            || grade_len > gpu::MATERIAL_BYTES
             || (grade_len != 0 && grade.is_null())
         {
             return Err("Invalid frame options or grade.wgsl length".into());

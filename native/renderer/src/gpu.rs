@@ -312,18 +312,27 @@ fn shader_pair<T: Copy + Send>(
     })
 }
 
-fn compile_grade(
-    device: &Device,
-    grade: &str,
-    parallel: bool,
-) -> Result<[RenderPipeline; 2], String> {
+pub(crate) const MATERIAL_BYTES: u32 = 2 * 16384 + 1;
+
+// A NUL cannot occur in WGSL. Keep single-body grades byte-for-byte compatible.
+fn material_bodies(source: &str) -> Result<(&str, &str), String> {
+    let (grade, coating) = source.split_once('\0').unwrap_or((source, ""));
+    if grade.len() > 16384 || coating.len() > 16384 || coating.contains('\0') {
+        return Err("Expected up to two WGSL bodies of 16384 bytes each".into());
+    }
+    Ok((grade, coating))
+}
+
+fn validate_body(body: &str, name: &str) -> Result<(), String> {
     // Only a function body may be inserted. Permit conditional blocks,
     // retaining the enclosing function scope. The WGSL compiler checks types.
     let mut depth = 0i32;
-    for line in grade.lines() {
+    for line in body.lines() {
         let source = line.split("//").next().unwrap_or_default();
         if source.contains('@') || source.contains("/*") {
-            return Err("grade.wgsl expects a function body with line comments only".into());
+            return Err(format!(
+                "{name} expects a function body with line comments only"
+            ));
         }
         for c in source.chars() {
             if c == '{' {
@@ -333,13 +342,22 @@ fn compile_grade(
                 depth -= 1;
             }
             if depth < 0 {
-                return Err("grade.wgsl cannot close the enclosing function".into());
+                return Err(format!("{name} cannot close the enclosing function"));
             }
         }
     }
     if depth != 0 {
-        return Err("grade.wgsl has unmatched braces".into());
+        return Err(format!("{name} has unmatched braces"));
     }
+    Ok(())
+}
+
+fn compile_grade(
+    device: &Device,
+    grade: &str,
+    parallel: bool,
+) -> Result<[RenderPipeline; 2], String> {
+    validate_body(grade, "grade.wgsl")?;
     let template = include_str!("composite.wgsl");
     let code = if grade.is_empty() {
         template.to_owned()
@@ -591,6 +609,7 @@ pub struct Gpu {
     flat: Pass,
     flags: u32,
     grade: String,
+    coverage: String,
     composite: [RenderPipeline; 2],
     focus: RenderPipeline,
     bloom: [ComputePipeline; 3],
@@ -630,7 +649,7 @@ impl Gpu {
             self.rays
                 .as_mut()
                 .unwrap()
-                .prepare_reflections(&self.device)?;
+                .prepare_reflections(&self.device, &self.coverage)?;
         }
         if mask & CULLING != 0 && self.supports_culling() {
             Phase::Culling.publish();
@@ -658,6 +677,8 @@ impl Gpu {
     }
 
     pub fn new(grade: &str) -> Result<Self, String> {
+        let (grade, coverage) = material_bodies(grade)?;
+        validate_body(coverage, "coverage.wgsl")?;
         Phase::Device.publish();
         let instance = Instance::new(
             &InstanceDescriptor {
@@ -896,6 +917,7 @@ impl Gpu {
             flat,
             flags: 0,
             grade: grade.to_owned(),
+            coverage: coverage.to_owned(),
             composite,
             focus,
             bloom,
@@ -957,6 +979,12 @@ impl Gpu {
     }
 
     pub fn configure(&mut self, flags: u32, grade: &str) -> Result<(), String> {
+        let (grade, coverage) = material_bodies(grade)?;
+        if self.coverage != coverage {
+            validate_body(coverage, "coverage.wgsl")?;
+            self.retained.invalidate();
+            coverage.clone_into(&mut self.coverage);
+        }
         if self.grade != grade {
             self.retained.invalidate();
             self.composite = compile_grade(&self.device, grade, false)?;

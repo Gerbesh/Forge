@@ -129,7 +129,9 @@ uint32_t forge_renderer_ray_status(void);
    Bits 16..23: per-frame mode available in grade as scene.options.y (u32).
    Bits 24..31: near-field softening radius for inverse-square lights in
    1/64 world units. Zero retains the original attenuation curve.
-   grade is an optional UTF-8 WGSL function body, up to 16384 bytes. */
+   grade is an optional UTF-8 WGSL body. A single NUL separates it from an
+   optional reflection coverage WGSL body. Both are limited to 16384 bytes
+   each. No terminator needed. The same encoding applies to preparation. */
 int32_t forge_render_frame(uint32_t width, uint32_t height,
                          const ForgeVertex *vertices, uint32_t vertex_count,
                          const float *view_projection, uint8_t *bgra,

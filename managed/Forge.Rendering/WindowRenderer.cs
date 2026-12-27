@@ -103,12 +103,16 @@ public sealed partial class FrameRenderer
     /// <summary>Also compile a post-HUD filter before its first presentation.
     /// Pass the same body to Present or PresentScaled to reuse the program.
     /// The filter textures are allocated only when that pass is requested.</summary>
-    public static unsafe bool Prepare(WarmupPipelines pipelines,string grade,string pixelShader,string filterShader)
+    public static bool Prepare(WarmupPipelines pipelines,string grade,string pixelShader,string filterShader) =>
+        Prepare(pipelines,grade,pixelShader,filterShader,"");
+
+    /// <summary>Include the same coating mask as ReflectionCoverage during RayReflections warmup.</summary>
+    public static unsafe bool Prepare(WarmupPipelines pipelines,string grade,string pixelShader,string filterShader,
+        string reflectionCoverage)
     {
-        if(Encoding.UTF8.GetByteCount(grade)>16384) throw new ArgumentOutOfRangeException(nameof(grade));
         if(Encoding.UTF8.GetByteCount(pixelShader)>32768) throw new ArgumentOutOfRangeException(nameof(pixelShader));
         if(Encoding.UTF8.GetByteCount(filterShader)>32768) throw new ArgumentOutOfRangeException(nameof(filterShader));
-        byte[] colour=Encoding.UTF8.GetBytes(grade),pixel=Encoding.UTF8.GetBytes(pixelShader);
+        byte[] colour=MaterialBytes(grade,reflectionCoverage),pixel=Encoding.UTF8.GetBytes(pixelShader);
         byte[] filter=Encoding.UTF8.GetBytes(filterShader);
         fixed(byte* c=colour,p=pixel,f=filter)
         {
