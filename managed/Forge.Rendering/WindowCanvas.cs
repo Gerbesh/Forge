@@ -46,7 +46,7 @@ public sealed partial class FrameRenderer
             var frame=new WindowFrame { Handle=handle,Width=viewportWidth,Height=viewportHeight,
                 Sync=sync?1:0,Hud=overlay };
             var sample=submittedTemporal;
-            sample.Debug=DebugTemporal?1u:0u;
+            sample.Debug=TemporalFlags;
             bool vk=VulkanEffect.Record!=0;
             if (vk && Dx12Effect.Record!=0) throw new InvalidOperationException("Select only one native world pass");
             bool reconstruct=vk ? VulkanEffect.Reconstruct : Dx12Effect.Record!=0 && Dx12Effect.Reconstruct;

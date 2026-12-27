@@ -26,13 +26,15 @@ public readonly record struct OverlayQuad(Vector4 Centre, Vector4 Across, Vector
 {
     /// <summary>Include this world plane in the native reconstruction input, e.g.
     /// glass to be interpolated with the scene. Put marked planes first, before
-    /// any screen overlays. Without a native result they use normal compositing.
+    /// any screen overlays. Built-in TAA also resolves these planes if
+    /// TemporalWorldPlanes is enabled. Otherwise fallback uses normal compositing.
     /// Depth and motion still come from the opaque geometry behind the plane.</summary>
     public OverlayQuad BeforeReconstruction() => BeforeReconstruction(0);
 
     /// <summary>Bias temporal reconstruction toward the current sample for a
     /// translucent effect with no matching motion. Strength 0..1 scales the
-    /// pixel opacity. Used by responsive DX12 and Vulkan recorders.</summary>
+    /// pixel opacity. Used by responsive DX12 and Vulkan recorders and
+    /// built-in TAA with TemporalWorldPlanes.</summary>
     public OverlayQuad BeforeReconstruction(float reactivity)
     {
         if (!(Centre.W<0)) throw new InvalidOperationException("Expected a world plane");
@@ -44,7 +46,7 @@ public readonly record struct OverlayQuad(Vector4 Centre, Vector4 Across, Vector
     /// Supply the world centre from the last submission, using unchanged edge
     /// vectors. D is reserved for tracking and reads as zero in the pixel shader.
     /// Pixels below the opacity threshold retain the opaque motion behind them.
-    /// At and above the threshold, external reconstruction gets the plane's own
+    /// At and above the threshold, reconstruction gets the plane's own
     /// depth and motion. Omit on spawn or discontinuity.</summary>
     public OverlayQuad TrackTranslation(Vector3 previousCentre,float opacityThreshold=.5f,float reactivity=0)
     {
@@ -229,7 +231,7 @@ public sealed partial class FrameRenderer
                 Quads=sprites,Count=quads.Length,Shader=code,ShaderLength=pixelBytes.Length,
                 Atlas=texels,AtlasWidth=atlasWidth,AtlasHeight=atlasHeight,AtlasRevision=atlasRevision,Hud=overlay };
             var sample=submittedTemporal;
-            sample.Debug=DebugTemporal?1u:0u;
+            sample.Debug=TemporalFlags;
             bool vk=VulkanEffect.Record!=0;
             if(vk && Dx12Effect.Record!=0)
                 throw new InvalidOperationException("Select only one native world pass per renderer.");

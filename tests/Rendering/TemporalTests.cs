@@ -22,6 +22,7 @@ internal static class TemporalTests
 
     public static void Check(int w,int h)
     {
+        TemporalPlaneTests.Check(w,h);
         Edge(w,h);
         var (otherW,otherH)=w==1920 ? (2560,1440) : (1920,1080);
         var pixels=new byte[4*Math.Max(w*h,otherW*otherH)];

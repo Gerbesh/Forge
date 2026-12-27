@@ -142,6 +142,10 @@ pub(super) struct Screen {
     reactive_mask: Option<Image>,
     plane_motion: Option<(Image, Image)>,
     layered_history: bool,
+    // Plane pose and material data belong to the resolved world. HUD-only
+    // recomposition can update the atlas independently of that snapshot.
+    temporal_prefix: Vec<u8>,
+    temporal_atlas: Option<u64>,
     offset: [f32; 2],
     decals: RenderPipeline,
     reactive_decals: RenderPipeline,
@@ -504,6 +508,8 @@ impl Screen {
             reactive_mask: None,
             plane_motion: None,
             layered_history: false,
+            temporal_prefix: Vec::new(),
+            temporal_atlas: None,
             displacement: buffer(
                 device,
                 "Overlay raster displacement",
@@ -713,6 +719,30 @@ impl Gpu {
                 || p.atlas.texture.width() != f.atlas_width.max(1)
                 || p.atlas.texture.height() != f.atlas_height.max(1)
         });
+        let quads = if f.count > 0 {
+            unsafe { std::slice::from_raw_parts(f.quads, f.count as usize * RECORD) }
+        } else {
+            &[]
+        };
+        let reconstruct = native.as_ref().is_some_and(|(_, _, e, _)| e.version >= 2);
+        let builtin = temporal.is_some_and(temporal::Frame::planes);
+        let (planes, mask_requested, motion_requested) = if reconstruct || builtin {
+            plane_prefix(quads)?
+        } else {
+            (0, false, false)
+        };
+        let prefix = &quads[..planes as usize * RECORD];
+        let baked = if builtin { prefix } else { &[] };
+        // An unversioned texture may change without a new instance buffer.
+        let atlas = if f.atlas_width == 0 {
+            Some(0)
+        } else {
+            (f.atlas_revision != 0).then_some(f.atlas_revision)
+        };
+        let same_planes = |s: &Screen| {
+            s.temporal_prefix == baked
+                && (baked.is_empty() || (atlas.is_some() && s.temporal_atlas == atlas))
+        };
         // Offscreen overlay comparisons can use an already resolved frame.
         // Validate before touching compositor resources or the stored history.
         if recompose {
@@ -723,6 +753,7 @@ impl Gpu {
                 .and_then(|s| s.temporal.as_ref());
             if !f.handle.is_null()
                 || native.is_some()
+                || (planes > 0 && !self.screen.as_ref().is_some_and(same_planes))
                 || resize
                 || self.programs.as_ref().is_none_or(|p| p.shader != shader)
                 || !history
@@ -796,13 +827,9 @@ impl Gpu {
                 BufferUsages::STORAGE | BufferUsages::COPY_DST,
             );
         }
-        let quads = if f.count > 0 {
-            let bytes = unsafe { std::slice::from_raw_parts(f.quads, f.count as usize * RECORD) };
-            self.queue.write_buffer(&screen.quads, 0, bytes);
-            bytes
-        } else {
-            &[]
-        };
+        if !quads.is_empty() {
+            self.queue.write_buffer(&screen.quads, 0, quads);
+        }
         // A preview or grade reload may have replaced the world target.
         screen.view = s.output.texture.create_view(&TextureViewDescriptor {
             format: Some(BGRA),
@@ -820,22 +847,25 @@ impl Gpu {
             );
             screen.offset = offset;
         }
-        // Reconstruction consumes the jittered world before built-in TAA. On decline
-        // the temporal pass below still sees the original depth and colour.
-        let reconstruct = native.as_ref().is_some_and(|(_, _, e, _)| e.version >= 2);
         #[cfg(any(windows, target_os = "linux"))]
         let mut generated: Option<TextureView> = None;
         #[cfg(not(any(windows, target_os = "linux")))]
         let generated: Option<TextureView> = None;
-        let (planes, mask_requested, motion_requested) = if reconstruct {
-            plane_prefix(quads)?
-        } else {
-            (0, false, false)
-        };
-        let masked = mask_requested
+        // Holding one jitter phase must not accumulate that sample again.
+        // Changes to the plane prefix invalidate only the TAA result.
+        let reuse_taa = recompose
+            || (self.present_timing.graph.is_none()
+                && screen
+                    .temporal
+                    .as_ref()
+                    .zip(temporal)
+                    .is_some_and(|(h, t)| h.can_reuse(t, src))
+                && same_planes(screen));
+        let native_mask = reconstruct
             && native
                 .as_ref()
                 .is_some_and(|(b, _, e, _)| *b == Backend::Dx12 || e.version == 8);
+        let masked = mask_requested && (builtin || native_mask);
         let tracked = motion_requested && self.motion.is_some() && self.motion_token != 0;
         if tracked
             && screen
@@ -921,6 +951,81 @@ impl Gpu {
                 buffer(&self.device, "Zero raster shift", 16, BufferUsages::UNIFORM),
             ));
         }
+        // A separate input keeps the opaque graph immutable, even when a
+        // native pass declines. Built-in and external TAA share one draw.
+        let draw_planes = |encoder: &mut CommandEncoder| {
+            let (layer, zero) = screen.world_layer.as_ref().unwrap();
+            encoder.copy_texture_to_texture(
+                s.output.texture.as_image_copy(),
+                layer.texture.as_image_copy(),
+                s.output.texture.size(),
+            );
+            if let Some((motion, depth)) = velocities {
+                let pipe = &screen.tracked_decals;
+                let group = bind_planes(pipe, &screen.view, zero, true);
+                for (from, to) in [
+                    (&self.motion.as_ref().unwrap().image, motion),
+                    (&s.depth, depth),
+                ] {
+                    encoder.copy_texture_to_texture(
+                        from.texture.as_image_copy(),
+                        to.texture.as_image_copy(),
+                        from.texture.size(),
+                    );
+                }
+                let mut draw = encoder.begin_render_pass(&RenderPassDescriptor {
+                    label: Some("Tracked world plane motion and depth"),
+                    color_attachments: &[Some(RenderPassColorAttachment {
+                        view: &motion.view,
+                        resolve_target: None,
+                        ops: Operations {
+                            load: LoadOp::Load,
+                            store: StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                        view: &depth.view,
+                        depth_ops: Some(Operations {
+                            load: LoadOp::Load,
+                            store: StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+                draw.set_pipeline(pipe);
+                draw.set_bind_group(0, &group, &[]);
+                draw.draw(0..4, 0..planes);
+            }
+            let pipe = if masked {
+                &screen.reactive_decals
+            } else {
+                &screen.decals
+            };
+            let sprites = bind_planes(pipe, &screen.view, zero, false);
+            let targets = [
+                Some(RenderPassColorAttachment {
+                    view: &layer.view,
+                    resolve_target: None,
+                    ops: Operations {
+                        load: LoadOp::Load,
+                        store: StoreOp::Store,
+                    },
+                }),
+                mask.and_then(|m| m.attachment(Color::TRANSPARENT)),
+            ];
+            let mut draw = encoder.begin_render_pass(&RenderPassDescriptor {
+                label: Some("World planes before reconstruction"),
+                color_attachments: &targets[..if masked { 2 } else { 1 }],
+                ..Default::default()
+            });
+            draw.set_pipeline(pipe);
+            draw.set_bind_group(0, &sprites, &[]);
+            draw.draw(0..4, 0..planes);
+        };
+        if builtin && planes > 0 && (reconstruct || !reuse_taa) {
+            draw_planes(&mut encoder);
+        }
         let mut native = native;
         clock.split(|m| &mut m.setup);
         #[cfg(any(windows, target_os = "linux"))]
@@ -936,7 +1041,7 @@ impl Gpu {
             let result = {
                 let _ = (encoder, writes, texture, view);
                 if let Some((_, _, effect, _)) = native.take() {
-                    effect.status = if temporal.is_some_and(|t| t.debug != 0) {
+                    effect.status = if temporal.is_some_and(temporal::Frame::diagnostic) {
                         0
                     } else {
                         1
@@ -946,7 +1051,7 @@ impl Gpu {
             };
             #[cfg(any(windows, target_os = "linux"))]
             let result = if let Some((backend, wait_us, effect, camera)) = native.take() {
-                if temporal.is_some_and(|t| t.debug != 0) {
+                if temporal.is_some_and(temporal::Frame::diagnostic) {
                     effect.status = 0;
                     None
                 } else if camera.is_some() && s.guides.is_none() {
@@ -986,90 +1091,22 @@ impl Gpu {
                                 end_of_pass_write_index: None,
                             })
                         });
-                        // Copy the opaque scene so a declined dispatch can fall
-                        // back to TAA and draw the original overlays exactly once.
-                        // Both layers use the same jittered projection and depth.
-                        let (texture, view) = if planes > 0 {
-                            let (layer, zero) = screen.world_layer.as_ref().unwrap();
-                            encoder.copy_texture_to_texture(
-                                texture.as_image_copy(),
-                                layer.texture.as_image_copy(),
-                                texture.size(),
-                            );
-                            if let Some((motion, depth)) = velocities {
-                                let pipe = &screen.tracked_decals;
-                                let group = bind_planes(pipe, &screen.view, zero, true);
-                                for (from, to) in [
-                                    (&self.motion.as_ref().unwrap().image, motion),
-                                    (&s.depth, depth),
-                                ] {
-                                    encoder.copy_texture_to_texture(
-                                        from.texture.as_image_copy(),
-                                        to.texture.as_image_copy(),
-                                        from.texture.size(),
-                                    );
-                                }
-                                let mut draw = encoder.begin_render_pass(&RenderPassDescriptor {
-                                    label: Some("Tracked world plane motion and depth"),
-                                    color_attachments: &[Some(RenderPassColorAttachment {
-                                        view: &motion.view,
-                                        resolve_target: None,
-                                        ops: Operations {
-                                            load: LoadOp::Load,
-                                            store: StoreOp::Store,
-                                        },
-                                    })],
-                                    depth_stencil_attachment: Some(
-                                        RenderPassDepthStencilAttachment {
-                                            view: &depth.view,
-                                            depth_ops: Some(Operations {
-                                                load: LoadOp::Load,
-                                                store: StoreOp::Store,
-                                            }),
-                                            stencil_ops: None,
-                                        },
-                                    ),
-                                    ..Default::default()
-                                });
-                                draw.set_pipeline(pipe);
-                                draw.set_bind_group(0, &group, &[]);
-                                draw.draw(0..4, 0..planes);
+                        let (texture, view) = if reconstruct && planes > 0 {
+                            if !builtin {
+                                draw_planes(encoder);
                             }
-                            let pipe = if masked {
-                                &screen.reactive_decals
-                            } else {
-                                &screen.decals
-                            };
-                            let sprites = bind_planes(pipe, &screen.view, zero, false);
-                            let targets = [
-                                Some(RenderPassColorAttachment {
-                                    view: &layer.view,
-                                    resolve_target: None,
-                                    ops: Operations {
-                                        load: LoadOp::Load,
-                                        store: StoreOp::Store,
-                                    },
-                                }),
-                                mask.and_then(|m| m.attachment(Color::TRANSPARENT)),
-                            ];
-                            let mut draw = encoder.begin_render_pass(&RenderPassDescriptor {
-                                label: Some("World planes before reconstruction"),
-                                color_attachments: &targets[..if masked { 2 } else { 1 }],
-                                ..Default::default()
-                            });
-                            draw.set_pipeline(pipe);
-                            draw.set_bind_group(0, &sprites, &[]);
-                            draw.draw(0..4, 0..planes);
+                            let (layer, _) = screen.world_layer.as_ref().unwrap();
                             (&layer.texture, &layer.view)
                         } else {
                             (texture, view)
                         };
+                        let velocities = velocities.filter(|_| reconstruct);
                         pass.run(
                             native::Inputs {
                                 device: &self.device,
                                 queue: &self.queue,
                                 encoder,
-                                mask,
+                                mask: mask.filter(|_| native_mask),
                                 guides: camera.zip(s.guides.as_ref()).map(|(c, g)| (c, &g.0)),
                                 colour: texture,
                                 view,
@@ -1114,17 +1151,19 @@ impl Gpu {
         } else {
             None
         };
-        let first_overlay = if external.is_some() {
+        if external.is_some() {
             screen.layered_history = planes > 0;
+        }
+        let first_overlay = if external.is_some() || builtin {
             planes
         } else {
             0
         };
         let temporal = temporal.filter(|_| external.is_none());
         let temporal_work = temporal.is_some() || screen.temporal.is_some();
-        let mut reused = false;
         let resolved = if let Some(t) = temporal {
             let vectors = &self.motion.as_ref().ok_or("Missing motion vectors")?.image;
+            let tracked = velocities.filter(|_| builtin);
             if screen.temporal.is_none() {
                 let programs = self.scalers.temporal(&self.device)?;
                 screen.temporal = Some(temporal::Reconstruction::new(
@@ -1135,11 +1174,7 @@ impl Gpu {
                 ));
             }
             let history = screen.temporal.as_mut().unwrap();
-            // No world graph was submitted on a retained frame. Reusing the
-            // resolved image avoids repeatedly weighting one jitter phase.
-            reused =
-                recompose || (self.present_timing.graph.is_none() && history.can_reuse(t, src));
-            if reused {
+            if reuse_taa {
                 Some(history.retained(t))
             } else {
                 // Screen timing includes reconstruction, history copies and UI.
@@ -1157,8 +1192,14 @@ impl Gpu {
                     queue: &self.queue,
                     encoder: &mut encoder,
                     surface: s,
-                    colour: &screen.view,
-                    vectors,
+                    colour: if first_overlay > 0 {
+                        &screen.world_layer.as_ref().unwrap().0.view
+                    } else {
+                        &screen.view
+                    },
+                    vectors: tracked.map_or(vectors, |(m, _)| m),
+                    depth: tracked.map_or(&s.depth, |(_, d)| d),
+                    mask: mask.filter(|_| builtin),
                     src,
                     frame: t,
                     start,
@@ -1316,7 +1357,20 @@ impl Gpu {
             o.submitted();
         }
         if let Some(t) = temporal {
-            screen.temporal.as_mut().unwrap().commit(t, reused);
+            let history = screen.temporal.as_mut().unwrap();
+            history.commit(t, reuse_taa);
+            if !reuse_taa {
+                screen.temporal_prefix.clear();
+                screen.temporal_prefix.extend_from_slice(baked);
+                screen.temporal_atlas = atlas;
+                // Rotate only after submission. No readback or per-frame
+                // copy. Never apply an old mask twice after a disappearance.
+                if builtin && masked {
+                    std::mem::swap(&mut history.prior_mask, &mut screen.reactive_mask);
+                } else {
+                    history.prior_mask = None;
+                }
+            }
         }
         #[cfg(any(windows, target_os = "linux"))]
         if reconstruct && external.is_some() {

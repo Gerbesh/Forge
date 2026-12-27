@@ -101,6 +101,12 @@ public sealed partial class FrameRenderer
     /// before compositing HUD and overlays. Does not change the stored colour.</summary>
     public bool DebugTemporal { get; set; }
 
+    /// <summary>Resolve the leading BeforeReconstruction and tracked world
+    /// planes with built-in TAA, including fallback from a declined native pass.
+    /// The remaining overlays and HUD always stay at display resolution.</summary>
+    public bool TemporalWorldPlanes { get; set; }
+    uint TemporalFlags => (DebugTemporal?1u:0u) | (TemporalWorldPlanes?2u:0u);
+
     /// <summary>Number of sampling cycles before holding a stationary
     /// view. Use one cycle for interactive editing. The default is three.</summary>
     public int TemporalCycles

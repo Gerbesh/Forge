@@ -12,9 +12,11 @@ struct Parameters {
     last_shift: vec2f,
     scale: vec2f,
     available: f32,
-    reserved: f32,
+    masks: f32,
 };
 @group(0) @binding(7) var<uniform> params: Parameters;
+@group(0) @binding(8) var reactive: texture_2d<f32>;
+@group(0) @binding(9) var last_reactive: texture_2d<f32>;
 
 @vertex fn vertex(@builtin(vertex_index) i:u32)->@builtin(position) vec4f {
     return vec4f(vec2f(f32(i&2u),f32((i<<1u)&2u))*2.-1.,0.,1.);
@@ -78,6 +80,17 @@ fn visible(p:vec2i,id:u32,z:f32,tolerance:f32,limit:vec2i)->bool {
     }
     if(!good){return vec4f(spatial,.1);}
 
+    // Reject history on both the current effect and the surface it just
+    // uncovered. The prior mask is in the old jittered raster, not output UV.
+    var response=0.;
+    let masks=u32(params.masks);
+    if((masks&1u)!=0u) {
+        response=textureLoad(reactive,at,0).r;
+    }
+    if((masks&2u)!=0u) {
+        let q=clamp(vec2i(floor(old_sample)),vec2i(0),prior_limit);
+        response=max(response,textureLoad(last_reactive,q,0).r);
+    }
     let hist=textureSampleLevel(previous,linear_filter,prev_uv,0.);
     let old=clamp(hist.rgb,low,high);
     let speed=clamp(length(delta)*.22,0.,1.);
@@ -88,5 +101,6 @@ fn visible(p:vec2i,id:u32,z:f32,tolerance:f32,limit:vec2i)->bool {
     let current=mix(spatial,here,.35+.65*quality);
     let count=min(1.+hist.a*10.,mix(8.,3.,speed));
     let weight=clamp((.55+.9*quality)/count,.07,.8);
-    return vec4f(mix(old,current,weight),count*.1);
+    // Responsive pixels should not carry a long history count into later frames.
+    return vec4f(mix(old,current,mix(weight,1.,response)),mix(count,1.,response)*.1);
 }

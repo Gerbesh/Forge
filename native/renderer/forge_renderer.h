@@ -410,7 +410,9 @@ int32_t forge_renderer_present_scaled(const ForgeWindowFrame *frame,
    identifies the submitted motion plane. previous identifies the frame used
    for that motion, or 0 on a cut. Both camera matrices include their own
    raster displacement in scene pixels (right and down positive, +/-0.5).
-   debug=1 shows accepted history as green and rejected samples as red. */
+   debug bit 0 shows accepted history as green and rejected samples as red.
+   Bit 1 includes the marked world plane prefix in built-in TAA, including
+   fallback from external reconstruction. Other bits must be zero. */
 typedef struct {
     uint64_t current, previous;
     float offset[2];

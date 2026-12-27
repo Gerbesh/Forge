@@ -360,6 +360,33 @@ internal static class NativePassTests
                     Require(Math.Abs(Trial(true,0)-zero)<.1,"Stale mask");
                 }
             }
+            // A recorder can decline even after recording commands. Resolve
+            // the same pair through built-in TAA with and without that attempt.
+            void Fallback(byte[] target, bool attached)
+            {
+                SetPass(r,attached,attached);
+                r.TemporalWorldPlanes=true;
+                discard=true;
+                r.ResetMotionHistory();
+                for(int step=0;step<2;step++)
+                {
+                    var q=OverlayQuad.World(0,new(step*.125f,0,-2),new(4,0,0),new(0,-2,0),new(.5f,.2f,0,.6f));
+                    r.Submit(w*67/100,h*67/100,camera);
+                    r.PresentScaled(w,h,0,hud:hud,quads:[q.TrackTranslation(new(0,0,-2),.5f,.8f)]);
+                    r.Capture(target);
+                    if(!attached) continue;
+                    Require(Status()==(supported?NativePassStatus.Declined:NativePassStatus.Unsupported),
+                        "world planes fallback");
+                    if(supported)
+                        Require(seen.Version==2 && ((seen.Flags&8)!=0)==!vk,
+                            "built-in mask leaked into legacy Vulkan ABI");
+                }
+            }
+            Fallback(original,false);
+            Fallback(pixels,true);
+            Require(original.AsSpan().SequenceEqual(pixels),"world planes changed after native decline");
+            r.TemporalWorldPlanes=false;
+            discard=false;
             if(supported && draw!=null)
             {
                 TemporalTests.Edge(w,h,(view,on)=>SetPass(view,on,on));

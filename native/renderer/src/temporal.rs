@@ -11,11 +11,19 @@ pub struct Frame {
 }
 
 impl Frame {
+    pub fn planes(&self) -> bool {
+        self.debug & 2 != 0
+    }
+
+    pub fn diagnostic(&self) -> bool {
+        self.debug & 1 != 0
+    }
+
     pub fn validate(&self, submitted: u64) -> Result<(), String> {
         if self.current == 0
             || self.current != submitted
             || self.previous == self.current
-            || self.debug > 1
+            || self.debug > 3
             || !self.offset.iter().all(|n| n.abs() <= 0.5)
         {
             return Err("Invalid temporal offsets or expired motion plane".into());
@@ -31,6 +39,8 @@ pub(super) struct Inputs<'a> {
     pub surface: &'a super::super::Surface,
     pub colour: &'a TextureView,
     pub vectors: &'a Image,
+    pub depth: &'a Image,
+    pub mask: Option<&'a Image>,
     pub src: (u32, u32),
     pub frame: &'a Frame,
     pub start: Option<RenderPassTimestampWrites<'a>>,
@@ -66,6 +76,7 @@ pub(super) struct Reconstruction {
     history: [Image; 2],
     offset: [f32; 2],
     token: u64,
+    pub prior_mask: Option<Image>,
 }
 
 impl Programs {
@@ -94,6 +105,7 @@ impl Reconstruction {
             programs: programs.clone(),
             offset: [0.; 2],
             token: 0,
+            prior_mask: None,
             params: buffer(
                 device,
                 "Reprojection",
@@ -132,7 +144,7 @@ impl Reconstruction {
     pub fn retained(&self, frame: &Frame) -> (&Image, Option<&RenderPipeline>) {
         (
             &self.history[0],
-            (frame.debug == 1).then_some(&self.programs.debug),
+            frame.diagnostic().then_some(&self.programs.debug),
         )
     }
 
@@ -144,6 +156,8 @@ impl Reconstruction {
             surface,
             colour,
             vectors,
+            depth,
+            mask,
             src,
             frame,
             start,
@@ -158,7 +172,7 @@ impl Reconstruction {
             src.0 as f32 / output.texture.width() as f32,
             src.1 as f32 / output.texture.height() as f32,
             if valid { 1. } else { 0. },
-            0.,
+            f32::from((mask.is_some() as u8) | ((self.prior_mask.is_some() as u8) << 1)),
         ];
         queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&params));
         let group = bind(
@@ -173,6 +187,10 @@ impl Reconstruction {
                 BindingResource::TextureView(&self.visibility.ids.view),
                 BindingResource::TextureView(&self.visibility.depth.view),
                 self.params.as_entire_binding(),
+                // With no mask the shader takes the unmarked path. The source
+                // is a valid, already-bound placeholder on every backend.
+                BindingResource::TextureView(mask.map_or(colour, |m| &m.view)),
+                BindingResource::TextureView(self.prior_mask.as_ref().map_or(colour, |m| &m.view)),
             ],
         );
         {
@@ -193,7 +211,7 @@ impl Reconstruction {
             self.visibility = Visibility::new(device, src);
         }
         for (now, old) in [
-            (&surface.depth, &self.visibility.depth),
+            (depth, &self.visibility.depth),
             (&surface.ids, &self.visibility.ids),
         ] {
             encoder.copy_texture_to_texture(
@@ -202,7 +220,7 @@ impl Reconstruction {
                 now.texture.size(),
             );
         }
-        (output, (frame.debug == 1).then_some(&self.programs.debug))
+        (output, frame.diagnostic().then_some(&self.programs.debug))
     }
 
     // Never expose a failed presentation as the previous frame.
@@ -229,6 +247,11 @@ mod tests {
         };
         assert!(f.validate(12).is_ok());
         assert!(f.validate(8).is_err());
+        f.debug = 3;
+        assert!(f.validate(12).is_ok() && f.planes() && f.diagnostic());
+        f.debug = 4;
+        assert!(f.validate(12).is_err());
+        f.debug = 0;
         f.previous = 12;
         assert!(f.validate(12).is_err());
         f.previous = 11;
