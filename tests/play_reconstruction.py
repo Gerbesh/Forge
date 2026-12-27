@@ -301,6 +301,18 @@ def exercise(work, size, method, module, app_id, resize, reflex, unavailable, ge
         # The adaptive interval may increase above the configured 120 FPS limit.
         assert driver["minimumIntervalUs"]==8334 and driver["driverIntervalUs"]>=8334
         assert driver["timings"] and all(t["ordered"] for t in driver["timings"])
+        periods=[*status["previous"],status["current"]]
+        assert [p["mode"] for p in periods]==["On","Off","On","Off","On"],periods
+        assert all(p["confirmed"] for p in periods),periods
+        samples=[p["simulationToGpu"] for p in periods]
+        assert sum(d["frames"] for d in samples)==driver["frames"]
+        assert any(d["samples"] for d in samples),samples
+        for d in samples:
+            assert 0<=d["samples"]<=d["measured"]<=d["frames"] and d["frames"]>0
+            if d["samples"]:
+                assert 0<d["medianMs"]<=d["p95Ms"]<=d["p99Ms"]
+            else:
+                assert d["medianMs"] is None and d["p95Ms"] is None and d["p99Ms"] is None
         print(size,driver["frames"],"Reflex frames",driver["markers"],"markers",flush=True)
     else:
         assert report["reflex"] is None

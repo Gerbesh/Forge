@@ -61,12 +61,14 @@ internal sealed partial class DirectWindow : IDisposable
     readonly Guid app;
     readonly ReconstructionMethod vendor;
     ReconstructionSettings requested;
-    ReflexSession? latency;
-    ReflexMode? desired, presentedMode;
+    ReflexController? latency;
+    readonly uint latencyInterval;
+    readonly Queue<LatencyPeriod> latencyHistory=new();
+    sealed record LatencyPeriod(string Mode,bool Confirmed,ReflexStatistics SimulationToGpu);
+    ReflexMode? desired;
     ReflexMode enabledMode;
     string reason="";
-    bool sampling, confirmed;
-    int modeFrames;
+    bool sampling;
     const int MaxConfirmationFrames=32;
     int width,height;
     byte[] background=[];
@@ -155,9 +157,9 @@ internal sealed partial class DirectWindow : IDisposable
         {
             enabledMode=mode==ReflexMode.Boost ? mode : ReflexMode.On;
             int fps=args.Int("reflex-limit",0);
-            uint interval=fps==0 ? 0u : (uint)((1_000_000+fps-1)/fps);
+            latencyInterval=fps==0 ? 0u : (uint)((1_000_000+fps-1)/fps);
             if (args.Get("reflex-module") is string library)
-                ReflexSession.TryEnable(r,Path.GetFullPath(library),mode,interval,out latency,out reason);
+                latency=new ReflexController(r,Path.GetFullPath(library));
             else reason="Reflex module missing";
         }
     }
@@ -198,7 +200,7 @@ internal sealed partial class DirectWindow : IDisposable
 
     void DisableLatency(string operation)
     {
-        reason=$"{operation} failed ({latency!.LastError})";
+        reason=$"{operation} failed ({latency!.Reason})";
         latency.Dispose();
         latency=null;
         sampling=false;
@@ -214,7 +216,13 @@ internal sealed partial class DirectWindow : IDisposable
         }
         else if (latency!=null)
         {
-            if (latency.BeginFrame()) sampling=true;
+            if (latency.Active!=null && latency.Active!=desired && latency.Frames>0)
+            {
+                if (!latency.Refresh()) { DisableLatency("Refresh"); return; }
+                if (latencyHistory.Count==16) latencyHistory.Dequeue();
+                latencyHistory.Enqueue(CurrentPeriod());
+            }
+            if (latency.BeginFrame(desired!.Value,latencyInterval)) sampling=true;
             else DisableLatency("BeginFrame");
         }
     }
@@ -230,13 +238,21 @@ internal sealed partial class DirectWindow : IDisposable
     }
 
     internal string LatencyTitle=>latency==null ? (desired!=null ? "   /   Reflex unavailable" : "") :
-        confirmed ? $"   /   Reflex {presentedMode}" :
-        modeFrames<MaxConfirmationFrames ? $"   /   Reflex pending {presentedMode}" :
-        $"   /   Reflex unconfirmed {presentedMode}";
+        latency.Confirmed ? $"   /   Reflex {latency.Active}" :
+        latency.Frames<MaxConfirmationFrames ? $"   /   Reflex pending {latency.Active}" :
+        $"   /   Reflex unconfirmed {latency.Active}";
 
-    internal object? LatencyReport()=>desired==null ? null : new {
-        requested=desired.ToString(), active=latency?.Mode.ToString(), reason, driver=latency?.Report()
-    };
+    LatencyPeriod CurrentPeriod()=>new(latency!.Active.ToString()!,latency.Confirmed,latency.Statistics());
+
+    internal object? LatencyReport()
+    {
+        if (desired==null) return null;
+        if (latency is { InFrame:false } && !latency.Refresh()) DisableLatency("Refresh");
+        return new {
+            requested=desired.ToString(), active=latency?.Active?.ToString(), reason, driver=latency?.Latest,
+            current=latency?.Active!=null ? CurrentPeriod() : null, previous=latencyHistory.ToArray()
+        };
+    }
 
     internal void GetSize(out int w,out int h)
     {
@@ -476,24 +492,7 @@ internal sealed partial class DirectWindow : IDisposable
     }
 
     internal bool Settling=>outstanding>0 || (latency!=null &&
-        (presentedMode!=latency.Mode || (!confirmed && modeFrames<MaxConfirmationFrames)));
-
-    void CheckLatencyMode()
-    {
-        if (latency==null) return;
-        // An accepted configuration can precede driver activation by several frames.
-        // Query on transitions only. Never spin on pause if the driver overrides us.
-        if (presentedMode!=latency.Mode)
-        {
-            presentedMode=latency.Mode;
-            confirmed=false;
-            modeFrames=0;
-        }
-        if (confirmed) return;
-        modeFrames++;
-        if (modeFrames is 1 or 2 or 4 or 8 or 16 or MaxConfirmationFrames || modeFrames%120==0)
-            confirmed=latency.Report().DriverEnabled==(presentedMode!=ReflexMode.Off);
-    }
+        (desired!=latency.Active || (!latency.Confirmed && latency.Frames<MaxConfirmationFrames)));
 
     internal string MenuKey { get; init; }="F2";
     internal string Title { get; private set; }="";
@@ -518,9 +517,7 @@ internal sealed partial class DirectWindow : IDisposable
         pumpMs=0;
         // F8 is processed after Sleep. Only advertise the new mode after
         // presenting a frame that actually started in that mode, even on pause.
-        CheckLatencyMode();
-        if (latency!=null && desired is { } next && next!=latency.Mode &&
-            !latency.TryConfigure(next,latency.MinimumIntervalUs)) DisableLatency("Configure");
+        if (latency!=null && !latency.EndFrame()) DisableLatency("EndFrame");
         if (r.LastIntermediatePresented)
         {
             intermediates++;
