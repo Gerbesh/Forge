@@ -12,7 +12,7 @@ import tempfile
 from window_player_test import CLI, check_png, region, wait, windows
 
 
-def exercise(work, size, method, module, app_id, resize, reflex, unavailable, generation):
+def exercise(work, size, method, module, app_id, resize, reflex, unavailable, generation, rays):
     os.environ["FORGE_QA_RESOLUTION"]=size
     width, height = map(int, size.split("x"))
     project = work / "depot"
@@ -25,6 +25,8 @@ def exercise(work, size, method, module, app_id, resize, reflex, unavailable, ge
     images=project/".forge"/"runner"/cli("doctor")["platform"]/session/"screens"
     args=[*CLI,"play",*options,"--width",str(width),"--height",str(height),"--sound","off",
           "--method",method,"--locale","en","--slow-frames","256"]
+    if rays:
+        args.extend(["--ray-shadows",rays])
     if module:
         args.extend(["--module",str(module.resolve())])
     if app_id:
@@ -134,6 +136,18 @@ def exercise(work, size, method, module, app_id, resize, reflex, unavailable, ge
         report=finish()
     (work/f"{height}.json").write_text(json.dumps(report,indent=2),encoding="utf-8")
     direct=report["reconstruction"]
+    if rays:
+        assert direct["rayShadowsActive"].lower()==rays,direct
+    times=direct["timings"]
+    assert times["firstConfigureMs"]>=0 and times["maxReconfigureMs"]>=0
+    assert 0<=times["gpuResolved"]<=times["gpuRequests"]<=report["frames"]
+    assert times["gpuRequests"]-times["gpuResolved"]<=1
+    if times["gpuRequests"]:
+        rows=report["timeline"]["slowest"]
+        measured=[row for row in rows if row["gpuScreenMs"] is not None]
+        assert measured and all(row["reused"]==(row["gpuWorldMs"] is None) for row in measured)
+        if len(rows)==report["frames"]:
+            assert len(measured)==times["gpuResolved"]
     assert report["width"]==width and report["height"]==height and report["tick"]==96
     assert report["score"]==1 and report["commands"]==2
     assert cli("replay",*options)["matchesHead"]
@@ -179,6 +193,7 @@ if __name__=="__main__":
     parser.add_argument("--method",choices=["off","taa","dlss","dlaa","xess","fsr"],default="fsr")
     parser.add_argument("--app-id")
     parser.add_argument("--resize",action="store_true")
+    parser.add_argument("--ray-shadows",choices=["hard","soft"])
     parser.add_argument("--generation",choices=["on","unavailable"])
     parser.add_argument("--reflex-module",type=Path)
     parser.add_argument("--expect-reflex-unavailable",action="store_true")
@@ -194,4 +209,4 @@ if __name__=="__main__":
     with tempfile.TemporaryDirectory(prefix="Forge direct ") as d:
         for size in ([a.size] if a.size else ["1920x1080","2560x1440"]):
             exercise(a.output.resolve() if a.output else Path(d),size,a.method,a.module,a.app_id,a.resize,
-                     a.reflex_module,a.expect_reflex_unavailable,a.generation)
+                     a.reflex_module,a.expect_reflex_unavailable,a.generation,a.ray_shadows)

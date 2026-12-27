@@ -53,6 +53,9 @@ internal sealed class DirectWindow : IDisposable
     long lastTime;
     int outstanding, fallback, applied, busy, changes, picks, hits;
     bool configured, dirty=true;
+    double firstConfigureMs, maxReconfigureMs;
+    int gpuRequests, gpuResolved;
+    ulong pendingTiming;
     (long Tick,uint Selected,float Angle,float Zoom,Shot Shot) prior;
     ReadOnlyMemory<Vertex>? mesh;
     long movedVertices;
@@ -273,7 +276,11 @@ internal sealed class DirectWindow : IDisposable
         if (configured && control.OutputWidth==view.Width && control.OutputHeight==view.Height) return;
         bool external=requested.Method is not (ReconstructionMethod.Off or ReconstructionMethod.Taa);
         if (external) vendorPreset=requested.Preset;
+        long start=Stopwatch.GetTimestamp();
         control.Select(requested,view.Width,view.Height,external?module:null,external?app:default);
+        double ms=Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+        if (changes==0) firstConfigureMs=ms;
+        else maxReconfigureMs=Math.Max(maxReconfigureMs,ms);
         generator=r.PresentIntermediates && r.Dx12Effect.SupportsPairs ? control.InterpolationProvider : null;
         changes++;
         configured=true;
@@ -335,6 +342,24 @@ internal sealed class DirectWindow : IDisposable
         }
         else r.SubmitTracked(control.RenderWidth,control.RenderHeight,projection);
         activeRays=r.RayShadows==RayShadowMode.Off ? RayShadowMode.Off : FrameRenderer.ActiveRayShadows;
+    }
+
+    // Only poll completed frames. Never wait for a sample or reuse another frame's result.
+    internal void Collect(FrameTimeline trace)
+    {
+        if (pendingTiming==0 || !FrameRenderer.TryReadTiming(out ulong ticket,out var timing)) return;
+        if (ticket!=pendingTiming) throw new InvalidOperationException("Unexpected GPU timing ticket");
+        pendingTiming=0;
+        gpuResolved++;
+        trace.AttachGpu(ticket,timing);
+    }
+
+    internal void Measure(FrameTimeline trace,ulong ticket)
+    {
+        Collect(trace);
+        if (pendingTiming!=0 || !r.TryRequestTiming(ticket)) return;
+        pendingTiming=ticket;
+        gpuRequests++;
     }
 
     internal bool Settling=>outstanding>0 || (latency!=null &&
@@ -412,6 +437,7 @@ internal sealed class DirectWindow : IDisposable
     internal object Report()=>new {
         requested=requested.Method.ToString(), preset=requested.Preset.ToString(), vsyncRequested=sync,
         rayShadowsRequested=r.RayShadows.ToString(), rayShadowsActive=activeRays.ToString(),
+        timings=new { firstConfigureMs, maxReconfigureMs, gpuRequests, gpuResolved },
         generationRequested=r.PresentIntermediates,generator,intermediates,
         pairIntervals= pacedPairs==0 ? null : new {
             count=pacedPairs,minimumUs=minPair,meanUs=(double)pairMicros/pacedPairs,maximumUs=maxPair

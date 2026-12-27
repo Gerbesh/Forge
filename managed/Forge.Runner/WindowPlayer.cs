@@ -227,6 +227,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
                     direct.Submit();
                     reused = FrameRenderer.LastSceneReused;
                     trace?.Mark((int)Phase.World);
+                    if (trace!=null) direct.Measure(trace,(ulong)frames+1);
                     direct.Present(viewport,paused ? 0u : (uint)Math.Min(32000,500000/session.Hz));
                     if (paused && direct.Settling) redraw=true;
                 }
@@ -275,6 +276,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
         // A quit in the same event batch as a pick has no following swap.
         trace?.RestartInterval();
         host.Save();
+        if (trace!=null) direct?.Collect(trace);
         return new { project = project.Id, session.Name, session.Branch, tick = Game.Tick, hash = Game.Hash(),
             score = Game.Score, frames, commands, width, height, screenshots, device = View.Device, audio = sound.Report(),
             reconstruction=direct?.Report(), reflex=direct?.LatencyReport(),
