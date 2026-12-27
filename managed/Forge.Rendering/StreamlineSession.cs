@@ -11,6 +11,17 @@ public readonly record struct StreamlineReport(uint Status, uint Presented, uint
 public sealed partial class FrameRenderer
 {
     ulong previousMotionToken;
+
+    // The ray inputs and the Streamline scene must use the same camera. The
+    // display pass also needs the exact projection, including during DRS.
+    internal Matrix4x4? GuidedProjection(Matrix4x4 view)
+    {
+        if (Dx12Effect.Record==0 || !Dx12Effect.RayGuides) return null;
+        if (submittedRayCamera.View!=view)
+            throw new ArgumentException("Use the submitted RayCamera view.",nameof(view));
+        return submittedRayCamera.Projection;
+    }
+
     internal (ulong Token, ulong Previous, Matrix4x4 Clip, bool Reverse) DisplayHistory =>
         (motionToken, submittedTemporal.Current==0 ? previousMotionToken : submittedTemporal.Previous,
             projection, lastReversedZ);
@@ -182,7 +193,7 @@ public sealed unsafe class StreamlineSession : IDisposable
         if (!(near > 0 && far > near && float.IsFinite(far)) ||
             !Matrix4x4.Invert(view, out var camera) || !Matrix4x4.Invert(clip, out var inverseClip))
             throw new ArgumentException("Invalid camera.");
-        var projection = camera * clip;
+        var projection = renderer.GuidedProjection(view) ?? camera * clip;
         bool reset = previous == 0 || history != previous;
         var toPrev = reset ? Matrix4x4.Identity : inverseClip * prior;
         if (!Matrix4x4.Invert(projection, out var inverse) || !Matrix4x4.Invert(toPrev, out var toCurrent))
@@ -201,7 +212,7 @@ public sealed unsafe class StreamlineSession : IDisposable
         };
     }
 
-    /// <summary>Supply scene-resolution constants for the Streamline DLSS/DLAA
+    /// <summary>Supply scene-resolution constants for Streamline DLSS, DLAA or Ray Reconstruction
     /// recorder after Submit and before the offscreen resolve. The display
     /// pass uses its own grid and the same frame token.</summary>
     public void PrepareScene(FrameRenderer renderer, Matrix4x4 view, float near, float far)

@@ -14,6 +14,9 @@
 #include <sl.h>
 #include <sl_dlss_g.h>
 #include <sl_dlss.h>
+#ifdef FORGE_RAY_RECONSTRUCTION
+#include <sl_dlss_d.h>
+#endif
 #include <memory>
 #include <algorithm>
 #include "forge_reconstruction.h"
@@ -92,6 +95,10 @@ struct Session {
     FUNCTION(slFreeResources);
     FUNCTION(slDLSSGetOptimalSettings);
     FUNCTION(slDLSSSetOptions);
+#ifdef FORGE_RAY_RECONSTRUCTION
+    FUNCTION(slDLSSDGetOptimalSettings);
+    FUNCTION(slDLSSDSetOptions);
+#endif
     FUNCTION(slDLSSGGetState);
     FUNCTION(slDLSSGSetOptions);
     FUNCTION(slPCLSetMarker);
@@ -127,7 +134,11 @@ struct Session {
         sl::Preferences p{};
         p.flags = sl::PreferenceFlags::eDisableCLStateTracking | sl::PreferenceFlags::eUseManualHooking |
                   sl::PreferenceFlags::eUseDXGIFactoryProxy | sl::PreferenceFlags::eUseFrameBasedResourceTagging;
-        sl::Feature features[] = {sl::kFeatureDLSS_G, sl::kFeatureReflex, sl::kFeaturePCL, sl::kFeatureDLSS};
+        sl::Feature features[] = {sl::kFeatureDLSS_G, sl::kFeatureReflex, sl::kFeaturePCL, sl::kFeatureDLSS,
+#ifdef FORGE_RAY_RECONSTRUCTION
+            sl::kFeatureDLSS_RR,
+#endif
+        };
         p.featuresToLoad = features;
         p.numFeaturesToLoad = _countof(features);
         p.engineVersion = "0.4.0";
@@ -171,6 +182,12 @@ struct Session {
             FEATURE(DLSS, slDLSSGetOptimalSettings);
             FEATURE(DLSS, slDLSSSetOptions);
         }
+#ifdef FORGE_RAY_RECONSTRUCTION
+        if (slIsFeatureSupported(sl::kFeatureDLSS_RR, a) == sl::Result::eOk) {
+            FEATURE(DLSS_RR, slDLSSDGetOptimalSettings);
+            FEATURE(DLSS_RR, slDLSSDSetOptions);
+        }
+#endif
 #undef FEATURE
         state();
         if (!report.maximum) throw std::runtime_error("No generated frames supported on this device");

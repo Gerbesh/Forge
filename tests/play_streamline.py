@@ -11,7 +11,7 @@ import tempfile
 from window_player_test import CLI, check_png, wait, windows
 
 
-def run(work, size, module, missing=False):
+def run(work, size, module, guided, missing=False):
     os.environ["FORGE_QA_RESOLUTION"] = size
     w, h = map(int, size.split("x"))
     project = work / "canal"
@@ -28,6 +28,9 @@ def run(work, size, module, missing=False):
             "--sound", "off", "--motion-samples", "3", "--method", "dlaa", "--vsync", "off",
             "--streamline-module", str(library), "--app-id", "2585d5c9-cccb-4c8d-81ab-6e6871ad544a",
             "--frame-generation", "on", "--generated-frames", "1"]
+    if guided:
+        args += ["--ray-reconstruction", "on", "--shading", "deferred", "--reflections", "on",
+                 "--ray-gi", "on", "--gpu-budget-ms", "0.01"]
     if missing:
         from isolated_player import Desktop
         # Invalid options must fail validation before any window or plugin is opened.
@@ -56,12 +59,19 @@ def run(work, size, module, missing=False):
             assert report["reconstruction"]["actual"] == "Taa"
             return
         assert "DLAA" in title() and "FG paused" in title()
+        if guided:
+            expect("DLAA RR")
+            send("F4")
+            expect("DLAA   /")
+            assert "RT reflections" not in title()
+            send("F4")
+            expect("DLAA RR")
         send("F8")
         expect("FG off")
         send("F8")
         expect("FG paused")
         send("F7")
-        expect("DLSS Quality")
+        expect("DLSS Quality RR" if guided else "DLSS Quality")
         send("F6")
         expect("/   TAA ")
         send("F6")
@@ -70,7 +80,7 @@ def run(work, size, module, missing=False):
         new = (2560, 1440) if h == 1080 else (1920, 1080)
         send(("size", *new))
         send("F6")
-        expect("DLSS Quality")
+        expect("DLSS Quality RR" if guided else "DLSS Quality")
         send("F12")
         send("d")
         expect(" TICK 100 ")
@@ -84,6 +94,10 @@ def run(work, size, module, missing=False):
     check_png(Path(report["screenshots"][0]), *new)
     assert report["tick"] == 100 and report["commands"] == 1 and cli("replay", *selection)["matchesHead"]
     assert direct["actual"] == "Dlss" and direct["applied"] > 0 and not direct["fallback"]
+    if guided:
+        assert direct["rayReconstructionActive"] and direct["guidedFrames"] > 0
+        assert direct["reflectionsActive"] and direct["rayIndirectActive"]
+        assert direct["resolutionBudget"]["changes"] > 0 and direct["resolutionBudget"]["lowestPercent"] < 100
     assert direct["intermediates"] == 0 and direct["changes"] >= 5
     assert stream["requested"] and stream["attached"] and not stream["reason"] and not stream["statusFlags"]
     assert 0 < stream["enabledFrames"] < stream["sourceFrames"] == report["frames"]
@@ -96,6 +110,7 @@ if __name__ == "__main__":
     parser.add_argument("--size", choices=["1920x1080", "2560x1440"])
     parser.add_argument("--module", type=Path, required=True)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--ray-reconstruction", action="store_true")
     a = parser.parse_args()
     if not __debug__ or os.name != "nt":
         raise RuntimeError("Enable assertions and run on Windows")
@@ -105,6 +120,6 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="Forge Streamline ") as d:
         folder = a.output.resolve() if a.output else Path(d)
         sizes = [a.size] if a.size else ["1920x1080", "2560x1440"]
-        run(folder, sizes[0], a.module.resolve(), missing=True)
+        run(folder, sizes[0], a.module.resolve(), a.ray_reconstruction, missing=True)
         for size in sizes:
-            run(folder, size, a.module.resolve())
+            run(folder, size, a.module.resolve(), a.ray_reconstruction)

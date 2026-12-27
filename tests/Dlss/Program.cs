@@ -4,9 +4,10 @@ using System.Drawing.Imaging;
 using System.Numerics;
 using System.Text.Json;
 
-if (args is ["--streamline" or "--streamline-foreground",var slModule,var slRoot,var slHeight,var slOutput])
+if (args is ["--streamline" or "--streamline-foreground",var slModule,var slRoot,var slHeight,var slOutput,..] &&
+    (args.Length==5 || args is [..,"--ray-reconstruction"] && args.Length==6))
 {
-    StreamlineChecks.Run(slModule,slRoot,int.Parse(slHeight),slOutput,args[0]=="--streamline-foreground");
+    StreamlineChecks.Run(slModule,slRoot,int.Parse(slHeight),slOutput,args[0]=="--streamline-foreground",args.Length==6);
     return;
 }
 

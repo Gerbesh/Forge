@@ -4,7 +4,7 @@ using System.Text.Json;
 
 internal static class StreamlineChecks
 {
-    internal static void Run(string dll, string root, int h, string output, bool interactive)
+    internal static void Run(string dll, string root, int h, string output, bool interactive, bool guided)
     {
         int w = h * 16 / 9;
         var project = Guid.Parse("2585d5c9-cccb-4c8d-81ab-6e6871ad544a");
@@ -14,7 +14,14 @@ internal static class StreamlineChecks
         {
             using var session = s;
             var r = new FrameRenderer { TemporalReconstruction = true, Dx12SlotWaitMicros = 8000 };
-            FrameRenderer.Prepare(WarmupPipelines.ForwardMotion | WarmupPipelines.Temporal);
+            if (guided)
+            {
+                r.Reflectors = JsonSerializer.Deserialize<Reflector[]>(
+                    File.ReadAllText(Path.Combine(root,"materials/reflections.json")),JsonSerializerOptions.Web)!;
+                r.DeferredLighting = true;
+            }
+            FrameRenderer.Prepare(WarmupPipelines.Temporal | (guided ?
+                WarmupPipelines.DeferredMotion | WarmupPipelines.RayReflections : WarmupPipelines.ForwardMotion));
             session.Attach(form.Handle, 16667);
             var focus = new Vector3(0, 1.3f, 0);
             var offset = new Vector3(7, 17, 24);
@@ -48,17 +55,32 @@ internal static class StreamlineChecks
                     var view = Matrix4x4.CreateLookAt(eye, focus, Vector3.UnitY);
                     session.BeginRender();
                     int vw = i < 80 ? w : w * 7 / 8, vh = i < 80 ? h : h * 7 / 8;
-                    if (i == 30 && !DlssSession.TryEnable(r, dll, project, w, h, DlssMode.Dlaa, out dlss, out var reason))
-                        throw new Exception(reason);
+                    if (i == 30)
+                    {
+                        bool ok = guided
+                            ? DlssSession.TryEnableRayReconstruction(r, dll, project, w, h, DlssMode.Dlaa, out dlss, out var reason)
+                            : DlssSession.TryEnable(r, dll, project, w, h, DlssMode.Dlaa, out dlss, out reason);
+                        if (!ok || dlss!.RayReconstruction != guided) throw new Exception(reason);
+                    }
                     if (i is 60 or 80 && !dlss!.TryConfigure(vw, vh, DlssMode.Quality, out var detail))
                         throw new Exception(detail);
-                    if (i == 95 && dlss!.Range.CanReduce)
+                    if (i is 95 or 103 or 111 && dlss!.Range.CanReduce)
                     {
-                        var reduced = dlss.Range.Scale(90);
+                        var reduced = dlss.Range.Scale(i == 103 ? 100 : 90);
                         if (!dlss.TrySetRenderSize(reduced.Width, reduced.Height)) throw new Exception("Dynamic size");
                     }
+                    if (guided) r.RayCamera = (view, projection);
                     r.Submit(dlss?.RenderWidth ?? w, dlss?.RenderHeight ?? h, view * projection);
                     // Omitting the scene constants must decline just this frame, then recover.
+                    if (guided && i == 31)
+                    {
+                        try
+                        {
+                            session.PrepareScene(r, Matrix4x4.Identity, .1f, 150);
+                            throw new Exception("Accepted mismatched ray camera");
+                        }
+                        catch (ArgumentException) { }
+                    }
                     if (dlss != null && i != 68) session.PrepareScene(r, view, .1f, 150);
                     if (i is >= 40 and < 50)
                         r.PresentScaled(w, h, 0, quads: [
@@ -72,6 +94,16 @@ internal static class StreamlineChecks
                         if (status != (i == 68 ? NativePassStatus.Declined : NativePassStatus.Applied))
                             throw new Exception($"Frame {i}: {status}, {dlss.Statistics}");
                         if (status == NativePassStatus.Applied) nativeFrames++;
+                        if (guided && (!r.Dx12Effect.RayGuides || !FrameRenderer.ActiveRayReflections))
+                            throw new Exception("Lost reflection guides");
+                        if (i >= 86 && (dlss.Statistics.Evaluations != i-79 || dlss.Statistics.Resets != 2))
+                            throw new Exception($"Unexpected scene restart at {i}: {dlss.Statistics}");
+                        if (i == 113)
+                        {
+                            if (!dlss.Statistics.Stage.StartsWith("evaluation", StringComparison.Ordinal))
+                                throw new Exception($"Invalid recorder stage: {dlss.Statistics}");
+                            Console.WriteLine($"RR {guided}, {dlss.InputRange}, {dlss.Statistics}");
+                        }
                     }
                     if (i == 15)
                     {
@@ -101,6 +133,8 @@ internal static class StreamlineChecks
                             if (hud[j + 3] == 0 && (image[j] != scene[j] || image[j+1] != scene[j+1] || image[j+2] != scene[j+2]))
                                 throw new Exception($"Display changed scene at pixel {j/4}");
                         }
+                        if (image.Where((_, j) => j%1024 == 0).Distinct().Count() < 40)
+                            throw new Exception("Empty Streamline image");
                         InterpolationChecks.Save(Path.Combine(output, $"source-{h}-{i}.png"), w, h, image);
                     }
                 }

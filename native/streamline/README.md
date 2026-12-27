@@ -72,6 +72,22 @@ output.Present(renderer, width, height, view, near, far, enabled, premultipliedB
 
 Для DLAA выберите `ReconstructionPreset.Native`. Реконструкция работает на сетке сцены с движением в пикселях и дрожанием проекции. Для вывода используется отдельная сетка без дрожания. Обе получают один номер кадра. Пропущенный `PrepareScene` приводит к отказу от реконструкции данного кадра и обработке через TAA. Смотрите `control.LastFrame` для проверки фактического метода. См. также [руководство NVIDIA по DLSS](https://github.com/NVIDIA-RTX/Streamline/blob/main/docs/ProgrammingGuideDLSS.md).
 
+## Ray Reconstruction в том же окне
+
+Для восстановления отражений соберите вариант с `-RayReconstruction`. Он дополнительно проверяет подписи и копирует `sl.dlss_d.dll` и `nvngx_dlssd.dll`. Пример использует проект `canal` из начала документа.
+
+```powershell
+./native/streamline/Build.ps1 -Sdk .work/streamline-sdk -RayReconstruction -Output .work/sl-rr
+$sl = '.work/sl-rr/ForgeStreamline.dll'
+dotnet out/runner/Forge.Runner.dll play --project canal --session lights --width 1920 --height 1080 --sound off --motion-samples 3 --method dlss --preset quality --streamline-module $sl --app-id $env:FORGE_APP_ID --frame-generation on --vsync off --reflections on --ray-reconstruction on --gpu-budget-ms 12
+python -B tests/streamline.py --module $sl --ray-reconstruction --output .work/sl-rr-inputs
+python -B tests/play_streamline.py --module $sl --ray-reconstruction
+```
+
+В C# задайте `RayReconstruction = true` в `ReconstructionSettings` либо вызовите `DlssSession.TryEnableRayReconstruction`. Активируйте отражающие материалы или рассеянное освещение. Устанавливайте `renderer.RayCamera = (view, projection)` без дрожания до каждого `Submit`. Передавайте ту же матрицу вида в `PrepareScene` и `Present`. Для изменения масштаба используйте `InputRange` и `TrySetRenderSize` перед началом кадра. Размер DLAA остаётся равным размеру вывода.
+
+Для сцены Streamline получает глубину, движение, диффузный и зеркальный цвет, нормали с шероховатостью, расстояние до отражения и при наличии маску прозрачных объектов. Всё это относится к текущему размеру входа. За одну реконструкцию вызывается только одна функция SDK. Режим RR использует `kFeatureDLSS_RR`. F4 переключает отражения вместе с RR. Сверяйте `rayReconstructionActive` и `guidedFrames` отдельно от `streamline.additionalPresents`. Успешная реконструкция сама по себе не подтверждает генерацию промежуточного кадра.
+
 ## Что проверяет тест
 
 В изолированном окне проверяются два разрешения, переходы TAA → DLAA → DLSS Quality, восстановление после пропуска данных камеры, контрольные пиксели UI, совпадение остального кадра со сценой, переход к области окна, отключение, возобновление и разрыв истории. `CaptureDisplay` читает исходный кадр приложения в RGBA8 перед выводом. Интерполированный кадр внутри драйвера этим способом прочитать нельзя.
