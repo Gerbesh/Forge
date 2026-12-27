@@ -71,6 +71,7 @@ class Desktop:
         self.wait = api(kernel, "WaitForSingleObject", w.DWORD, w.HANDLE, w.DWORD)
         self.exit_code = api(kernel, "GetExitCodeProcess", w.BOOL, w.HANDLE, c.POINTER(w.DWORD))
         self.kill = api(kernel, "TerminateProcess", w.BOOL, w.HANDLE, w.UINT)
+        self.suspend = api(kernel, "SuspendThread", w.DWORD, w.HANDLE)
         self.resume = api(kernel, "ResumeThread", w.DWORD, w.HANDLE)
         self.close = api(kernel, "CloseHandle", w.BOOL, w.HANDLE)
         self.init_attrs = api(kernel, "InitializeProcThreadAttributeList", w.BOOL, w.LPVOID, w.DWORD,
@@ -121,12 +122,31 @@ class Desktop:
                 require(self.launch(str(argv[0]), command, None, None, True, flags, self.environment,
                                     str(Path(argv[0]).parent), c.byref(startup), c.byref(info)))
                 cleanup.callback(self.close, info.handle)
-                launching.callback(self.close, info.thread)
+                cleanup.callback(self.close, info.thread)
                 cleanup.callback(self.stop, info)
                 require(self.assign(self.job, info.handle))
                 if self.resume(info.thread) == 0xFFFFFFFF:
                     raise c.WinError(c.get_last_error())
             yield info, output
+
+    def click(self, process, hwnd, xy):
+        # The private desktop can generate WM_MOUSELEAVE as soon as the player
+        # consumes a motion. SDL2 then reports (0,0) for the next button event.
+        # Hold only our test child's own UI thread while posting the batch. No
+        # synchronous cross-process requests or waits in this interval.
+        pid = w.DWORD()
+        tid = self.owner(hwnd, c.byref(pid))
+        if (pid.value, tid) != (process.pid, process.tid):
+            raise RuntimeError("Expected the test player's primary window")
+        if self.suspend(process.thread) == 0xFFFFFFFF:
+            raise c.WinError(c.get_last_error())
+        try:
+            require(self.post(hwnd, 0x200, 0, xy))
+            require(self.post(hwnd, 0x201, 1, xy))
+            require(self.post(hwnd, 0x202, 0, xy))
+        finally:
+            if self.resume(process.thread) == 0xFFFFFFFF:
+                raise c.WinError(c.get_last_error())
 
     def finished(self, process, ms):
         status = self.wait(process.handle, ms)

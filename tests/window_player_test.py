@@ -71,12 +71,8 @@ def windows(args, resolution, *, audio_file=None):
                     raise AssertionError((key, desktop.size(hwnd))) from None
             elif isinstance(key, tuple):
                 xy = key[0] | key[1] << 16
-                # SDL2 reads the position from the last motion. Queue the three
-                # messages together before the private desktop can signal leave.
                 assert window() == hwnd
-                require(desktop.post(hwnd, 0x200, 0, xy))
-                require(desktop.post(hwnd, 0x201, 1, xy))
-                require(desktop.post(hwnd, 0x202, 0, xy))
+                desktop.click(proc, hwnd, xy)
             else:
                 vk, scan = {'d': (68, 0x20), 'g': (71, 0x22), 'x': (88, 0x2d),
                             'z': (90, 0x2c), 'c': (67, 0x2e), 'r': (82, 0x13),
