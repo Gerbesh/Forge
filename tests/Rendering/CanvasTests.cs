@@ -46,9 +46,31 @@ internal static class CanvasTests
                 try { r.PresentCanvas(w,h,background,w-vw+1,y,vw,vh,0); throw new Exception("Invalid viewport accepted"); }
                 catch (ArgumentException) {}
             }
+            r.ProfilePresentation=i<2;
             if (i==0) r.NextPresentationObserver=new(observer,789,0x100000001);
             r.PresentCanvas(w,h,background,x,y,vw,vh,0,revision:i<5?851u:852u,hud:hud);
             Expect(1,0x100000001);
+            if (i<2)
+            {
+                Require(r.LastPresentation is { Acquire:0, Present:0, Pace:0, SlotWait:0, Native:0,
+                    Handoff:0, Resources:0, Setup:>0, Compose:>0, Submit:>0, Temporal:>0 },"canvas timing");
+                var trace=new FrameTimeline(["draw"],2);
+                trace.Start();
+                trace.RecordPresentation(r);
+                trace.RestartInterval();
+                long before=GC.GetAllocatedBytesForCurrentThread();
+                trace.RecordPresentation(r);
+                Require(before==GC.GetAllocatedBytesForCurrentThread(),"presentation allocated");
+                trace.Finish(1);
+                trace.Finish(2);
+                var rows=trace.Report().Slowest;
+                Require(rows.Single(s=>s.Frame==1).PresentationMs?["Submit"]==r.LastPresentation.Value.Submit &&
+                    rows.Single(s=>s.Frame==2).PresentationMs==null,"presentation crossed a frame boundary");
+                try { r.PresentCanvas(w,h,background,-1,y,vw,vh,0); throw new Exception("Invalid viewport accepted"); }
+                catch (ArgumentException) {}
+                Require(r.LastPresentation==null,"stale timing after error");
+            }
+            else Require(r.LastPresentation==null,"timing without opt-in");
             r.CaptureCanvas(actual);
             r.Capture(world);
             Require(world[marker]==255 && world[marker+1]==0 && world[marker+2]==255,"HUD was resampled");

@@ -147,6 +147,7 @@ pub unsafe extern "C" fn forge_renderer_present_canvas(
             wait_us,
             canvas.as_ref(),
             None,
+            markers::Clock::default(),
         )
     }
 }

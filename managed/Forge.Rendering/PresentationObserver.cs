@@ -9,6 +9,15 @@ public enum PresentationBoundary : uint { Submitted, PresentStart, PresentEnd }
 [StructLayout(LayoutKind.Sequential)]
 public readonly record struct PresentationObserver(nint Record,nint Context,ulong FrameId);
 
+/// <summary>CPU wall times in milliseconds, including blocking calls. Each interval
+/// belongs to just one field. Generated pairs include both presents. Handoff and
+/// Submit include queue submission, Native includes the external recorder.</summary>
+[StructLayout(LayoutKind.Sequential)]
+public readonly record struct PresentationTiming(
+    double Lock, double Setup, double Surface, double Resources, double SlotWait,
+    double Handoff, double Native, double Temporal, double Compose, double Acquire,
+    double Submit, double Pace, double Present);
+
 public sealed partial class FrameRenderer
 {
     [DllImport("forge_renderer")]
@@ -16,6 +25,30 @@ public sealed partial class FrameRenderer
         ulong revision,byte* code,int codeLength,byte* foreground,void* parameters,
         TemporalFrame* temporal,NativePass* effect,uint vulkan,uint waitMicros,Canvas* canvas,
         PresentationObserver* observer);
+
+    [DllImport("forge_renderer")]
+    static extern unsafe int forge_renderer_present_profiled(WindowFrame* frame,int worldWidth,int worldHeight,
+        ulong revision,byte* code,int codeLength,byte* foreground,void* parameters,
+        TemporalFrame* temporal,NativePass* effect,uint vulkan,uint waitMicros,Canvas* canvas,
+        PresentationObserver* observer,PresentationTiming* cost);
+
+    /// <summary>Opt in to synchronous CPU phase timings without waiting for GPU queries.</summary>
+    public bool ProfilePresentation { get; set; }
+    public PresentationTiming? LastPresentation { get; private set; }
+
+    unsafe int PresentObserved(WindowFrame* frame,ulong revision,byte* code,int codeLength,
+        byte* foreground,void* parameters,TemporalFrame* temporal,NativePass* effect,
+        uint vulkan,uint waitMicros,Canvas* canvas,PresentationObserver observer)
+    {
+        if (!ProfilePresentation)
+            return forge_renderer_present_marked(frame,Width,Height,revision,code,codeLength,
+                foreground,parameters,temporal,effect,vulkan,waitMicros,canvas,&observer);
+        PresentationTiming timing;
+        int result=forge_renderer_present_profiled(frame,Width,Height,revision,code,codeLength,
+            foreground,parameters,temporal,effect,vulkan,waitMicros,canvas,observer==default?null:&observer,&timing);
+        if (result==0) LastPresentation=timing;
+        return result;
+    }
 
     /// <summary>Consumed once on entry to native presentation. Clear explicitly
     /// if a frame is cancelled or fails managed validation.</summary>

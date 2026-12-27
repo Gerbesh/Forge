@@ -547,6 +547,18 @@ int32_t forge_renderer_present_marked(const ForgeWindowFrame *frame,
         const uint8_t *code, uint32_t length, const uint8_t *foreground, const float params[16],
         const ForgeTemporal *temporal, void *effect, uint32_t vulkan, uint32_t wait_us,
         const ForgeCanvas *canvas, const ForgeFrameObserver *observer);
+/* Synchronous CPU wall times in milliseconds, summed across both images of
+   a generated pair. The observer is optional here. Pass exclusive storage
+   for cost and read it only on success. No GPU wait is added. */
+typedef struct ForgePresentationCost {
+    double lock, setup, surface, resources, slot_wait, handoff, native;
+    double temporal, compose, acquire, submit, pace, present;
+} ForgePresentationCost;
+int32_t forge_renderer_present_profiled(const ForgeWindowFrame *frame,
+        uint32_t world_width, uint32_t world_height, uint64_t hud_revision,
+        const uint8_t *code, uint32_t length, const uint8_t *foreground, const float params[16],
+        const ForgeTemporal *temporal, void *effect, uint32_t vulkan, uint32_t wait_us,
+        const ForgeCanvas *canvas, const ForgeFrameObserver *observer, ForgePresentationCost *cost);
 /* The canvas includes the surrounding UI. The regular capture still
    reads the viewport alone. token is the submitted motion token or 0. */
 int32_t forge_renderer_capture_canvas(uint8_t *bgra, uint32_t width, uint32_t height, uint64_t token);

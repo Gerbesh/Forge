@@ -539,6 +539,7 @@ impl Gpu {
         timing: Option<&mut PairTiming>,
         canvas: Option<&canvas::CanvasFrame>,
         observer: Option<&markers::Observer>,
+        mut clock: markers::Clock<'_>,
     ) -> Result<(), String> {
         let src = self
             .surface
@@ -633,6 +634,7 @@ impl Gpu {
         unsafe {
             screen.prepare_canvas(&self.device, &self.queue, canvas);
         }
+        clock.split(|m| &mut m.setup);
         screen.attach(
             &self.instance,
             &self.adapter,
@@ -640,6 +642,7 @@ impl Gpu {
             f.handle as usize,
             f.sync != 0,
         )?;
+        clock.split(|m| &mut m.surface);
         if !f.hud.is_null() && (hud_revision == 0 || screen.hud_revision != hud_revision) {
             Screen::update_ui(
                 &self.queue,
@@ -694,11 +697,14 @@ impl Gpu {
         #[cfg(not(any(windows, target_os = "linux")))]
         let generated: Option<TextureView> = None;
         let mut native = native;
-        let mut dispatch = |encoder: &mut CommandEncoder,
+        clock.split(|m| &mut m.setup);
+        let mut dispatch = |clock: &mut markers::Clock<'_>,
+                            encoder: &mut CommandEncoder,
                             writes: &mut Option<RenderPassTimestampWrites<'_>>,
                             texture: &Texture,
                             view: &TextureView|
          -> Result<Option<TextureView>, String> {
+            let has_pass = native.is_some();
             #[cfg(not(any(windows, target_os = "linux")))]
             let result = {
                 let _ = (encoder, writes, texture, view);
@@ -737,7 +743,7 @@ impl Gpu {
                     {
                         effect.status = 4;
                         Some(view)
-                    } else if pass.available(wait_us)? {
+                    } else if pass.available(wait_us, clock)? {
                         // A non-retained TAA pass may already have consumed the
                         // first timestamp. Do not send an empty query descriptor.
                         let start = writes.as_mut().and_then(|w| {
@@ -769,6 +775,7 @@ impl Gpu {
                             },
                             effect,
                             &mut generated,
+                            clock,
                         )?
                     } else {
                         effect.status = 2;
@@ -778,14 +785,24 @@ impl Gpu {
             } else {
                 None
             };
+            if has_pass {
+                clock.split(|m| &mut m.resources);
+            }
             Ok(result)
         };
         let mut external = if reconstruct {
-            dispatch(&mut encoder, &mut writes, &s.output.texture, &screen.view)?
+            dispatch(
+                &mut clock,
+                &mut encoder,
+                &mut writes,
+                &s.output.texture,
+                &screen.view,
+            )?
         } else {
             None
         };
         let temporal = temporal.filter(|_| external.is_none());
+        let temporal_work = temporal.is_some() || screen.temporal.is_some();
         let mut reused = false;
         let resolved = if let Some(t) = temporal {
             let vectors = &self.motion.as_ref().ok_or("Missing motion vectors")?.image;
@@ -832,9 +849,13 @@ impl Gpu {
             screen.temporal = None;
             None
         };
+        if temporal_work {
+            clock.split(|m| &mut m.temporal);
+        }
         let colour = resolved.map_or(&screen.view, |r| &r.0.view);
         if !reconstruct {
             external = dispatch(
+                &mut clock,
                 &mut encoder,
                 &mut writes,
                 resolved.map_or(&s.output.texture, |r| &r.0.texture),
@@ -911,6 +932,7 @@ impl Gpu {
             );
             compose(&mut encoder, &target, None);
             screen.composite_canvas(&mut encoder);
+            clock.split(|m| &mut m.compose);
             let image = match screen.acquire(&mut encoder) {
                 Ok(Some(image)) => image,
                 Ok(None) => return Err("Missing intermediate swap chain".into()),
@@ -919,9 +941,12 @@ impl Gpu {
                     return Err(e);
                 }
             };
+            clock.split(|m| &mut m.acquire);
             self.queue.submit([encoder.finish()]);
+            clock.split(|m| &mut m.submit);
             intermediate_start = Some(std::time::Instant::now());
             image.present();
+            clock.split(|m| &mut m.present);
             encoder = self.device.create_command_encoder(&Default::default());
         }
         compose(&mut encoder, &world, writes);
@@ -935,6 +960,7 @@ impl Gpu {
             );
         }
         screen.composite_canvas(&mut encoder);
+        clock.split(|m| &mut m.compose);
         let swap = match screen.acquire(&mut encoder) {
             Ok(image) => image,
             Err(e) => {
@@ -942,10 +968,15 @@ impl Gpu {
                 return Err(e);
             }
         };
+        if swap.is_some() {
+            clock.split(|m| &mut m.acquire);
+        }
         let sample = self
             .present_timing
             .resolve(&self.device, self.timing.as_ref(), &mut encoder);
+        clock.split(|m| &mut m.compose);
         self.queue.submit([encoder.finish()]);
+        clock.split(|m| &mut m.submit);
         if let Some(o) = observer {
             o.submitted();
         }
@@ -959,6 +990,7 @@ impl Gpu {
         if let Some(data) = sample {
             self.present_timing.map(data);
         }
+        clock.split(|m| &mut m.compose);
         if let Some(image) = swap {
             if let (Some(start), Some(pair)) = (intermediate_start, timing) {
                 // Both command buffers have already gone to the GPU. Account for
@@ -967,6 +999,7 @@ impl Gpu {
                 if let Some(remaining) = gap.checked_sub(start.elapsed()) {
                     std::thread::sleep(remaining);
                 }
+                clock.split(|m| &mut m.pace);
                 pair.measured_us = start.elapsed().as_micros().min(u32::MAX.into()) as u32;
             }
             if let Some(o) = observer {
@@ -976,6 +1009,7 @@ impl Gpu {
             if let Some(o) = observer {
                 o.present_end();
             }
+            clock.split(|m| &mut m.present);
         }
         self.submitted = false;
         Ok(())
@@ -1076,6 +1110,7 @@ pub unsafe extern "C" fn forge_renderer_present(frame: *const Frame) -> i32 {
             None,
             None,
             None,
+            markers::Clock::default(),
         )
     })
 }
@@ -1095,6 +1130,7 @@ pub unsafe extern "C" fn forge_renderer_present_hud(frame: *const Frame, revisio
             None,
             None,
             None,
+            markers::Clock::default(),
         )
     })
 }
@@ -1243,6 +1279,7 @@ pub unsafe extern "C" fn forge_renderer_present_dx12_wait(
             wait_us,
             None,
             None,
+            markers::Clock::default(),
         )
     }
 }
@@ -1336,6 +1373,7 @@ pub unsafe extern "C" fn forge_renderer_present_vulkan_wait(
             wait_us,
             None,
             None,
+            markers::Clock::default(),
         )
     }
 }
@@ -1361,8 +1399,10 @@ unsafe fn present_native(
     wait_us: u32,
     canvas: Option<&canvas::CanvasFrame>,
     observer: Option<&markers::Observer>,
+    mut clock: markers::Clock<'_>,
 ) -> i32 {
     call(|gpu| unsafe {
+        clock.split(|m| &mut m.lock);
         let (native, timing) = match effect.as_ref() {
             None => (None, None),
             Some(e) if e.record.is_none() || (e.version >= 2 && temporal.is_null()) => {
@@ -1414,6 +1454,7 @@ unsafe fn present_native(
                 timing,
                 canvas,
                 observer,
+                clock,
             );
         }
         if code_len == 0
@@ -1447,6 +1488,7 @@ unsafe fn present_native(
             timing,
             canvas,
             observer,
+            clock,
         )
     })
 }

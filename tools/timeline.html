@@ -46,6 +46,10 @@ select{max-width:100%}#run{max-width:min(86vw,580px)}label{display:grid;gap:4px}
 .track i{display:block;height:100%}
 .chart{margin:20px 0 14px;display:grid;gap:8px}
 .key{display:grid;grid-template-columns:minmax(90px,1fr) 1.4fr 95px;font-size:14px}
+#presentation{margin:14px 0;padding:12px 14px;background:#eff6f6;border-radius:10px}
+#presentation summary{cursor:pointer;color:#115e58;font-weight:600;line-height:1.55}
+#presentation .chart{margin:14px 0 0}
+#presentation .key{grid-template-columns:1.5fr 1fr 95px;font-size:13px}
 .key span:first-child{overflow-wrap:anywhere}.key b{text-align:right;font-weight:600}
 #wall{font-size:26px;color:#0a7065}
 .line{border-top:1px solid #e1e6e9;margin-top:16px;padding-top:12px}
@@ -107,6 +111,11 @@ footer{padding:16px 0}#detail{overflow-wrap:anywhere}
 <div class="row"><h2 id="number"></h2><b id="wall"></b></div>
 <p id="tick"></p>
 <div id="phases" class="chart"></div>
+<details id="presentation" hidden>
+<summary id="largest"></summary>
+<div id="costs" class="chart"></div>
+<p>Время CPU с учётом ожиданий. Два изображения пары FSR учитываются вместе. Столбцы показывают долю измеренного времени вывода.</p>
+</details>
 <h2 class="line">Среда выполнения</h2>
 <div class="runtime">
 <div><small>Паузы GC</small><b id="gc"></b></div>
@@ -140,7 +149,27 @@ function bar(p,scale) {
   }
   return box;
 }
+const labels={GpuPoll:'Запрос меток GPU',Lock:'Вход в рендерер',Setup:'Подготовка кадра',
+  Surface:'Настройка окна',Resources:'Ресурсы модуля',SlotWait:'Ожидание слота',
+  Handoff:'Передача в модуль',Native:'Вызов модуля',Temporal:'Встроенное TAA',
+  Compose:'Сборка изображения',Acquire:'Получение буфера окна',Submit:'Отправка команд',
+  Pace:'Интервал пары FSR',Present:'Показ изображения'};
+function presentation(r){
+  const costs=Object.entries(r.presentationMs??{}).filter(([,n])=>n>0).sort((a,b)=>b[1]-a[1]);
+  el('presentation').hidden=!costs.length;
+  el('costs').replaceChildren();
+  if(!costs.length)return;
+  const total=costs.reduce((sum,[,n])=>sum+n,0);
+  costs.forEach(([key,n],i)=>{
+    const line=make('div'),name=Object.hasOwn(labels,key)?labels[key]:key;
+    if(!i)put('largest','Вывод кадра · '+name+' · '+ms(n));
+    line.className='key';line.title=key;
+    line.append(make('span',name),bar([[key,n,i===0?2:0]],total),make('b',ms(n)));
+    el('costs').append(line);
+  });
+}
 function choose(r){
+  presentation(r);
   target=r.frame;
   for(const b of el('list').children)b.setAttribute('aria-pressed',String(+b.dataset.frame===target));
   put('number','Кадр № '+fmt(r.frame,0));put('wall',ms(r.wallMs));

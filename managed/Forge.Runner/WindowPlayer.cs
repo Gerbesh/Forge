@@ -228,8 +228,8 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
                     direct.Submit();
                     reused = FrameRenderer.LastSceneReused;
                     trace?.Mark((int)Phase.World);
-                    if (trace!=null) direct.Measure(trace,(ulong)frames+1);
-                    direct.Present(viewport,paused ? 0u : (uint)Math.Min(32000,500000/session.Hz));
+                    direct.Present(viewport,paused ? 0u : (uint)Math.Min(32000,500000/session.Hz),
+                        trace,(ulong)frames+1);
                     if (paused && direct.Settling) redraw=true;
                 }
                 else

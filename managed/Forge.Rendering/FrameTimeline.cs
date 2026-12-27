@@ -10,7 +10,11 @@ public sealed record SlowFrame(
     long Frame, long? Tick, double StartMs, double WallMs,
     Dictionary<string, double> PhasesMs, double UnmarkedMs,
     long AllocatedBytes, double GcPauseMs, int Gen0, int Gen1, int Gen2, double JitMs,
-    bool? Reused, double? GpuWorldMs, double? GpuScreenMs);
+    bool? Reused, double? GpuWorldMs, double? GpuScreenMs)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, double>? PresentationMs { get; init; }
+}
 
 public sealed record FrameTimelineReport(
     long Frames, double ElapsedMs, double BudgetMs, long OverBudget, long Over33, long Over50,
@@ -42,7 +46,28 @@ public sealed partial class FrameTimeline
         public Counts Before, After;
         public bool? Reused;
         public double? World, Screen;
+        public (PresentationTiming Cost, double Poll)? Presentation;
     }
+
+    (PresentationTiming Cost, double Poll)? presentation;
+
+    /// <summary>Record CPU presentation work inside the current frame. The optional
+    /// poll duration covers retrieval and requests of asynchronous GPU timestamps.</summary>
+    public void RecordPresentation(FrameRenderer renderer, double pollMs = 0)
+    {
+        CheckThread();
+        if (presentation.HasValue) throw new InvalidOperationException("Already recorded a presentation");
+        if (!double.IsFinite(pollMs) || pollMs < 0) throw new ArgumentOutOfRangeException(nameof(pollMs));
+        presentation = (renderer.LastPresentation ?? throw new InvalidOperationException("Missing presentation timing"), pollMs);
+    }
+
+    static Dictionary<string, double> Breakdown(PresentationTiming c, double poll) => new()
+    {
+        ["GpuPoll"] = poll, ["Lock"] = c.Lock, ["Setup"] = c.Setup, ["Surface"] = c.Surface,
+        ["Resources"] = c.Resources, ["SlotWait"] = c.SlotWait, ["Handoff"] = c.Handoff,
+        ["Native"] = c.Native, ["Temporal"] = c.Temporal, ["Compose"] = c.Compose,
+        ["Acquire"] = c.Acquire, ["Submit"] = c.Submit, ["Pace"] = c.Pace, ["Present"] = c.Present
+    };
 
     readonly string[] names;
     readonly long[] phases, totals, saved;
@@ -87,6 +112,7 @@ public sealed partial class FrameTimeline
     {
         CheckThread();
         DiscardPick();
+        presentation = null;
         Array.Clear(phases);
         previous = Counts.Read();
         begin = last = Stopwatch.GetTimestamp();
@@ -135,7 +161,7 @@ public sealed partial class FrameTimeline
             {
                 Frame = frames, Tick = tick, Start = elapsed, Duration = ticks,
                 Before = previous, After = after, Remaining = now - last,
-                Reused = reused, World = gpuWorldMs
+                Reused = reused, World = gpuWorldMs, Presentation = presentation
             };
             phases.CopyTo(saved, index * names.Length);
             if (used == entries.Length)
@@ -145,6 +171,7 @@ public sealed partial class FrameTimeline
                     if (entries[i].Duration < entries[shortest].Duration) shortest = i;
             }
         }
+        presentation = null;
         for (int i = 0; i < phases.Length; i++)
         {
             totals[i] += phases[i];
@@ -215,7 +242,8 @@ public sealed partial class FrameTimeline
             var b = e.After;
             rows[i] = new(e.Frame, e.Tick, Ms(e.Start), Ms(e.Duration), Breakdown(saved, i * names.Length),
                 Ms(e.Remaining), b.Bytes - a.Bytes, RuntimeMs(b.Paused - a.Paused), b.Gen0 - a.Gen0,
-                b.Gen1 - a.Gen1, b.Gen2 - a.Gen2, RuntimeMs(b.Jit - a.Jit), e.Reused, e.World, e.Screen);
+                b.Gen1 - a.Gen1, b.Gen2 - a.Gen2, RuntimeMs(b.Jit - a.Jit), e.Reused, e.World, e.Screen)
+            { PresentationMs = e.Presentation is { } p ? Breakdown(p.Cost, p.Poll) : null };
         }
         return new(frames, Ms(elapsed), budgetMs, overBudget, over33, over50,
             Breakdown(totals, 0), Ms(unmarked), allocated, RuntimeMs(paused), RuntimeMs(jit),

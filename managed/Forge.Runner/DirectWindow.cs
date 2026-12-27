@@ -376,7 +376,7 @@ internal sealed class DirectWindow : IDisposable
         trace.AttachGpu(ticket,timing);
     }
 
-    internal void Measure(FrameTimeline trace,ulong ticket)
+    void Measure(FrameTimeline trace,ulong ticket)
     {
         Collect(trace);
         if (pendingTiming!=0 || !r.TryRequestTiming(ticket)) return;
@@ -405,11 +405,20 @@ internal sealed class DirectWindow : IDisposable
     }
 
     internal string Title { get; private set; }="";
-    internal void Present(UiRect view,uint gapMicros)
+    internal void Present(UiRect view,uint gapMicros,FrameTimeline? trace,ulong ticket)
     {
+        r.ProfilePresentation=trace!=null;
+        double poll=0;
+        if (trace!=null)
+        {
+            long start=Stopwatch.GetTimestamp();
+            Measure(trace,ticket);
+            poll=Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+        }
         r.PairIntervalMicros=gapMicros;
         r.PresentCanvas(width,height,background,view.X,view.Y,view.Width,view.Height,handle,
             sync:sync,revision:revision);
+        trace?.RecordPresentation(r,poll);
         // F8 is processed after Sleep. Only advertise the new mode after
         // presenting a frame that actually started in that mode, even on pause.
         CheckLatencyMode();

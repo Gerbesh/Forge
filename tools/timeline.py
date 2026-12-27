@@ -44,6 +44,11 @@ def validate(trace):
         require(row["reused"] is None or type(row["reused"]) is bool)
         require(all(row[k] is None or number(row[k]) for k in ("gpuWorldMs", "gpuScreenMs")))
         require(not row["reused"] or row["gpuWorldMs"] is None)
+        if "presentationMs" in row:
+            costs = row["presentationMs"]
+            require(type(costs) is dict and 1 <= len(costs) <= 64)
+            require(all(k.strip() and number(v) for k, v in costs.items()))
+            require(sum(costs.values()) <= duration + .001)
     end = 0
     for row in sorted(rows, key=lambda x: x["frame"]):
         require(row["startMs"] + 1e-6 >= end)

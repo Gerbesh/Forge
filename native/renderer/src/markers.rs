@@ -75,6 +75,98 @@ pub unsafe extern "C" fn forge_renderer_present_marked(
             wait_us,
             canvas.as_ref(),
             Some(o),
+            Clock::default(),
+        )
+    }
+}
+
+/// Non-overlapping CPU wall times in milliseconds, summed for both images of a pair.
+#[derive(Default)]
+#[repr(C)]
+pub struct Cost {
+    pub(super) lock: f64,
+    pub(super) setup: f64,
+    pub(super) surface: f64,
+    pub(super) resources: f64,
+    pub(super) slot_wait: f64,
+    pub(super) handoff: f64,
+    pub(super) native: f64,
+    pub(super) temporal: f64,
+    pub(super) compose: f64,
+    pub(super) acquire: f64,
+    pub(super) submit: f64,
+    pub(super) pace: f64,
+    pub(super) present: f64,
+}
+
+#[derive(Default)]
+pub(super) struct Clock<'a>(Option<(&'a mut Cost, std::time::Instant)>);
+
+impl<'a> Clock<'a> {
+    fn new(cost: &'a mut Cost) -> Self {
+        *cost = Cost::default();
+        Self(Some((cost, std::time::Instant::now())))
+    }
+
+    #[inline]
+    pub(super) fn split(&mut self, field: fn(&mut Cost) -> &mut f64) {
+        if let Some((cost, last)) = &mut self.0 {
+            let now = std::time::Instant::now();
+            *field(cost) += now.duration_since(*last).as_secs_f64() * 1000.0;
+            *last = now;
+        }
+    }
+}
+
+/// # Safety
+/// Follows present_marked. The observer is optional. Supply exclusive writable
+/// storage for one Cost. Read it only on successful return.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn forge_renderer_present_profiled(
+    frame: *const Frame,
+    source_width: u32,
+    source_height: u32,
+    revision: u64,
+    code: *const u8,
+    code_len: u32,
+    front: *const u8,
+    params: *const f32,
+    temporal: *const temporal::Frame,
+    effect: *mut NativeEffect,
+    vulkan: u32,
+    wait_us: u32,
+    canvas: *const canvas::CanvasFrame,
+    observer: *const Observer,
+    cost: *mut Cost,
+) -> i32 {
+    let Some(cost) = (unsafe { cost.as_mut() }) else {
+        return call(|_| Err("Missing presentation timing output".into()));
+    };
+    let observer = unsafe { observer.as_ref() };
+    if observer.is_some_and(|o| o.record.is_none() || o.id == 0) || vulkan > 1 {
+        return call(|_| Err("Invalid frame observer or backend".into()));
+    }
+    unsafe {
+        present_native(
+            frame,
+            source_width,
+            source_height,
+            revision,
+            code,
+            code_len,
+            front,
+            params,
+            temporal,
+            effect,
+            if vulkan != 0 {
+                Backend::Vulkan
+            } else {
+                Backend::Dx12
+            },
+            wait_us,
+            canvas.as_ref(),
+            observer,
+            Clock::new(cost),
         )
     }
 }

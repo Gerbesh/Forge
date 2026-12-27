@@ -81,12 +81,19 @@ impl NativePass {
             history: None,
         })
     }
-    pub(super) fn available(&mut self, wait_us: u32) -> Result<bool, String> {
-        match &mut self.recorder {
+    pub(super) fn available(
+        &mut self,
+        wait_us: u32,
+        clock: &mut markers::Clock<'_>,
+    ) -> Result<bool, String> {
+        clock.split(|m| &mut m.resources);
+        let result = match &mut self.recorder {
             #[cfg(windows)]
             Recorder::Dx12(p) => p.available(wait_us),
             Recorder::Vulkan(p) => p.available(wait_us),
-        }
+        };
+        clock.split(|m| &mut m.slot_wait);
+        result
     }
     #[cfg(windows)]
     pub(super) fn try_drain_dx12(&mut self) -> Result<bool, String> {
@@ -150,6 +157,7 @@ impl NativePass {
         mut input: Inputs<'_>,
         effect: &mut NativeEffect,
         generated: &mut Option<TextureView>,
+        clock: &mut markers::Clock<'_>,
     ) -> Result<Option<TextureView>, String> {
         let device = input.device;
         let dst = input.dst;
@@ -250,7 +258,9 @@ impl NativePass {
             });
         }
         let before = std::mem::replace(encoder, device.create_command_encoder(&Default::default()));
+        clock.split(|m| &mut m.resources);
         queue.submit([before.finish()]);
+        clock.split(|m| &mut m.handoff);
 
         effect.status = 0;
         let accepted = match &mut self.recorder {
@@ -258,6 +268,7 @@ impl NativePass {
             Recorder::Dx12(p) => p.record(&input, prior, output, middle, effect)?,
             Recorder::Vulkan(p) => p.record(&input, prior, output, effect)?,
         };
+        clock.split(|m| &mut m.native);
         if let Some(history) = self.history.as_mut() {
             history.token = 0;
             if accepted {

@@ -194,8 +194,15 @@ def exercise(work, size, method, module, app_id, resize, reflex, unavailable, ge
     assert times["firstConfigureMs"]>=0 and times["maxReconfigureMs"]>=0
     assert 0<=times["gpuResolved"]<=times["gpuRequests"]<=report["frames"]
     assert times["gpuRequests"]-times["gpuResolved"]<=1
+    rows=report["timeline"]["slowest"]
+    for row in rows:
+        cost=row["presentationMs"]
+        assert all(v>=0 for v in cost.values()) and sum(cost.values())<=row["phasesMs"]["Composite"]+.001,row
+        assert cost["Submit"]>0 and cost["Acquire"]>0 and cost["Present"]>0,row
+        assert direct["generator"] or cost["Pace"]==0,row
+    if len(rows)==report["frames"] and direct["applied"]:
+        assert any(row["presentationMs"]["Handoff"]>0 and row["presentationMs"]["Native"]>0 for row in rows)
     if times["gpuRequests"]:
-        rows=report["timeline"]["slowest"]
         measured=[row for row in rows if row["gpuScreenMs"] is not None]
         assert measured and all(row["reused"]==(row["gpuWorldMs"] is None) for row in measured)
         if len(rows)==report["frames"]:
