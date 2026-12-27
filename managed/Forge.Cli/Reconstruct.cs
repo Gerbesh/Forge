@@ -50,8 +50,8 @@ internal static class Reconstruct
             throw new ArgumentException("Expected direct --method and --ray-reconstruction on|off");
         if (args.Get("ray-reconstruction")=="on" &&
             (args.Get("method") is not ("dlss" or "dlaa") || args.Get("reflections")!="on" ||
-             args.Has("streamline-module") || args.Has("gpu-budget-ms")))
-            throw new ArgumentException("Ray reconstruction requires standalone --method dlss|dlaa --reflections on without a dynamic budget");
+             args.Has("streamline-module")))
+            throw new ArgumentException("Ray reconstruction requires standalone --method dlss|dlaa --reflections on");
         if(args.Has("ray-ao") && (!args.Has("method") || args.Get("ray-ao") is not ("on" or "off")))
             throw new ArgumentException("Expected direct --method and --ray-ao on|off");
         if(args.Has("ray-gi") && (!args.Has("method") || args.Get("ray-gi") is not ("on" or "off")))

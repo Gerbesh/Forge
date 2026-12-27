@@ -15,16 +15,19 @@ public readonly record struct GraphicsProfile(ReconstructionSettings Mode, RayLi
     public bool IsValid => Mode.IsValid && Enum.IsDefined(Light.Shadows) &&
         (!Mode.RayReconstruction || Light.Reflections);
 
+    // Keep the original API callable. Input scaling now follows the session range.
+    public GraphicsProfile Resolve(ReconstructionCatalog catalog, bool rayTracing, bool hasReflectors,
+        bool fixedResolution) => Resolve(catalog,rayTracing,hasReflectors);
+
     /// <summary>Keep the original choice on disk when hardware, content, resolution
     /// or modules change. First drop reflection guides, then try the same provider
     /// at Quality or another supported preset. Otherwise use built-in TAA.</summary>
-    public GraphicsProfile Resolve(ReconstructionCatalog catalog, bool rayTracing, bool hasReflectors,
-        bool fixedResolution)
+    public GraphicsProfile Resolve(ReconstructionCatalog catalog, bool rayTracing, bool hasReflectors)
     {
         if (!IsValid) throw new InvalidOperationException("Invalid graphics preferences");
         var light=rayTracing ? Light with { Reflections=Light.Reflections && hasReflectors } : default;
         var mode=Mode;
-        if (mode.RayReconstruction && (!light.Reflections || !fixedResolution || !catalog.Supports(mode)))
+        if (mode.RayReconstruction && (!light.Reflections || !catalog.Supports(mode)))
             mode=mode with { RayReconstruction=false };
         if (catalog.Supports(mode)) return new(mode,light);
         var quality=new ReconstructionSettings(mode.Method,ReconstructionPreset.Quality);

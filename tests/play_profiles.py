@@ -120,7 +120,7 @@ def run(work, guided, ordinary, modules):
     for name, size, module, label, adjusted in [
         ("otherresolution", qhd, guided, "DLAA RR", False),
         ("ordinary", fhd, ordinary, "DLAA   /", True),
-        ("dynamic", qhd, guided, "DLAA   /", True),
+        ("dynamic", qhd, guided, "DLAA RR", False),
         ("missing", fhd, work / "absent.dll", "/   TAA ", True),
         ("recovered", qhd, guided, "DLAA RR", False),
     ]:

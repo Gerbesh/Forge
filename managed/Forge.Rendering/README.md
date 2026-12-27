@@ -439,7 +439,7 @@ if (catalog.Supports(choice))
 if (GraphicsProfile.Read(directory, out var saved) == GraphicsProfileStatus.Loaded)
 {
     var current = saved.Resolve(catalog, FrameRenderer.SupportsRayShadows,
-        hasReflectors: materials.Length > 0, fixedResolution: !dynamicResolution);
+        hasReflectors: materials.Length > 0);
     // Примените current.Light к сцене и current.Mode через modules.Select.
 }
 ```

@@ -31,14 +31,14 @@ internal sealed class GraphicsProfileSlot
         pending=null;
     }
 
-    internal GraphicsProfile? Restore(ReconstructionCatalog catalog,bool rays,bool reflectors,bool fixedResolution)
+    internal GraphicsProfile? Restore(ReconstructionCatalog catalog,bool rays,bool reflectors)
     {
         var result=reading.GetAwaiter().GetResult();
         loaded=result.Status;
         if (loaded!=GraphicsProfileStatus.Loaded) return null;
         saved=result.Value;
         if (skipped) return null;
-        var current=result.Value.Resolve(catalog,rays,reflectors,fixedResolution);
+        var current=result.Value.Resolve(catalog,rays,reflectors);
         restored=true;
         var original=result.Value;
         adjusted=current!=original;

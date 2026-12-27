@@ -31,7 +31,6 @@ def run(root, work, size, locale, missing=False, guided=None, budget=False):
     if budget:
         args += ["--gpu-budget-ms", "12"]
     ray_test = guided is not None and not missing
-    rr = ray_test and not budget
     if not missing:
         args += ["--fsr-module", str(root / "fsr/ForgeFsr.dll"), "--xess-module", str(root / "xess/ForgeXess.dll")]
 
@@ -92,15 +91,15 @@ def run(root, work, size, locale, missing=False, guided=None, budget=False):
                     click(x,y)
                 capture("selected")
             click(1320, 668)
-            expect("DLSS Quality RR" if rr else "DLSS Quality")
+            expect("DLSS Quality RR" if ray_test else "DLSS Quality")
             if ray_test:
                 assert all(label in title() for label in ["RT Soft", "RTAO", "RTGI", "RT reflections"])
-                assert ("Quality RR" in title()) == rr
+                assert "Quality RR" in title()
                 capture("lighting")
                 click(1150,118)
             click(1160, 441)
             click(1320, 668)
-            expect("/   DLAA RR " if rr else "/   DLAA ")
+            expect("/   DLAA RR " if ray_test else "/   DLAA ")
             capture("dlaa")
             if ray_test:
                 click(1320,118)
@@ -150,9 +149,9 @@ def run(root, work, size, locale, missing=False, guided=None, budget=False):
     assert menu["edits"] == (0 if missing else 5 if ray_test else 4)
     if ray_test:
         assert menu["rays"] and menu["hasReflectors"] and menu["fixedResolution"] != budget
-        assert len(menu["guided"]) == (5 if rr else 0)
+        assert len(menu["guided"]) == 5
         assert all(o["state"] == "Ready" for o in menu["guided"])
-        assert (direct["guidedFrames"] > 0) == rr
+        assert direct["guidedFrames"] > 0
         assert direct["rayAmbientActive"] and direct["rayIndirectActive"] and direct["rayShadowsActive"]=="Soft"
         assert not direct["reflectionsRequested"] and not direct["rayReconstructionRequested"]
     else:

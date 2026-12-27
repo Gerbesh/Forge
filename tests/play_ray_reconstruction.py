@@ -44,7 +44,8 @@ def run(root, module, size):
     assert sum(abs(x-y) > 2 for x, y in zip(*water)) > 1000
 
     args = [*CLI, "play", *common, "--sound", "off", "--session", "guided", "--locale", "en",
-            "--ray-reconstruction", "on", "--background-dlss", "on", "--motion-samples", "3"]
+            "--ray-reconstruction", "on", "--background-dlss", "on", "--motion-samples", "3",
+            "--gpu-budget-ms", "0.01"]  # Force reductions using actual GPU samples.
     with windows(args, size) as (send, title, finish):
         def expect(text):
             try:
@@ -69,6 +70,9 @@ def run(root, module, size):
     assert r["rayReconstructionActive"] and r["rayReconstructionRequested"]
     assert r["reflectionsActive"] and r["rayShadowsActive"] == "Soft"
     assert 20 < r["guidedFrames"] < r["applied"] and r["actual"] == "Dlss", r
+    budget = r["resolutionBudget"]
+    assert budget["active"] and budget["samples"] > 0 and budget["changes"] > 0, budget
+    assert budget["lowestPercent"] < 100 and r["sourceWidth"] < budget["limits"]["optimalWidth"], r
     assert report["commands"] == 1 and report["tick"] == 100
     assert len(report["screenshots"]) == 1
     check_png(Path(report["screenshots"][0]), w, h)

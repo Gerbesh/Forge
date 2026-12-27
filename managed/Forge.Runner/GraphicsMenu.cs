@@ -66,7 +66,7 @@ internal sealed class GraphicsMenu : IDisposable
         ru=language=="ru";
         this.hasReflectors=hasReflectors;
         fixedResolution=!args.Has("gpu-budget-ms");
-        inspectGuides=hasReflectors && fixedResolution && args.Has("dlss-module");
+        inspectGuides=hasReflectors && args.Has("dlss-module");
         if (args.Get("graphics-profile") is string directory) Profile=new(directory);
     }
 
@@ -91,7 +91,7 @@ internal sealed class GraphicsMenu : IDisposable
         if (result.OutputWidth==view.Width && result.OutputHeight==view.Height)
         {
             catalog=result;
-            restore=Profile?.Restore(result,rays,hasReflectors,fixedResolution);
+            restore=Profile?.Restore(result,rays,hasReflectors);
             if (Visible && !editing && restore is { } saved)
             {
                 choice=saved.Mode;
@@ -286,11 +286,10 @@ internal sealed class GraphicsMenu : IDisposable
             string off=T("Off","Выкл."), on=T("On","Вкл.");
             bool canReflect=rays && hasReflectors;
             bool guided=choice.RayReconstruction;
-            bool canGuide=canReflect && fixedResolution && lighting.Reflections &&
+            bool canGuide=canReflect && lighting.Reflections &&
                 choice.Method==ReconstructionMethod.Dlss && Supports(choice with { RayReconstruction=true });
             string hint=!rays ? T("This device does not support ray tracing.","Видеокарта не поддерживает трассировку лучей.") :
                 !hasReflectors ? T("This scene has no reflective materials.","В сцене нет отражающих материалов.") :
-                !fixedResolution ? T("Ray Reconstruction requires a fixed render size.","Для Ray Reconstruction отключите динамическое разрешение.") :
                 Checking ? T("Checking graphics modes…","Проверяем видеокарту…") :
                 First(ReconstructionMethod.Dlss,ReconstructionPreset.Quality)==null ?
                     T("Ray Reconstruction requires the NVIDIA DLSS module.","Для Ray Reconstruction нужен модуль NVIDIA DLSS.") :
