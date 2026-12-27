@@ -52,7 +52,7 @@ internal sealed class DirectWindow : IDisposable
             ui.Paint(card,Menu.Layout!,Menu.Focus,this,panel);
     }
     readonly Reflector[] coatings;
-    bool useReflections, reflectionsActive, rayAmbientActive;
+    bool useReflections, reflectionsActive, rayAmbientActive, rayIndirectActive;
     readonly bool rayReconstruction;
     int guidedFrames;
     readonly string? module;
@@ -134,7 +134,7 @@ internal sealed class DirectWindow : IDisposable
         r=new FrameRenderer {
             Reflectors=useReflections ? coatings : default,
             RayShadows=rays.Shadows,
-            RayAmbient=rays.Ambient,
+            RayAmbient=rays.Ambient, RayIndirect=rays.Indirect,
             PresentIntermediates=stream==null && args.Get("frame-generation")=="on",
             DynamicTemporalResolution=budget!=null,
             MotionVectors=true, Grade=Encoding.UTF8.GetString(design.Grade), Bloom=design.Bloom,
@@ -299,6 +299,12 @@ internal sealed class DirectWindow : IDisposable
     }
 
     RayShadowMode activeRays;
+
+    internal void ToggleIndirect()
+    {
+        r.RayIndirect=r.RayIndirect.Radius>0 ? default : Reconstruct.IndirectPreset;
+        Invalidate();
+    }
 
     internal void ToggleAmbient()
     {
@@ -468,6 +474,7 @@ internal sealed class DirectWindow : IDisposable
         if (control.Active==ReconstructionMethod.Dlss)
             stream?.Live?.PrepareScene(r,viewMatrix,.1f,150);
         rayAmbientActive=r.RayAmbient.Radius>0 && FrameRenderer.ActiveRayAmbient;
+        rayIndirectActive=r.RayIndirect.Radius>0 && FrameRenderer.ActiveRayIndirect;
         reflectionsActive=useReflections && FrameRenderer.ActiveRayReflections;
         activeRays=r.RayShadows==RayShadowMode.Off ? RayShadowMode.Off : FrameRenderer.ActiveRayShadows;
     }
@@ -584,6 +591,8 @@ internal sealed class DirectWindow : IDisposable
             Title+=activeRays==RayShadowMode.Off ? "   /   RT fallback" : "   /   RT "+activeRays;
         if (r.RayAmbient.Radius>0)
             Title+=rayAmbientActive ? "   /   RTAO" : "   /   AO fallback";
+        if (r.RayIndirect.Radius>0)
+            Title+=rayIndirectActive ? "   /   RTGI" : "   /   GI unavailable";
         if (useReflections)
             Title+=reflectionsActive ? "   /   RT reflections" :
                 coatings.Length==0 ? "   /   No reflective materials" : "   /   Reflections unavailable";
@@ -607,6 +616,7 @@ internal sealed class DirectWindow : IDisposable
     internal object Report()=>new {
         requested=requested.Method.ToString(), preset=requested.Preset.ToString(), vsyncRequested=sync,
         rayAmbientRequested=r.RayAmbient.Radius>0, rayAmbientActive,
+        rayIndirectRequested=r.RayIndirect.Radius>0, rayIndirectActive,
         reflectionsRequested=useReflections, reflectionsActive, reflectorCount=coatings.Length,
         rayReconstructionRequested=requested.RayReconstruction, guidedFrames,
         rayReconstructionActive=r.Dx12Effect.RayGuides && control.LastFrame?.Status==NativePassStatus.Applied,

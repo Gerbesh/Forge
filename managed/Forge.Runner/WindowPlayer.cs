@@ -12,7 +12,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
     internal static void Validate(Args args)
     {
         args.Expect(1, "project", "session", "branch", "width", "height", "locale", "light", "bloom", "shading", "navigation", "sound", "slow-frames",
-            "method", "preset", "module", "app-id", "slot-wait-us", "vsync", "reflex", "reflex-module", "reflex-limit", "frame-generation", "streamline-module", "generated-frames", "graphics-menu", "dlss-module", "fsr-module", "xess-module", "ray-shadows", "background-dlss", "reflections", "ray-reconstruction", "ray-ao", "render-ahead", "gpu-budget-ms", "motion-samples");
+            "method", "preset", "module", "app-id", "slot-wait-us", "vsync", "reflex", "reflex-module", "reflex-limit", "frame-generation", "streamline-module", "generated-frames", "graphics-menu", "dlss-module", "fsr-module", "xess-module", "ray-shadows", "background-dlss", "reflections", "ray-reconstruction", "ray-ao", "ray-gi", "render-ahead", "gpu-budget-ms", "motion-samples");
         Reconstruct.RayOptions(args);
         DirectWindow.LatencyOptions(args);
         GraphicsMenu.Enabled(args);
@@ -454,6 +454,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
             case 44: Control("toggle"); break;
             case 74: Control("reset"); break;
             case 21: Control("restart"); break;
+            case 58 when direct!=null: direct.ToggleIndirect(); break; // F1
             case 60 when direct!=null: direct.ToggleAmbient(); break; // F3
             case 61 when direct!=null: direct.ToggleReflections(); break; // F4
             case 62 when direct!=null: direct.CycleShadows(); break; // F5
