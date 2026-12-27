@@ -15,8 +15,9 @@ struct Parameters {
     float inverse_width, inverse_height, strength;
     UINT mode;
     float shift[2], prior_shift[2];
+    UINT has_mask;
 };
-static_assert(sizeof(Parameters) == 10 * sizeof(UINT));
+static_assert(sizeof(Parameters) == 11 * sizeof(UINT));
 
 struct Context {
     explicit Context(float gain) noexcept : strength(gain) {}
@@ -53,7 +54,7 @@ struct Context {
         if (FAILED(candidate->CreateComputePipelineState(&pso, IID_PPV_ARGS(&state)))) return false;
         D3D12_DESCRIPTOR_HEAP_DESC desc{};
         desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-        desc.NumDescriptors = 5 * FORGE_DX12_SLOTS;
+        desc.NumDescriptors = 6 * FORGE_DX12_SLOTS;
         desc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
         if (FAILED(candidate->CreateDescriptorHeap(&desc, IID_PPV_ARGS(&descriptors)))) return false;
         stride = candidate->GetDescriptorHandleIncrementSize(desc.Type);
@@ -107,11 +108,18 @@ bool record(Context& ctx, const ForgeDx12Frame& f) {
     if (temporal && (!(f.flags & FORGE_DX12_RECONSTRUCT) || !f.motion || !temporal->history ||
                      !temporal->prior_depth || f.width != f.scene_width || f.height != f.scene_height))
         return false;
+    auto* mask = static_cast<ID3D12Resource*>(forge_dx12_reactive_mask(&f));
+    if (f.flags & FORGE_DX12_REACTIVE) {
+        if (!mask || !belongs_to(mask, device)) return false;
+        const auto desc = mask->GetDesc();
+        if (!image(desc, f.width, f.height) || (desc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) ||
+            (desc.Format != DXGI_FORMAT_R8_UNORM && desc.Format != DXGI_FORMAT_R8_TYPELESS)) return false;
+    }
     // Each fenced frame slot owns its descriptor table. Legal placeholders
     // keep the shared shader's unused history bindings valid in version 1.
     auto cpu = ctx.heap->GetCPUDescriptorHandleForHeapStart();
     auto gpu = ctx.heap->GetGPUDescriptorHandleForHeapStart();
-    const UINT offset = 5 * f.slot * ctx.stride;
+    const UINT offset = 6 * f.slot * ctx.stride;
     cpu.ptr += offset;
     gpu.ptr += offset;
     D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
@@ -129,13 +137,14 @@ bool record(Context& ctx, const ForgeDx12Frame& f) {
     sampled(f.motion, DXGI_FORMAT_R16G16B16A16_FLOAT);
     sampled(temporal ? temporal->history : nullptr, DXGI_FORMAT_R8G8B8A8_UNORM);
     sampled(temporal ? temporal->prior_depth : nullptr, DXGI_FORMAT_R32_FLOAT);
+    sampled(mask, DXGI_FORMAT_R8_UNORM);
     D3D12_UNORDERED_ACCESS_VIEW_DESC uav{};
     uav.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
     device->CreateUnorderedAccessView(dst, nullptr, &uav, cpu);
 
     Parameters params{f.output_width, f.output_height,
-                      1.f / f.output_width, 1.f / f.output_height, ctx.strength, 0, {}, {}};
+                      1.f / f.output_width, 1.f / f.output_height, ctx.strength, 0, {}, {}, mask ? 1u : 0u};
     if (temporal) {
         params.mode = f.previous ? 2 : 1;
         for (int i = 0; i < 2; ++i) {
@@ -153,7 +162,7 @@ bool record(Context& ctx, const ForgeDx12Frame& f) {
     cmd->SetComputeRootSignature(ctx.root.Get());
     cmd->SetPipelineState(ctx.pipeline.Get());
     cmd->SetComputeRootDescriptorTable(0, gpu);
-    cmd->SetComputeRoot32BitConstants(1, 10, &params, 0);
+    cmd->SetComputeRoot32BitConstants(1, 11, &params, 0);
     cmd->Dispatch((params.width + 7) / 8, (params.height + 7) / 8, 1);
     barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
@@ -171,7 +180,8 @@ extern "C" __declspec(dllexport) int32_t __cdecl forge_sharpen_record(
     void* context, const ForgeDx12Frame* frame) noexcept {
     if (!context || !frame ||
         !((frame->version == 1 && frame->size == sizeof(ForgeDx12Frame)) ||
-          (frame->version == 2 && frame->size == sizeof(ForgeDx12Reconstruction))) ||
+          (frame->version == 2 && frame->size == sizeof(ForgeDx12Reconstruction) +
+              ((frame->flags & FORGE_DX12_REACTIVE) ? sizeof(void*) : 0))) ||
         frame->slot >= FORGE_DX12_SLOTS) return 0;
     try {
         return record(*static_cast<Context*>(context), *frame) ? 1 : 0;

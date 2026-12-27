@@ -2,6 +2,7 @@ Texture2D<float4> colour : register(t0);
 Texture2D<float4> velocity : register(t1);
 Texture2D<float4> history : register(t2);
 Texture2D<float> previousDepth : register(t3);
+Texture2D<float> reactive : register(t4);
 #if defined(__spirv__) || defined(FORGE_SPIRV)
 [[vk::image_format("rgba8")]]
 #endif
@@ -16,6 +17,7 @@ struct Parameters
     uint mode; // 0 post-pass, 1 new temporal sequence, 2 continuous
     float2 shift;
     float2 priorShift;
+    uint hasMask;
 };
 #if defined(__spirv__) || defined(FORGE_SPIRV)
 [[vk::push_constant]] ConstantBuffer<Parameters> params;
@@ -33,8 +35,8 @@ bool matchesDepth(int2 p, int2 maxXY, float z)
 
 #if !defined(__spirv__) && !defined(FORGE_SPIRV)
 [RootSignature(
-    "DescriptorTable(SRV(t0, numDescriptors=4), UAV(u0, numDescriptors=1)),"
-    "RootConstants(num32BitConstants=10, b0),"
+    "DescriptorTable(SRV(t0, numDescriptors=5), UAV(u0, numDescriptors=1)),"
+    "RootConstants(num32BitConstants=11, b0),"
     "StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR,"
     " addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP,"
     " addressW=TEXTURE_ADDRESS_CLAMP)")]
@@ -101,6 +103,8 @@ void sharpen(uint3 thread : SV_DispatchThreadID)
                 float2 d = (float2(at) + 0.5 - uv * extent) * float2(params.outputSize) / extent;
                 float quality = exp2(-2.8 * dot(d,d));
                 float weight = (0.55 + 0.9 * quality) / lerp(8.0,3.0,saturate(length(movement)*0.22));
+                if (params.hasMask != 0)
+                    weight = lerp(weight, 1.0, reactive.Load(int3(at, 0)));
                 float3 current = lerp(mid.rgb, here, 0.35 + 0.65 * quality) + boost;
                 result = lerp(clamp(old, low, high), clamp(current,low,high), weight);
             }

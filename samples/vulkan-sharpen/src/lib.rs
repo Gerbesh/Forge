@@ -55,6 +55,7 @@ impl Pipeline {
             vk::DescriptorType::SAMPLED_IMAGE,
             vk::DescriptorType::SAMPLED_IMAGE,
             vk::DescriptorType::SAMPLED_IMAGE,
+            vk::DescriptorType::SAMPLED_IMAGE,
             vk::DescriptorType::STORAGE_IMAGE,
             vk::DescriptorType::SAMPLER,
         ];
@@ -104,7 +105,7 @@ impl Pipeline {
                     .set_layouts(&[p.layout])
                     .push_constant_ranges(&[vk::PushConstantRange::default()
                         .stage_flags(COMPUTE)
-                        .size(40)]),
+                        .size(44)]),
                 None,
             )?;
             let shader = p
@@ -139,13 +140,18 @@ impl Pipeline {
         &self,
         frame: &ForgeVulkanFrame,
         temporal: Option<&ForgeVulkanReconstruction>,
+        mask: Option<vk::ImageView>,
         strength: f32,
     ) {
         let set = self.sets[frame.slot as usize];
         let colour = vk::DescriptorImageInfo::default()
             .image_view(frame.colour)
             .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
-        let mut sources = [colour; 4];
+        let mut sources = [colour; 5];
+        // Bind a valid fallback view even when no mask is sampled.
+        if let Some(view) = mask {
+            sources[4] = colour.image_view(view);
+        }
         if let Some(t) = temporal {
             sources[1] = colour.image_view(frame.motion);
             sources[2] = colour.image_view(t.history);
@@ -177,6 +183,7 @@ impl Pipeline {
             frame.offset[1].to_bits(),
             temporal.map_or(0, |t| t.prior_offset[0].to_bits()),
             temporal.map_or(0, |t| t.prior_offset[1].to_bits()),
+            u32::from(mask.is_some()),
         ];
         unsafe {
             self.dev.update_descriptor_sets(
@@ -199,10 +206,14 @@ impl Pipeline {
                         .image_info(&sources[3..4]),
                     write
                         .dst_binding(4)
+                        .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
+                        .image_info(&sources[4..5]),
+                    write
+                        .dst_binding(5)
                         .descriptor_type(vk::DescriptorType::STORAGE_IMAGE)
                         .image_info(&[output]),
                     write
-                        .dst_binding(5)
+                        .dst_binding(6)
                         .descriptor_type(vk::DescriptorType::SAMPLER)
                         .image_info(&[sampler]),
                 ],
@@ -248,19 +259,36 @@ pub extern "C" fn forge_vulkan_sharpen_create(strength: f32) -> *mut Effect {
 }
 
 /// # Safety
-/// Use an exclusive live context and the ABI v1 or v2 frame supplied by Forge.
+/// Use an exclusive live context and the ABI v1, v2 or v8 frame supplied by Forge.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn forge_vulkan_sharpen_record(
     context: *mut Effect,
     frame: *const ForgeVulkanFrame,
 ) -> i32 {
     let full = frame.cast::<ForgeVulkanReconstruction>();
+    let responsive = frame.cast::<ForgeVulkanReactive>();
     let (Some(ctx), Some(frame)) = (unsafe { context.as_mut() }, unsafe { frame.as_ref() }) else {
         return 0;
     };
+    let mask = if frame.version == 8 {
+        if frame.size as usize != size_of::<ForgeVulkanReactive>() {
+            return 0;
+        }
+        let ext = unsafe { &*responsive };
+        let enabled = frame.flags & 8 != 0;
+        if enabled == ext.mask.is_null() || enabled == ext.mask_image.is_null() {
+            return 0;
+        }
+        enabled.then_some(ext.mask)
+    } else {
+        None
+    };
     let temporal = match frame.version {
         1 if frame.size as usize == size_of::<ForgeVulkanFrame>() => None,
-        2 if frame.size as usize == size_of::<ForgeVulkanReconstruction>() => {
+        2 | 8
+            if frame.version == 8
+                || frame.size as usize == size_of::<ForgeVulkanReconstruction>() =>
+        {
             let ext = unsafe { &*full };
             if frame.flags & 4 == 0
                 || frame.motion.is_null()
@@ -292,7 +320,7 @@ pub unsafe extern "C" fn forge_vulkan_sharpen_record(
     if p.dev.handle() != frame.device {
         return 0;
     }
-    p.record(frame, temporal, ctx.strength);
+    p.record(frame, temporal, mask, ctx.strength);
     1
 }
 

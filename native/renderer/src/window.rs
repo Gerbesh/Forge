@@ -832,7 +832,10 @@ impl Gpu {
         } else {
             (0, false, false)
         };
-        let masked = mask_requested && native.as_ref().is_some_and(|(b, ..)| *b == Backend::Dx12);
+        let masked = mask_requested
+            && native
+                .as_ref()
+                .is_some_and(|(b, _, e, _)| *b == Backend::Dx12 || e.version == 8);
         let tracked = motion_requested && self.motion.is_some() && self.motion_token != 0;
         if tracked
             && screen
@@ -1742,7 +1745,9 @@ unsafe fn present_native(
                 return Err("Missing recorder or temporal inputs".into());
             }
             Some(e)
-                if (matches!(e.version, 1 | 2) || (e.version == 4 && backend == Backend::Dx12))
+                if (matches!(e.version, 1 | 2)
+                    || (e.version == 4 && backend == Backend::Dx12)
+                    || (e.version == 8 && backend == Backend::Vulkan))
                     && e.size as usize == size_of::<NativeEffect>() =>
             {
                 (effect.as_mut(), None)

@@ -599,6 +599,7 @@ int32_t forge_renderer_display_capture(uint64_t token, uint8_t *rgba, uint32_t w
 #define FORGE_VULKAN_TEMPORAL 1u
 #define FORGE_VULKAN_REVERSED 2u
 #define FORGE_VULKAN_RECONSTRUCT 4u
+#define FORGE_VULKAN_REACTIVE 8u
 typedef struct {
     uint32_t size, version, slot, flags;
     void *device, *commands; /* VkDevice, VkCommandBuffer */
@@ -622,13 +623,21 @@ typedef struct {
     float prior_offset[2];
     uint64_t history_image, prior_depth_image;
 } ForgeVulkanReconstruction;
+/* Version 8 is opt-in. The v2 prefix always exists. If REACTIVE is set,
+   mask is an R8_UNORM sampled VkImageView at scene resolution in
+   SHADER_READ_ONLY_OPTIMAL, with its underlying VkImage. Both handles
+   are zero on unmarked frames. Do not retain them after recording. */
+typedef struct {
+    ForgeVulkanReconstruction base;
+    uint64_t mask, mask_image;
+} ForgeVulkanReactive;
 typedef int32_t (*ForgeVulkanRecord)(void *context, const ForgeVulkanFrame *frame);
 enum ForgeVulkanStatus {
     FORGE_VULKAN_DISABLED, FORGE_VULKAN_UNSUPPORTED, FORGE_VULKAN_BUSY,
     FORGE_VULKAN_DECLINED, FORGE_VULKAN_APPLIED
 };
 typedef struct {
-    uint32_t size, version; /* sizeof(ForgeVulkanEffect), 1 or 2 */
+    uint32_t size, version; /* sizeof(ForgeVulkanEffect), 1, 2 or 8 */
     ForgeVulkanRecord record;
     void *context;
     uint32_t status;

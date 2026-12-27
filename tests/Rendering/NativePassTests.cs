@@ -73,6 +73,7 @@ internal static class NativePassTests
         int result=0;
         VulkanFields fields=default;
         Prior history=default;
+        long maskView=0,maskImage=0;
         int baseSize=Marshal.SizeOf<Frame>()+(vk?Marshal.SizeOf<VulkanFields>():0);
         int temporalSize=baseSize+Marshal.SizeOf<Prior>()+(vk?16:0);
         Record recorder=(context,address)=>
@@ -82,6 +83,11 @@ internal static class NativePassTests
                 fields=Marshal.PtrToStructure<VulkanFields>(address+Marshal.SizeOf<Frame>());
             history=seen.Version==2 && seen.Size==temporalSize
                 ? Marshal.PtrToStructure<Prior>(address+baseSize) : default;
+            bool extended=vk && seen.Version==8 && seen.Size==temporalSize+16;
+            maskView=extended?Marshal.ReadInt64(address,temporalSize):0;
+            maskImage=extended?Marshal.ReadInt64(address,temporalSize+8):0;
+            if(!vk && seen.Version==2 && seen.Size==temporalSize+IntPtr.Size)
+                maskImage=Marshal.ReadIntPtr(address,temporalSize);
             calls++;
             slots|=1u<<(int)seen.Slot;
             result=draw==null ? 0 : draw(context,address);
@@ -313,6 +319,46 @@ internal static class NativePassTests
                         $"previous depth not respected, occluded={occluded}, changed={changed}");
                 }
                 Console.WriteLine($"{api} {w}x{h} {scale}% raw temporal, history, HUD, debug, decline passed");
+            }
+            if(supported)
+            {
+                // Seed history with a white panel. The moving texture is
+                // black/white at the next sample. Neighbourhood clipping
+                // alone cannot reject the old white pixels between stripes.
+                double Trial(bool responsive,float weight)
+                {
+                    r.ResetMotionHistory();
+                    SetPass(r,true,true);
+                    if(vk)r.VulkanEffect=r.VulkanEffect with { ReactiveMask=responsive };
+                    discard=false;
+                    for(int step=0;step<2;step++)
+                    {
+                        var panel=OverlayQuad.World(0,new(0,0,-2),new(16,0,0),new(0,-9,0),
+                            new(w,step,0,0),depthBias:-1).BeforeReconstruction(vk || responsive?step*weight:0);
+                        r.Submit(w,h,camera);
+                        r.Present(0,quads:[panel],pixelShader:"let l=select(1.,floor(fract(uv.x*a.x*.5)*2.),a.y>.5); return vec4f(vec3f(l),1.);");
+                        r.Capture(pixels);
+                        bool marked=responsive && step==1 && weight>0;
+                        int extra=vk ? (responsive?16:0) : (marked?IntPtr.Size:0);
+                        Require(seen.Version==(vk && responsive?8:2) && seen.Size==temporalSize+extra &&
+                            ((seen.Flags&8)!=0)==marked && (maskView!=0)==(vk && marked) && (maskImage!=0)==marked,
+                            "Incorrect coverage descriptor");
+                        Require(draw==null ? Status()==NativePassStatus.Declined :
+                            Status()==NativePassStatus.Applied && (seen.Previous!=0)==(step==1),"Reactive reconstruction history");
+                    }
+                    long sum=0;
+                    for(int y=h/2-32;y<h/2+32;y++)
+                    for(int x=w/2-64;x<w/2+64;x++)sum+=pixels[4*(y*w+x)+1];
+                    return sum/(64.0*128);
+                }
+                double legacy=Trial(false,1), zero=Trial(true,0), half=Trial(true,.5f), full=Trial(true,1);
+                if(draw!=null)
+                {
+                    Console.WriteLine($"{api} mask {w}x{h} legacy={legacy:F2}, zero={zero:F2}, half={half:F2}, full={full:F2}");
+                    Require(Math.Abs(legacy-zero)<.1 && zero-half>15 && half-full>15 &&
+                        Math.Abs((zero+full)/2-half)<2 && Math.Abs(127.5-full)<4,"Mask weight was not applied");
+                    Require(Math.Abs(Trial(true,0)-zero)<.1,"Stale mask");
+                }
             }
             if(supported && draw!=null)
             {

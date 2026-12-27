@@ -39,3 +39,12 @@ pub struct ForgeVulkanReconstruction {
     pub history_image: vk::Image,
     pub prior_depth_image: vk::Image,
 }
+
+/// Optional v8. The mask is sampled R8_UNORM at scene resolution. Both
+/// handles are null when FORGE_VULKAN_REACTIVE is absent in frame.flags.
+#[repr(C)]
+pub struct ForgeVulkanReactive {
+    pub base: ForgeVulkanReconstruction,
+    pub mask: vk::ImageView,
+    pub mask_image: vk::Image,
+}

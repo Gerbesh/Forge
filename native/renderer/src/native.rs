@@ -37,15 +37,16 @@ pub(super) struct History {
     pub depth: Image,
     pub offset: [f32; 2],
     pub token: u64,
-    owner: (usize, usize, bool),
+    owner: (usize, usize, bool, bool),
 }
 
 impl NativeEffect {
-    fn owner(&self, reversed: bool) -> (usize, usize, bool) {
+    fn owner(&self, reversed: bool) -> (usize, usize, bool, bool) {
         (
             self.record.unwrap() as usize,
             self.context as usize,
             reversed,
+            self.version == 8,
         )
     }
 }

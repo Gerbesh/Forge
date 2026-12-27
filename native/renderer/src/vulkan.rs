@@ -136,6 +136,7 @@ impl NativePass {
             view: colour_view,
             depth,
             motion,
+            mask,
             dst,
             reversed,
             temporal,
@@ -144,7 +145,9 @@ impl NativePass {
         } = *input;
         let commands = self.buffers[self.next];
         let frame = ForgeVulkanFrame {
-            size: if prior.is_some() {
+            size: if effect.version == 8 {
+                size_of::<ForgeVulkanReactive>()
+            } else if prior.is_some() {
                 size_of::<ForgeVulkanReconstruction>()
             } else {
                 size_of::<ForgeVulkanFrame>()
@@ -155,7 +158,8 @@ impl NativePass {
                 4
             } else {
                 u32::from(temporal.is_some())
-            }) | (u32::from(reversed) << 1),
+            }) | (u32::from(reversed) << 1)
+                | (u32::from(mask.is_some()) << 3),
             device: self.device.handle(),
             commands,
             colour: view(colour_view)?,
@@ -205,7 +209,15 @@ impl NativePass {
                 .transpose()?
                 .unwrap_or_default(),
         };
-        let frame = &payload.frame;
+        let payload = ForgeVulkanReactive {
+            base: payload,
+            mask: mask.map(|m| view(&m.view)).transpose()?.unwrap_or_default(),
+            mask_image: mask
+                .map(|m| image(&m.texture))
+                .transpose()?
+                .unwrap_or_default(),
+        };
+        let frame = &payload.base.frame;
         let slot = &mut self.slots[self.next];
         let dev = &self.device;
         let attachment = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
@@ -254,7 +266,7 @@ impl NativePass {
             );
             if effect.record.unwrap()(
                 effect.context,
-                (&payload as *const ForgeVulkanReconstruction).cast(),
+                (&payload as *const ForgeVulkanReactive).cast(),
             ) != 1
             {
                 // A recorder may decline after recording some commands.
@@ -281,7 +293,7 @@ impl NativePass {
                 (depth.view.clone(), depth.texture.clone()),
                 (output.view.clone(), output.texture.clone()),
             ]);
-            if let Some(m) = motion {
+            for m in [motion, mask].into_iter().flatten() {
                 slot.held.push((m.view.clone(), m.texture.clone()));
             }
             if let Some(h) = prior {

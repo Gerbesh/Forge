@@ -32,7 +32,7 @@ public readonly record struct OverlayQuad(Vector4 Centre, Vector4 Across, Vector
 
     /// <summary>Bias temporal reconstruction toward the current sample for a
     /// translucent effect with no matching motion. Strength 0..1 scales the
-    /// pixel opacity. Only applied by responsive DX12 recorders.</summary>
+    /// pixel opacity. Used by responsive DX12 and Vulkan recorders.</summary>
     public OverlayQuad BeforeReconstruction(float reactivity)
     {
         if (!(Centre.W<0)) throw new InvalidOperationException("Expected a world plane");

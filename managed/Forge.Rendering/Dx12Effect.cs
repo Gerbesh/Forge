@@ -143,6 +143,7 @@ public sealed partial class FrameRenderer
     {
         LastIntermediatePresented=false;
         if (!reconstruct) return 1;
+        if (VulkanEffect.Record!=0) return VulkanEffect.ReactiveMask ? 8u : 2u;
         bool paired=CanPresentPair(window,sync,simple);
         if (Dx12Effect.Record!=0 && Dx12Effect.RayGuides) return paired && Chained ? 7u : 6u;
         if (Dx12Effect.Record!=0 && Dx12Effect.DynamicInput)

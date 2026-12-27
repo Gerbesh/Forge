@@ -10,6 +10,9 @@ public readonly record struct VulkanEffect(nint Record, nint Context)
     /// <summary>Request ABI v2 to replace the temporal pass. Enable TemporalReconstruction
     /// before Submit. Use only with a ForgeVulkanReconstruction-aware recorder.</summary>
     public bool Reconstruct { get; init; }
+    /// <summary>With Reconstruct, opt into ForgeVulkanReactive (v8). Its v2
+    /// prefix is followed by a nullable mask view and image at scene size.</summary>
+    public bool ReactiveMask { get; init; }
 }
 
 public enum NativePassStatus : uint { Disabled, Unsupported, Busy, Declined, Applied }
