@@ -28,10 +28,35 @@ public readonly record struct OverlayQuad(Vector4 Centre, Vector4 Across, Vector
     /// glass to be interpolated with the scene. Put marked planes first, before
     /// any screen overlays. Without a native result they use normal compositing.
     /// Depth and motion still come from the opaque geometry behind the plane.</summary>
-    public OverlayQuad BeforeReconstruction()
+    public OverlayQuad BeforeReconstruction() => BeforeReconstruction(0);
+
+    /// <summary>Bias temporal reconstruction toward the current sample for a
+    /// translucent effect with no matching motion. Strength 0..1 scales the
+    /// pixel opacity. Only applied by responsive DX12 recorders.</summary>
+    public OverlayQuad BeforeReconstruction(float reactivity)
     {
         if (!(Centre.W<0)) throw new InvalidOperationException("Expected a world plane");
-        return this with { Down=new(Down.X,Down.Y,Down.Z,-1) };
+        if (!(reactivity>=0 && reactivity<=1)) throw new ArgumentOutOfRangeException(nameof(reactivity));
+        return this with { Down=new(Down.X,Down.Y,Down.Z,-1-reactivity) };
+    }
+
+    /// <summary>Include a translating world plane before native reconstruction.
+    /// Supply the world centre from the last submission, using unchanged edge
+    /// vectors. D is reserved for tracking and reads as zero in the pixel shader.
+    /// Pixels below the opacity threshold retain the opaque motion behind them.
+    /// At and above the threshold, DX12 reconstruction gets the plane's own
+    /// depth and motion. Omit on spawn or discontinuity.</summary>
+    public OverlayQuad TrackTranslation(Vector3 previousCentre,float opacityThreshold=.5f,float reactivity=0)
+    {
+        if (D!=default) throw new InvalidOperationException("Plane tracking needs a free D parameter");
+        if (!(opacityThreshold>=0 && opacityThreshold<=1))
+            throw new ArgumentOutOfRangeException(nameof(opacityThreshold));
+        if (!float.IsFinite(previousCentre.X) || !float.IsFinite(previousCentre.Y) || !float.IsFinite(previousCentre.Z))
+            throw new ArgumentOutOfRangeException(nameof(previousCentre));
+        return BeforeReconstruction(reactivity) with
+        {
+            Down=new(Down.X,Down.Y,Down.Z,-3-reactivity), D=new(previousCentre,opacityThreshold)
+        };
     }
 
     /// <summary>World-space plane with full edge vectors. The renderer clips and

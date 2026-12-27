@@ -104,6 +104,12 @@ if(night)
     ];
 }
 r.SetScene(geometry.Buffer.AsSpan(0,geometry.Count), new(0,1.3f,0), .3f);
+if (args is [_,_,_,"--reactive"])
+{
+    try { ReactiveChecks.Run(r,project,module,w,h,output); }
+    finally { FrameRenderer.Shutdown(); }
+    return;
+}
 var hud = new byte[4*w*h];
 var pixels = new byte[hud.Length];
 int marker = 4*((h-3)*w+3);

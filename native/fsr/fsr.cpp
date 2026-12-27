@@ -178,13 +178,14 @@ struct Feature : forge::Conversion<true> {
         }
         const float z0=reversed?camera.farPlane:camera.nearPlane;
         const float z1=reversed?camera.nearPlane:camera.farPlane;
-        return convert(f, [&](List* list, ID3D12Resource* depth, bool reset) {
+        return convert(f, [&](List* list, ID3D12Resource* depth, ID3D12Resource* mask, bool reset) {
             ffxDispatchDescUpscale p{};
             p.header.type=FFX_API_DISPATCH_DESC_TYPE_UPSCALE;
             p.commandList=list;
             p.color=ffxApiGetResourceDX12(colour.Get());
             p.motionVectors=ffxApiGetResourceDX12(velocity.Get());
             p.depth=ffxApiGetResourceDX12(depth);
+            if (mask) p.reactive=ffxApiGetResourceDX12(mask);
             p.output=ffxApiGetResourceDX12(result.Get(),FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
             p.jitterOffset={f.offset[0],f.offset[1]};
             p.motionVectorScale={1.f,1.f};

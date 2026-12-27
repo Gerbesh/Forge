@@ -87,11 +87,13 @@ struct Swap {
     surface: wgpu::Surface<'static>,
 }
 // Shader compilation does not depend on surface size, atlas or window.
-// Retain the three pipelines across resizes and optional startup preparation.
+// Retain the pipelines across resizes and optional startup preparation.
 pub(super) struct Programs {
     shader: String,
     world: RenderPipeline,
     decals: RenderPipeline,
+    reactive_decals: RenderPipeline,
+    tracked_decals: RenderPipeline,
     over: RenderPipeline,
     filter: Option<window_filter::Program>,
 }
@@ -134,9 +136,13 @@ pub(super) struct Screen {
     temporal: Option<temporal::Reconstruction>,
     displacement: Buffer,
     world_layer: Option<(Image, Buffer)>,
+    reactive_mask: Option<Image>,
+    plane_motion: Option<(Image, Image)>,
     layered_history: bool,
     offset: [f32; 2],
     decals: RenderPipeline,
+    reactive_decals: RenderPipeline,
+    tracked_decals: RenderPipeline,
     hud: Pass,
     view: TextureView,
     hud_image: Image,
@@ -173,8 +179,33 @@ pub struct Frame {
     hud: *const u8,
 }
 
-fn layer(device: &Device, module: &ShaderModule, quad: bool) -> RenderPipeline {
-    let entry = if quad { "decal" } else { "overlay" };
+fn layer(device: &Device, module: &ShaderModule, entry: &str) -> RenderPipeline {
+    let quad = entry != "overlay";
+    let max = BlendComponent {
+        src_factor: BlendFactor::One,
+        dst_factor: BlendFactor::One,
+        operation: BlendOperation::Max,
+    };
+    let targets = [
+        Some(ColorTargetState {
+            format: BGRA,
+            blend: Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+            write_mask: ColorWrites::ALL,
+        }),
+        Some(ColorTargetState {
+            format: TextureFormat::R8Unorm,
+            blend: Some(BlendState {
+                color: max,
+                alpha: max,
+            }),
+            write_mask: ColorWrites::RED,
+        }),
+        Some(ColorTargetState {
+            format: TextureFormat::Rgba16Float,
+            blend: None,
+            write_mask: ColorWrites::ALL,
+        }),
+    ];
     device.create_render_pipeline(&RenderPipelineDescriptor {
         label: Some(entry),
         layout: None,
@@ -188,17 +219,23 @@ fn layer(device: &Device, module: &ShaderModule, quad: bool) -> RenderPipeline {
             module,
             entry_point: Some(entry),
             compilation_options: Default::default(),
-            targets: &[Some(ColorTargetState {
-                format: BGRA,
-                blend: Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                write_mask: ColorWrites::ALL,
-            })],
+            targets: match entry {
+                "tracked_plane" => &targets[2..],
+                "reactive_plane" => &targets[..2],
+                _ => &targets[..1],
+            },
         }),
         primitive: PrimitiveState {
             topology: PrimitiveTopology::TriangleStrip,
             ..Default::default()
         },
-        depth_stencil: None,
+        depth_stencil: (entry == "tracked_plane").then_some(DepthStencilState {
+            format: DEPTH,
+            depth_write_enabled: true,
+            depth_compare: CompareFunction::Always,
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
         multisample: Default::default(),
         multiview: None,
         cache: None,
@@ -355,8 +392,10 @@ impl Screen {
         }
         device.push_error_scope(ErrorFilter::Validation);
         let world = pipeline(device, &module, "vertex", Some("background"), &[BGRA], None);
-        let decals = layer(device, &module, true);
-        let over = layer(device, &module, false);
+        let decals = layer(device, &module, "decal");
+        let reactive_decals = layer(device, &module, "reactive_plane");
+        let tracked_decals = layer(device, &module, "tracked_plane");
+        let over = layer(device, &module, "overlay");
         if let Some(err) = pollster::block_on(device.pop_error_scope()) {
             return Err(err.to_string());
         }
@@ -364,6 +403,8 @@ impl Screen {
             shader: shader.into(),
             world,
             decals,
+            reactive_decals,
+            tracked_decals,
             over,
             filter: None,
         })
@@ -420,6 +461,8 @@ impl Screen {
             world: programs.world.clone(),
             temporal: None,
             world_layer: None,
+            reactive_mask: None,
+            plane_motion: None,
             layered_history: false,
             displacement: buffer(
                 device,
@@ -429,6 +472,8 @@ impl Screen {
             ),
             offset: [0.; 2],
             decals: programs.decals.clone(),
+            reactive_decals: programs.reactive_decals.clone(),
+            tracked_decals: programs.tracked_decals.clone(),
             hud,
             hud_image,
             hud_bytes: Vec::new(),
@@ -743,26 +788,74 @@ impl Gpu {
         #[cfg(not(any(windows, target_os = "linux")))]
         let generated: Option<TextureView> = None;
         // Only a prefix of world planes can move ahead of the UI without
-        // changing painter order. Centre.w identifies world planes, Down.w
-        // is the opt-in flag; existing quads have zero in that slot.
-        let planes = if reconstruct {
-            quads
-                .as_chunks::<RECORD>()
-                .0
-                .iter()
-                .take_while(|q| {
-                    f32::from_ne_bytes(q[12..16].try_into().unwrap()) < 0.
-                        && q[44..48] == (-1f32).to_ne_bytes()
-                })
-                .count() as u32
-        } else {
-            0
-        };
-        let bind_planes = |output: &TextureView, shift: &Buffer| {
-            bind(
+        // changing painter order. Down.w is -1 minus reactivity (-3 for
+        // tracked translations). HUD records use zero.
+        let mut planes = 0;
+        let mut masked = false;
+        let mut tracked = false;
+        if reconstruct {
+            for q in quads.as_chunks::<RECORD>().0 {
+                let mode = f32::from_ne_bytes(q[44..48].try_into().unwrap());
+                let moving = (-4.0..=-3.0).contains(&mode);
+                if !((moving || (-2.0..=-1.0).contains(&mode))
+                    && f32::from_ne_bytes(q[12..16].try_into().unwrap()) < 0.)
+                {
+                    break;
+                }
+                planes += 1;
+                masked |= mode < -1.;
+                tracked |= moving;
+            }
+        }
+        masked &= native.as_ref().is_some_and(|(b, ..)| *b == Backend::Dx12);
+        tracked &= masked && self.motion.is_some() && self.motion_token != 0;
+        if tracked
+            && screen
+                .plane_motion
+                .as_ref()
+                .is_none_or(|(m, _)| (m.texture.width(), m.texture.height()) != src)
+        {
+            screen.plane_motion = Some((
+                Image::new(
+                    &self.device,
+                    "Tracked plane motion",
+                    src.0,
+                    src.1,
+                    TextureFormat::Rgba16Float,
+                    TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                ),
+                Image::new(
+                    &self.device,
+                    "Tracked plane depth",
+                    src.0,
+                    src.1,
+                    DEPTH,
+                    TextureUsages::TEXTURE_BINDING
+                        | TextureUsages::COPY_SRC
+                        | TextureUsages::COPY_DST,
+                ),
+            ));
+        }
+        let velocities = screen.plane_motion.as_ref().filter(|_| tracked);
+        if masked
+            && screen
+                .reactive_mask
+                .as_ref()
+                .is_none_or(|m| (m.texture.width(), m.texture.height()) != src)
+        {
+            screen.reactive_mask = Some(Image::new(
                 &self.device,
-                &screen.decals,
-                &[
+                "World plane reactivity",
+                src.0,
+                src.1,
+                TextureFormat::R8Unorm,
+                TextureUsages::TEXTURE_BINDING,
+            ));
+        }
+        let mask = screen.reactive_mask.as_ref().filter(|_| masked);
+        let bind_planes =
+            |pipe: &RenderPipeline, output: &TextureView, shift: &Buffer, motion: bool| {
+                let inputs = [
                     BindingResource::TextureView(&screen.view),
                     screen.quads.as_entire_binding(),
                     BindingResource::TextureView(&screen.atlas.view),
@@ -771,9 +864,13 @@ impl Gpu {
                     BindingResource::TextureView(&s.depth.view),
                     BindingResource::TextureView(output),
                     shift.as_entire_binding(),
-                ],
-            )
-        };
+                    self.motion
+                        .as_ref()
+                        .map_or(shift, |m| &m.params)
+                        .as_entire_binding(),
+                ];
+                bind(&self.device, pipe, &inputs[..if motion { 9 } else { 8 }])
+            };
         if planes > 0
             && screen
                 .world_layer
@@ -869,20 +966,68 @@ impl Gpu {
                                 layer.texture.as_image_copy(),
                                 texture.size(),
                             );
-                            let sprites = bind_planes(&screen.view, zero);
-                            let mut draw = encoder.begin_render_pass(&RenderPassDescriptor {
-                                label: Some("World planes before reconstruction"),
-                                color_attachments: &[Some(RenderPassColorAttachment {
+                            if let Some((motion, depth)) = velocities {
+                                let pipe = &screen.tracked_decals;
+                                let group = bind_planes(pipe, &screen.view, zero, true);
+                                for (from, to) in [
+                                    (&self.motion.as_ref().unwrap().image, motion),
+                                    (&s.depth, depth),
+                                ] {
+                                    encoder.copy_texture_to_texture(
+                                        from.texture.as_image_copy(),
+                                        to.texture.as_image_copy(),
+                                        from.texture.size(),
+                                    );
+                                }
+                                let mut draw = encoder.begin_render_pass(&RenderPassDescriptor {
+                                    label: Some("Tracked world plane motion and depth"),
+                                    color_attachments: &[Some(RenderPassColorAttachment {
+                                        view: &motion.view,
+                                        resolve_target: None,
+                                        ops: Operations {
+                                            load: LoadOp::Load,
+                                            store: StoreOp::Store,
+                                        },
+                                    })],
+                                    depth_stencil_attachment: Some(
+                                        RenderPassDepthStencilAttachment {
+                                            view: &depth.view,
+                                            depth_ops: Some(Operations {
+                                                load: LoadOp::Load,
+                                                store: StoreOp::Store,
+                                            }),
+                                            stencil_ops: None,
+                                        },
+                                    ),
+                                    ..Default::default()
+                                });
+                                draw.set_pipeline(pipe);
+                                draw.set_bind_group(0, &group, &[]);
+                                draw.draw(0..4, 0..planes);
+                            }
+                            let pipe = if masked {
+                                &screen.reactive_decals
+                            } else {
+                                &screen.decals
+                            };
+                            let sprites = bind_planes(pipe, &screen.view, zero, false);
+                            let targets = [
+                                Some(RenderPassColorAttachment {
                                     view: &layer.view,
                                     resolve_target: None,
                                     ops: Operations {
                                         load: LoadOp::Load,
                                         store: StoreOp::Store,
                                     },
-                                })],
+                                }),
+                                mask.and_then(|m| m.attachment(Color::TRANSPARENT)),
+                            ];
+                            let mut draw = encoder.begin_render_pass(&RenderPassDescriptor {
+                                label: Some("World planes before reconstruction"),
+                                color_attachments: &targets[..if masked { 2 } else { 1 }],
                                 ..Default::default()
                             });
-                            draw.set_pipeline(&screen.decals);
+                            draw.set_pipeline(pipe);
                             draw.set_bind_group(0, &sprites, &[]);
                             draw.draw(0..4, 0..planes);
                             (&layer.texture, &layer.view)
@@ -894,15 +1039,17 @@ impl Gpu {
                                 device: &self.device,
                                 queue: &self.queue,
                                 encoder,
+                                mask,
                                 guides: camera.zip(s.guides.as_ref()).map(|(c, g)| (c, &g.0)),
                                 colour: texture,
                                 view,
-                                depth: &s.depth,
-                                motion: self
-                                    .motion
-                                    .as_ref()
-                                    .filter(|_| self.motion_token != 0)
-                                    .map(|m| &m.image),
+                                depth: velocities.map_or(&s.depth, |(_, depth)| depth),
+                                motion: velocities.map(|(motion, _)| motion).or_else(|| {
+                                    self.motion
+                                        .as_ref()
+                                        .filter(|_| self.motion_token != 0)
+                                        .map(|m| &m.image)
+                                }),
                                 dst,
                                 reversed,
                                 temporal,
@@ -1022,7 +1169,12 @@ impl Gpu {
             world_pipe,
             &inputs[..if full_size { 1 } else { 2 }],
         );
-        let sprites = bind_planes(&screen.hud_image.view, &screen.displacement);
+        let sprites = bind_planes(
+            &screen.decals,
+            &screen.hud_image.view,
+            &screen.displacement,
+            false,
+        );
         // A pair shares the current overlay inputs. Upload each UI plane once.
         let output = if let Some(ref effect) = filter {
             let pipeline = screen.effect.as_ref().unwrap();

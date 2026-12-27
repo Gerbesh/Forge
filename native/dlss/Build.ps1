@@ -29,7 +29,9 @@ if (!$vs) { throw 'MSVC x64 build tools not found.' }
 New-Item -ItemType Directory -Force -Path $Output | Out-Null
 Push-Location -LiteralPath $Output
 try {
-    & cl.exe /nologo /std:c++17 /O2 /W4 /WX /EHsc @options /LD "/I$headers" "/external:I$root/include" /external:W0 (Join-Path $PSScriptRoot 'dlss.cpp') $lib advapi32.lib user32.lib /link /INCREMENTAL:NO /OUT:ForgeDlss.dll
+    & dxc.exe -T cs_6_0 -E main -O3 -WX -Ges -Qstrip_debug -Qstrip_reflect -Fh uncover_cs.h -Vn kUncover (Join-Path $PSScriptRoot '../reconstruction/uncover.hlsl')
+    if ($LASTEXITCODE) { throw 'Coverage shader build failed.' }
+    & cl.exe /nologo /I. /std:c++17 /O2 /W4 /WX /EHsc @options /LD "/I$headers" "/external:I$root/include" /external:W0 (Join-Path $PSScriptRoot 'dlss.cpp') $lib advapi32.lib user32.lib /link /INCREMENTAL:NO /OUT:ForgeDlss.dll
     if ($LASTEXITCODE) { throw 'DLSS module build failed.' }
     Copy-Item -LiteralPath $runtime -Destination . -Force
     (Get-Item -LiteralPath './ForgeDlss.dll').FullName

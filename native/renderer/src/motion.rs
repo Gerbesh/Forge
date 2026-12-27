@@ -253,7 +253,7 @@ impl Programs {
 
 pub(super) struct Motion {
     modes: [Option<Mode>; 4],
-    params: Buffer,
+    pub(super) params: Buffer,
     models: Buffer,
     points: Buffer,
     inspect: RenderPipeline,

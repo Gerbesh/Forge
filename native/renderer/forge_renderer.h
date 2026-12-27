@@ -1,6 +1,7 @@
 #ifndef FORGE_RENDERER_H
 #define FORGE_RENDERER_H
 #include <stdint.h>
+#include <string.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -437,6 +438,7 @@ int32_t forge_renderer_present_temporal(const ForgeWindowFrame *frame,
 #define FORGE_DX12_TEMPORAL 1u
 #define FORGE_DX12_REVERSED 2u
 #define FORGE_DX12_RECONSTRUCT 4u
+#define FORGE_DX12_REACTIVE 8u
 typedef struct {
     uint32_t size, version, slot, flags;
     void *device, *commands; /* ID3D12Device, ID3D12GraphicsCommandList (DIRECT) */
@@ -490,6 +492,24 @@ typedef struct {
     ForgeDx12Guided guided;
     void *intermediate;
 } ForgeDx12GuidedPair;
+/* Optional tail after the entire v2..v7 payload, included in frame.size.
+ * R8_UNORM ID3D12Resource at input resolution in the same read state as
+ * colour. A marked plane contributes opacity times strength, max on overlap.
+ * Zero keeps normal history. The caller must not retain this resource. */
+static inline void *forge_dx12_reactive_mask(const ForgeDx12Frame *f) {
+    if (!f || !(f->flags & FORGE_DX12_REACTIVE)) return 0;
+    size_t base;
+    switch (f->version) {
+        case 2: case 4: base=sizeof(ForgeDx12Reconstruction); break;
+        case 3: case 5: base=sizeof(ForgeDx12Pair); break;
+        case 6: base=sizeof(ForgeDx12Guided); break;
+        case 7: base=sizeof(ForgeDx12GuidedPair); break;
+        default: return 0;
+    }
+    void *mask=0;
+    if (f->size>=base+sizeof(mask)) memcpy(&mask,(const uint8_t*)f+base,sizeof(mask));
+    return mask;
+}
 typedef int32_t (*ForgeDx12Record)(void *context, const ForgeDx12Frame *frame);
 enum ForgeDx12Status {
     FORGE_DX12_DISABLED, FORGE_DX12_UNSUPPORTED, FORGE_DX12_BUSY,

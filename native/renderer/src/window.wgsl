@@ -53,7 +53,7 @@ struct Corner {
 fn pixel(kind:u32,uv:vec2f,a:vec4f,b:vec4f,c:vec4f,d:vec4f,atlas:texture_2d<f32>,filter_linear:sampler)->vec4f {
     return a; // FORGE_PIXEL
 }
-@fragment fn decal(input: Corner) -> @location(0) vec4f {
+fn shade_plane(input: Corner) -> vec4f {
     let q=instances[input.index];
     let size=vec2f(textureDimensions(world_depth));
     let ratio=size/vec2f(textureDimensions(output_plane));
@@ -76,9 +76,48 @@ fn pixel(kind:u32,uv:vec2f,a:vec4f,b:vec4f,c:vec4f,d:vec4f,atlas:texture_2d<f32>
                 if(distance(a.xyz/a.w,b.xyz/b.w)>q.across.w*view.origin_scale.w) {discard;}
             }
         }
-        return pixel(u32(-q.centre.w-1.),input.uv,q.a,q.b,q.c,q.d,sheet,linear_sampler);
+        let d=select(q.d,vec4f(0.),q.down.w<=-3.);
+        return pixel(u32(-q.centre.w-1.),input.uv,q.a,q.b,q.c,d,sheet,linear_sampler);
     }
     let depth=textureLoad(world_color,coord,0).a;
     if (depth>input.limit) {discard;}
     return pixel(u32(q.centre.w),input.uv,q.a,q.b,q.c,q.d,sheet,linear_sampler);
+}
+@fragment fn decal(input: Corner) -> @location(0) vec4f {
+    return shade_plane(input);
+}
+struct MaskedPlane {
+    @location(0) colour: vec4f,
+    @location(1) influence: f32,
+};
+fn masked_plane(input: Corner) -> MaskedPlane {
+    let c=shade_plane(input);
+    let mode=instances[input.index].down.w;
+    let scale=saturate(-mode-select(1.,3.,mode<=-3.));
+    return MaskedPlane(c,saturate(c.a)*scale);
+}
+@fragment fn reactive_plane(input: Corner) -> MaskedPlane {
+    return masked_plane(input);
+}
+struct OldCamera {
+    clip: mat4x4f,
+    origin_scale: vec4f,
+    extent_stream: vec4f,
+};
+@group(0) @binding(8) var<uniform> prior: OldCamera;
+// This pass writes the same visible fragments to a private depth and
+// motion pair. Discard preserves both surfaces beneath the plane.
+@fragment fn tracked_plane(input: Corner) -> @location(0) vec4f {
+    let q=instances[input.index];
+    if(q.down.w > -3.) {discard;}
+    let c=shade_plane(input);
+    if(!(c.a>0. && c.a>=q.d.w)) {discard;}
+    let prev=prior.origin_scale;
+    let p=q.d.xyz+(input.uv.x-.5)*q.across.xyz+(input.uv.y-.5)*q.down.xyz;
+    let h=prior.clip*vec4f((p-prev.xyz)*prev.w,1.);
+    if(prev.w>0. && h.w>0. && abs(h.x)<=h.w && abs(h.y)<=h.w && h.z>=0. && h.z<=h.w) {
+        let uv=h.xy/h.w*vec2f(.5,-.5)+.5;
+        return vec4f(uv*prior.extent_stream.xy-input.pos.xy,h.z/h.w,1.);
+    }
+    return vec4f(0.);
 }

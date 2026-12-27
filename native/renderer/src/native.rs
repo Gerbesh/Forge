@@ -11,6 +11,7 @@ pub(super) struct Inputs<'a> {
     pub view: &'a TextureView,
     pub depth: &'a Image,
     pub motion: Option<&'a Image>,
+    pub mask: Option<&'a Image>,
     pub dst: (u32, u32),
     pub reversed: bool,
     pub temporal: Option<&'a temporal::Frame>,
@@ -244,6 +245,7 @@ impl NativePass {
                 guide(1),
                 guide(2),
                 guide(3),
+                BindingResource::TextureView(input.mask.map_or(view, |m| &m.view)),
             ],
         );
         {

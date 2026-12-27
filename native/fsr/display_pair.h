@@ -102,6 +102,18 @@ struct DisplayPair : forge::Conversion<true> {
         return true;
     }
 
+    // A paired input loses its intermediate pointer before going upstream.
+    // Move the optional mask tail to the end of the shortened payload.
+    template<class T> int32_t forward(const ForgeDx12Frame& f, uint32_t version) {
+        struct { T payload; void* mask; } data{
+            reinterpret_cast<const T&>(f), forge_dx12_reactive_mask(&f)};
+        auto& frame=*reinterpret_cast<ForgeDx12Frame*>(&data.payload);
+        frame.version=version;
+        frame.size=data.mask ? sizeof(data) : sizeof(T);
+        if (!data.mask) frame.flags&=~FORGE_DX12_REACTIVE;
+        return upstream(owner,&frame);
+    }
+
     int32_t record(const ForgeDx12Frame& f) {
         if (!upstream || f.version<2 || f.version>7 || f.size<sizeof(ForgeDx12Reconstruction) ||
             f.slot>=FORGE_DX12_SLOTS || f.device!=device || !f.motion || !f.depth ||
@@ -118,20 +130,14 @@ struct DisplayPair : forge::Conversion<true> {
                 if (!middle) return 0;
             }
             // Keep the four guide planes and both matrices in the upstream ABI.
-            auto guided=reinterpret_cast<const ForgeDx12Guided&>(f);
-            guided.real.frame.version=6;
-            guided.real.frame.size=sizeof(guided);
-            upstreamStatus=upstream(owner,&guided.real.frame);
+            upstreamStatus=forward<ForgeDx12Guided>(f,6);
         } else {
             if (f.version==3 || f.version==5) {
                 if (f.size<sizeof(ForgeDx12Pair)) return 0;
                 middle=reinterpret_cast<const ForgeDx12Pair&>(f).intermediate;
                 if (!middle) return 0;
             }
-            auto base=reinterpret_cast<const ForgeDx12Reconstruction&>(f);
-            base.frame.version=middle ? f.version-1 : f.version;
-            base.frame.size=sizeof(base);
-            upstreamStatus=upstream(owner,&base.frame);
+            upstreamStatus=forward<ForgeDx12Reconstruction>(f,middle ? f.version-1 : f.version);
         }
         if (upstreamStatus!=1) {
             generation.previous=0;

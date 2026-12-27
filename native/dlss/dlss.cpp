@@ -13,6 +13,7 @@
 #endif
 #include "forge_renderer.h"
 #include "forge_reconstruction.h"
+#include "../reconstruction/uncover.h"
 
 using Microsoft::WRL::ComPtr;
 #define EXPORT extern "C" __declspec(dllexport)
@@ -30,6 +31,7 @@ constexpr NVSDK_NGX_PerfQuality_Value modes[] = {
 std::atomic_flag occupied = ATOMIC_FLAG_INIT;
 
 struct Feature {
+    forge::UncoveredPixels uncovered;
     State state{};
     ID3D12Device* device = nullptr;
     NVSDK_NGX_Parameter* params = nullptr;
@@ -59,6 +61,7 @@ struct Feature {
 
     bool prepare(const Config& cfg, ID3D12Device* d) {
         device = d;
+        uncovered.prepare(device);
         if (!ok(2, NVSDK_NGX_D3D12_GetCapabilityParameters(&params))) return false;
         auto capability = NVSDK_NGX_Parameter_SuperSampling_Available;
         auto failure = NVSDK_NGX_Parameter_SuperSampling_FeatureInitResult;
@@ -161,6 +164,7 @@ struct Feature {
         eval.Feature.pInColor = static_cast<ID3D12Resource*>(f.colour);
         eval.Feature.pInOutput = static_cast<ID3D12Resource*>(f.output);
         eval.pInDepth = static_cast<ID3D12Resource*>(f.depth);
+        eval.pInBiasCurrentColorMask = static_cast<ID3D12Resource*>(forge_dx12_reactive_mask(&f));
         eval.pInMotionVectors = static_cast<ID3D12Resource*>(f.motion);
         eval.InRenderSubrectDimensions = { f.width, f.height };
         eval.InJitterOffsetX = f.offset[0];
@@ -170,7 +174,7 @@ struct Feature {
 
         constexpr auto read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
         constexpr auto all = read | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-        D3D12_RESOURCE_BARRIER barriers[8]{};
+        D3D12_RESOURCE_BARRIER barriers[9]{};
         UINT count = 4;
         auto transition = [&](int i, ID3D12Resource* resource, D3D12_RESOURCE_STATES before,
                               D3D12_RESOURCE_STATES after) {
@@ -182,6 +186,7 @@ struct Feature {
         transition(2, eval.pInMotionVectors, all, read);
         transition(3, eval.Feature.pInOutput, D3D12_RESOURCE_STATE_RENDER_TARGET,
                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        if (eval.pInBiasCurrentColorMask) transition(count++, eval.pInBiasCurrentColorMask, all, read);
         NVSDK_NGX_Result result;
 #ifdef FORGE_RAY_RECONSTRUCTION
         if (guided) {
@@ -191,6 +196,7 @@ struct Feature {
             ray.pInOutput = eval.Feature.pInOutput;
             ray.pInDepth = eval.pInDepth;
             ray.pInMotionVectors = eval.pInMotionVectors;
+            ray.pInBiasCurrentColorMask = eval.pInBiasCurrentColorMask;
             ray.InRenderSubrectDimensions = eval.InRenderSubrectDimensions;
             ray.InJitterOffsetX = eval.InJitterOffsetX;
             ray.InJitterOffsetY = eval.InJitterOffsetY;
@@ -202,11 +208,10 @@ struct Feature {
             ray.pInSpecularHitDistance = static_cast<ID3D12Resource*>(g.hit_distance);
             ray.pInWorldToViewMatrix = const_cast<float*>(g.world_to_view);
             ray.pInViewToClipMatrix = const_cast<float*>(g.view_to_clip);
-            transition(4, ray.pInDiffuseAlbedo, all, read);
-            transition(5, ray.pInSpecularAlbedo, all, read);
-            transition(6, ray.pInNormals, all, read);
-            transition(7, ray.pInSpecularHitDistance, all, read);
-            count = 8;
+            transition(count++, ray.pInDiffuseAlbedo, all, read);
+            transition(count++, ray.pInSpecularAlbedo, all, read);
+            transition(count++, ray.pInNormals, all, read);
+            transition(count++, ray.pInSpecularHitDistance, all, read);
             list->ResourceBarrier(count, barriers);
             result = NGX_D3D12_EVALUATE_DLSSD_EXT(list, handle, params, &ray);
         } else
@@ -219,6 +224,7 @@ struct Feature {
             previous = 0;
             return false; // Forge discards the entire list.
         }
+        uncovered.record(f,eval.pInBiasCurrentColorMask,eval.InReset != 0);
         for (UINT i = 0; i < count; ++i)
             std::swap(barriers[i].Transition.StateBefore, barriers[i].Transition.StateAfter);
         list->ResourceBarrier(count, barriers);

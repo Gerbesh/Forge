@@ -9,6 +9,7 @@
 #include <iterator>
 #include <cstring>
 #include "../reconstruction/linear_dx12.h"
+#include "../reconstruction/uncover.h"
 
 #define EXPORT extern "C" __declspec(dllexport)
 namespace {
@@ -48,6 +49,47 @@ struct Runtime {
 
 struct Feature : forge::Conversion<false> {
     Runtime& runtime;
+    // XeSS requires a mask on every execute once the flag is set. A zero
+    // image at the largest raster is shared across unmarked frames. Clear it
+    // only on first use or reset, including recovery after a discarded list.
+    forge::UncoveredPixels uncovered;
+    forge::Image blank;
+    ComPtr<ID3D12DescriptorHeap> clearHeap;
+
+    bool clearMask(List* list, bool reset) {
+        if (blank && !reset) return true;
+        constexpr auto target=D3D12_RESOURCE_STATE_RENDER_TARGET;
+        if (!blank) {
+            D3D12_HEAP_PROPERTIES props{};
+            props.Type=D3D12_HEAP_TYPE_DEFAULT;
+            props.CreationNodeMask=props.VisibleNodeMask=1;
+            D3D12_RESOURCE_DESC desc{};
+            desc.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+            desc.Width=maxW;
+            desc.Height=maxH;
+            desc.DepthOrArraySize=desc.MipLevels=1;
+            desc.Format=DXGI_FORMAT_R8_UNORM;
+            desc.SampleDesc.Count=1;
+            desc.Flags=D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+            D3D12_DESCRIPTOR_HEAP_DESC heapDesc{};
+            heapDesc.Type=D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+            heapDesc.NumDescriptors=1;
+            if (!check(device->CreateDescriptorHeap(&heapDesc,IID_PPV_ARGS(&clearHeap))) ||
+                !check(device->CreateCommittedResource(&props,D3D12_HEAP_FLAG_NONE,&desc,
+                    forge::read,nullptr,IID_PPV_ARGS(&blank)))) return false;
+            device->CreateRenderTargetView(blank.Get(),nullptr,clearHeap->GetCPUDescriptorHandleForHeapStart());
+        }
+        D3D12_RESOURCE_BARRIER b{};
+        b.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        b.Transition={blank.Get(),D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,forge::read,target};
+        list->ResourceBarrier(1,&b);
+        const float black[4]{};
+        list->ClearRenderTargetView(clearHeap->GetCPUDescriptorHandleForHeapStart(),black,0,nullptr);
+        std::swap(b.Transition.StateBefore,b.Transition.StateAfter);
+        list->ResourceBarrier(1,&b);
+        return true;
+    }
+
     xess_context_handle_t context = nullptr;
     Feature(Runtime& api, ID3D12Device* d) : Conversion(d), runtime(api) {}
     ~Feature() { if (context) runtime.destroy(context); }
@@ -64,7 +106,7 @@ struct Feature : forge::Conversion<false> {
         xess_d3d12_init_params_t init{};
         init.outputResolution={width,height};
         init.qualitySetting=modes[cfg.mode];
-        init.initFlags=XESS_INIT_FLAG_LDR_INPUT_COLOR;
+        init.initFlags=XESS_INIT_FLAG_LDR_INPUT_COLOR | XESS_INIT_FLAG_RESPONSIVE_PIXEL_MASK;
         if (reversed) init.initFlags|=XESS_INIT_FLAG_INVERTED_DEPTH;
         xess_2d_t input{}, lo{}, hi{};
         if (!ok(4,runtime.resolution(context,&init.outputResolution,init.qualitySetting,&input,&lo,&hi))) return false;
@@ -77,15 +119,18 @@ struct Feature : forge::Conversion<false> {
             hi.x>=input.x && hi.y>=input.y && hi.x<=width && hi.y<=height) {
             minW=lo.x; minH=lo.y; maxW=hi.x; maxH=hi.y;
         }
+        uncovered.prepare(device);
         return allocate() && ok(6,runtime.init(context,&init));
     }
 
     bool record(const ForgeDx12Frame& f) {
-        return convert(f, [&](List* list, ID3D12Resource* depth, bool reset) {
+        return convert(f, [&](List* list, ID3D12Resource* depth, ID3D12Resource* mask, bool reset) {
             xess_d3d12_execute_params_t p{};
             p.pColorTexture=colour.Get();
             p.pVelocityTexture=velocity.Get();
             p.pDepthTexture=depth;
+            if ((!mask || (reset && blank)) && !clearMask(list,reset)) return false;
+            p.pResponsivePixelMaskTexture=mask?mask:blank.Get();
             p.pOutputTexture=result.Get();
             p.jitterOffsetX=f.offset[0];
             p.jitterOffsetY=f.offset[1];
@@ -94,6 +139,8 @@ struct Feature : forge::Conversion<false> {
             p.inputWidth=f.width;
             p.inputHeight=f.height;
             return ok(8,runtime.execute(context,list,&p));
+        },0,0,[&](ID3D12Resource* mask,bool reset) {
+            uncovered.record(f,mask,reset);
         });
     }
 };

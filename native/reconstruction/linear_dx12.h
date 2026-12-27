@@ -2,6 +2,7 @@
 // Shared GPU conversion for linear FP16 upscalers. Scratch textures are
 // serialized on the Forge direct queue. Only descriptors need fenced slots.
 #include <d3d12.h>
+#include <type_traits>
 #include <wrl/client.h>
 #include "forge_renderer.h"
 #include "forge_reconstruction.h"
@@ -132,8 +133,8 @@ struct Conversion {
 
     // Perspective depth passes through unchanged. Orthographic depth needs
     // near/far distances in the order of device-depth values 0 and 1.
-    template<class Dispatch>
-    bool convert(const ForgeDx12Frame& f, Dispatch dispatch, float nearZ=0, float farZ=0) {
+    template<class Dispatch, class Finish=std::nullptr_t>
+    bool convert(const ForgeDx12Frame& f, Dispatch dispatch, float nearZ=0, float farZ=0, Finish finish=nullptr) {
         const bool compatible=(f.version==4 || (RemapDepth && f.version==5)) ?
             f.width>=minW && f.width<=maxW && f.height>=minH && f.height<=maxH :
             (f.version==2 || f.version==3) && f.width==state.width && f.height==state.height;
@@ -196,10 +197,13 @@ struct Conversion {
             b.Transition={resource,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,from,to};
             return b;
         };
-        D3D12_RESOURCE_BARRIER inputs[] = {barrier(colour.Get(),write,read),
+        auto* mask=static_cast<ID3D12Resource*>(forge_dx12_reactive_mask(&f));
+        D3D12_RESOURCE_BARRIER inputs[4] = {barrier(colour.Get(),write,read),
             barrier(velocity.Get(),write,read),barrier(RemapDepth?convertedDepth.Get():depth,RemapDepth?write:all,read)};
-        list->ResourceBarrier(3,inputs);
-        if (!dispatch(list, RemapDepth?convertedDepth.Get():depth, reset)) {
+        if (mask) inputs[3]=barrier(mask,all,read);
+        UINT inputCount=mask?4:3;
+        list->ResourceBarrier(inputCount,inputs);
+        if (!dispatch(list, RemapDepth?convertedDepth.Get():depth, mask, reset)) {
             previous=0;
             return false; // No commands on the private list will be submitted.
         }
@@ -208,10 +212,12 @@ struct Conversion {
         list->ResourceBarrier(2,outputs);
         gpu.ptr+=(descriptors-2)*stride;
         encode.run(list,heap.Get(),gpu,width,height);
+        if constexpr (!std::is_null_pointer_v<Finish>) finish(mask,reset);
         for (auto& b : outputs) std::swap(b.Transition.StateBefore,b.Transition.StateAfter);
-        for (auto& b : inputs) std::swap(b.Transition.StateBefore,b.Transition.StateAfter);
+        for (UINT i=0;i<inputCount;++i)
+            std::swap(inputs[i].Transition.StateBefore,inputs[i].Transition.StateAfter);
         list->ResourceBarrier(2,outputs);
-        list->ResourceBarrier(3,inputs);
+        list->ResourceBarrier(inputCount,inputs);
         previous=f.current;
         lastW=f.width; lastH=f.height;
         ++state.evaluations;

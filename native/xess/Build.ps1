@@ -21,6 +21,8 @@ try {
     if ($LASTEXITCODE) { throw 'Input conversion shader failed.' }
     & dxc.exe -T cs_6_0 -E main -O3 -WX -Ges -Qstrip_debug -Qstrip_reflect -Fh resolve.h -Vn kResolve $shader
     if ($LASTEXITCODE) { throw 'Output conversion shader failed.' }
+    & dxc.exe -T cs_6_0 -E main -O3 -WX -Ges -Qstrip_debug -Qstrip_reflect -Fh uncover_cs.h -Vn kUncover (Join-Path $PSScriptRoot '../reconstruction/uncover.hlsl')
+    if ($LASTEXITCODE) { throw 'Coverage shader build failed.' }
     & cl.exe /nologo /std:c++17 /O2 /W4 /WX /EHsc /MT /LD "/I$headers" /I. "/external:I$root/inc" /external:W0 (Join-Path $PSScriptRoot 'xess.cpp') /link /INCREMENTAL:NO /OUT:ForgeXess.dll
     if ($LASTEXITCODE) { throw 'XeSS module build failed.' }
     Copy-Item -LiteralPath $runtime -Destination './libxess.dll' -Force

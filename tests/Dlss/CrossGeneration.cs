@@ -101,7 +101,14 @@ internal static class CrossGeneration
                     r.Submit(size.Width,size.Height,v*projection);
                     bool sync=i!=9;
                     bool armed=view.SetWindowFrame(camera,v,16,form.Handle,sync,layered:true);
-                    r.PresentScaled(w,h,form.Handle,sync,hud);
+                    // Change the raster with the optional mask tail attached.
+                    // Keep the plane out of the central pan measurement and
+                    // remove it before the cut and unsynchronised presentation.
+                    Vector3 spot=focus-right*9;
+                    OverlayQuad[] planes=i is >=4 and <=6 or 10 ?
+                        [OverlayQuad.World(0,spot,right,-Vector3.UnitY,new(.4f,.12f,0,.4f),depthBias:-1)
+                            .TrackTranslation(spot,.3f,1)] : [];
+                    r.PresentScaled(w,h,form.Handle,sync,hud,planes,pixelShader:"return a;");
                     if(!settled)continue;
                     Check(view.LastFrame==new ReconstructionFrame(method,NativePassStatus.Applied),
                         $"Lost {method} at {i}: {view.LastFrame} {view.GenerationReason}");

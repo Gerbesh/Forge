@@ -60,7 +60,11 @@ internal static class StreamlineChecks
                     r.Submit(dlss?.RenderWidth ?? w, dlss?.RenderHeight ?? h, view * projection);
                     // Omitting the scene constants must decline just this frame, then recover.
                     if (dlss != null && i != 68) session.PrepareScene(r, view, .1f, 150);
-                    if (i < 80) r.PresentScaled(w, h, 0);
+                    if (i is >= 40 and < 50)
+                        r.PresentScaled(w, h, 0, quads: [
+                            OverlayQuad.World(0,focus,Vector3.UnitX,Vector3.UnitY,new(.2f,.2f,.2f,.2f),depthBias:-1)
+                                .BeforeReconstruction(1)], pixelShader:"return a;");
+                    else if (i < 80) r.PresentScaled(w, h, 0);
                     else r.PresentCanvas(w, h, background, w / 16, h / 16, vw, vh, 0, revision: 1);
                     if (dlss != null)
                     {

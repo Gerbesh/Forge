@@ -79,8 +79,12 @@ struct Upscaler {
         sl::ResourceTag z(&depth, sl::kBufferTypeDepth, now, &src);
         sl::ResourceTag mv(&flow, sl::kBufferTypeMotionVectors, now, &src);
         sl::ResourceTag resolved(&output, sl::kBufferTypeScalingOutputColor, now, &dst);
-        const sl::BaseStructure* inputs[] = {&sceneView, &scene, &z, &mv, &resolved};
-        result = s.slEvaluateFeature(sl::kFeatureDLSS, *s.token, inputs, _countof(inputs), f.commands);
+        void* mask = forge_dx12_reactive_mask(&f);
+        sl::Resource hint(tex, mask, srv);
+        sl::ResourceTag bias(&hint, sl::kBufferTypeBiasCurrentColorHint, now, &src);
+        const sl::BaseStructure* inputs[] = {&sceneView, &scene, &z, &mv, &resolved, &bias};
+        result = s.slEvaluateFeature(sl::kFeatureDLSS, *s.token, inputs,
+            mask ? _countof(inputs) : _countof(inputs)-1, f.commands);
         state.result = uint32_t(result);
         if (result != sl::Result::eOk) return false;
         state.stage = 0;
