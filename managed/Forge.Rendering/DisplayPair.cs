@@ -25,7 +25,7 @@ internal sealed unsafe class DisplayPair : IDisposable
 
     [DllImport("forge_renderer")] static extern uint forge_renderer_paired_guides();
 
-    static bool GuidedPairAvailable(nint module)
+    internal static bool GuidedPairAvailable(nint module)
     {
         if (!NativeLibrary.TryGetExport(module,"forge_fsr_display_guided_v7",out _)) return false;
         try { return forge_renderer_paired_guides()!=0; }

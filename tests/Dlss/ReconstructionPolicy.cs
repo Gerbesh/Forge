@@ -74,6 +74,10 @@ internal static class ReconstructionPolicy
                     || c.LastFrame!=null || c.Active!=method || c.RenderWidth!=item.RenderWidth ||
                     c.RenderHeight!=item.RenderHeight || c.InputRange!=item.InputRange)
                     throw new Exception($"Catalog mismatch {item} {c.Reason}");
+                if (method==ReconstructionMethod.Fsr &&
+                    (catalog.SupportsFrameGeneration(item.Settings)!=r.Dx12Effect.SupportsPairs ||
+                     catalog.SupportsFrameGeneration(item.Settings,true)!=r.Dx12Effect.SupportsDynamicPairs))
+                    throw new Exception($"Interpolation catalog mismatch {item}");
                 var status=native?NativePassStatus.Disabled:NativePassStatus.Applied;
                 Draw(method,status);
                 if (preset==ReconstructionPreset.Quality)
@@ -84,6 +88,29 @@ internal static class ReconstructionPolicy
                 }
                 Console.WriteLine($"{method} {preset} {c.RenderWidth}x{c.RenderHeight} {c.LastFrame}");
             }
+        }
+        // A preloaded generator may be detached, then rebound to a new upstream.
+        // Capture without a window must never attempt an extra swap.
+        foreach (var method in new[]{ReconstructionMethod.Dlss,ReconstructionMethod.Xess})
+        {
+            var setting=new ReconstructionSettings(method,ReconstructionPreset.Quality);
+            if (!catalog.SupportsFrameGeneration(setting)) continue;
+            if (!modules.Select(c,setting,w,h)) throw new Exception(c.Reason);
+            r.PresentIntermediates=true;
+            var start=System.Diagnostics.Stopwatch.StartNew();
+            do
+            {
+                c.UpdateFrameGeneration(modules);
+                if (c.GenerationPreparing) Thread.Sleep(2);
+            } while(c.GenerationPreparing && start.Elapsed.TotalSeconds<15);
+            if (c.InterpolationProvider==null) throw new Exception($"Failed to attach to {method}: {c.GenerationReason}");
+            Draw(method,NativePassStatus.Applied);
+            if (r.LastIntermediatePresented) throw new Exception("Extra offscreen swap");
+            c.UpdateFrameGeneration(null);
+            r.PresentIntermediates=false;
+            if (c.InterpolationProvider!=null) throw new Exception("Stale generator");
+            Draw(method,NativePassStatus.Applied);
+            Console.WriteLine($"Generator attached and detached on {method}");
         }
         if (c.Select(new(ReconstructionMethod.Fsr),w,h)) throw new Exception("Unexpected module");
         Draw(ReconstructionMethod.Taa,NativePassStatus.Disabled);
@@ -223,6 +250,9 @@ internal static class ReconstructionPolicy
             throw new Exception("Unavailable guided settings advertised to the host");
         var catalog=modules.Probe(1920,1080,true);
         Preferences(catalog);
+        if (extended.Options.Any(o=>extended.SupportsFrameGeneration(o.Settings) ||
+                                    extended.SupportsFrameGeneration(o.Settings,true)))
+            throw new Exception("Missing generator advertised by catalog");
         Invalid(()=>ScaledReconstruction.Choose(catalog,ReconstructionMethod.Dlss,1921,1080));
         foreach (var method in new[]{ReconstructionMethod.Fsr,ReconstructionMethod.Dlss,ReconstructionMethod.Xess})
             if (ScaledReconstruction.Choose(catalog,method,1280,720)!=new ReconstructionSize(new(ReconstructionMethod.Taa),1280,720))

@@ -54,12 +54,30 @@ public sealed unsafe partial class FsrSession : ReconstructionSession
         BindInterpolation(binding.Library);
         pairs=NativeLibrary.TryGetExport(binding.Library,"forge_fsr_present_pair_v3",out _);
         dynamicPairs=NativeLibrary.TryGetExport(binding.Library,"forge_fsr_present_pair_v5",out _);
+        if (NativeLibrary.TryGetExport(binding.Library,"forge_fsr_display_prepare",out _) &&
+            NativeLibrary.TryGetExport(binding.Library,"forge_fsr_display_close",out _) &&
+            NativeLibrary.TryGetExport(binding.Library,"forge_fsr_display_bind",out _) &&
+            NativeLibrary.TryGetExport(binding.Library,"forge_fsr_display_frame",out _) &&
+            NativeLibrary.TryGetExport(binding.Library,"forge_fsr_display_record",out _))
+        {
+            chain=GenerationPaths.Chained;
+            if (DisplayPair.GuidedPairAvailable(binding.Library))
+            {
+                chain|=GenerationPaths.Guided;
+                if (NativeLibrary.TryGetExport(binding.Library,"forge_fsr_display_guided_v10",out _))
+                    chain|=GenerationPaths.DynamicGuides;
+            }
+        }
         UpdateInterpolation();
         this.frame = (delegate* unmanaged[Cdecl]<nint, FrameInfo*, void>)frame;
         this.provider = (delegate* unmanaged[Cdecl]<nint, nint>)provider;
     }
 
     readonly bool pairs,dynamicPairs;
+    readonly GenerationPaths chain;
+    internal GenerationPaths Generation=>available && pairs
+        ? chain | GenerationPaths.Fsr | (dynamicPairs ? GenerationPaths.DynamicFsr : 0)
+        : GenerationPaths.None;
     bool available;
 
     void UpdateInterpolation()

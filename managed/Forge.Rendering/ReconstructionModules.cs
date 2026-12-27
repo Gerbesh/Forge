@@ -11,12 +11,19 @@ public sealed partial class FrameRenderer
 
 public enum ReconstructionAvailability { BuiltIn, NotConfigured, Missing, Unavailable, Ready }
 
+[Flags]
+internal enum GenerationPaths
+{
+    None=0, Fsr=1, DynamicFsr=2, Chained=4, Guided=8, DynamicGuides=16
+}
+
 /// <summary>One tested mode at a fixed output size. Ready means the SDK created
 /// the feature. Use ReconstructionController.LastFrame to check actual execution.</summary>
 public readonly record struct ReconstructionOption(ReconstructionSettings Settings,
     ReconstructionAvailability Availability, int RenderWidth, int RenderHeight,
     RenderResolutionRange? InputRange, string Reason)
 {
+    internal GenerationPaths Generation { get; init; }
     public bool Available => Availability is ReconstructionAvailability.BuiltIn or ReconstructionAvailability.Ready;
 }
 
@@ -34,6 +41,28 @@ public sealed class ReconstructionCatalog
     public int OutputHeight { get; }
     public bool ReversedZ { get; }
     public IReadOnlyList<ReconstructionOption> Options { get; }
+
+    /// <summary>Checks an actual FSR interpolation provider from this probe and
+    /// the required bridge exports. Confirm live attachment and presentation separately.</summary>
+    public bool SupportsFrameGeneration(ReconstructionSettings settings,bool adaptive=false)
+    {
+        if (!Supports(settings)) return false;
+        var required=settings.Method switch {
+            ReconstructionMethod.Fsr=>adaptive ? GenerationPaths.DynamicFsr : GenerationPaths.Fsr,
+            ReconstructionMethod.Dlss when settings.RayReconstruction=>
+                adaptive ? GenerationPaths.DynamicGuides : GenerationPaths.Guided,
+            ReconstructionMethod.Dlss or ReconstructionMethod.Xess=>GenerationPaths.Chained,
+            _=>GenerationPaths.None
+        };
+        if (required==GenerationPaths.None) return false;
+        foreach (var option in Options)
+        {
+            if (option.Settings.Method!=ReconstructionMethod.Fsr || !option.Available ||
+                (option.Generation & required)==0) continue;
+            if (settings.Method!=ReconstructionMethod.Fsr || option.Settings==settings) return true;
+        }
+        return false;
+    }
 
     public bool Supports(ReconstructionSettings settings)
     {
@@ -153,7 +182,7 @@ public sealed class ReconstructionModules
                 Library(method)==null ? ReconstructionAvailability.NotConfigured :
                 control.ModulePresent==false ? ReconstructionAvailability.Missing : ReconstructionAvailability.Unavailable;
             options.Add(new(setting,state,ok ? control.RenderWidth : 0,ok ? control.RenderHeight : 0,
-                control.InputRange,control.Reason));
+                control.InputRange,control.Reason) { Generation=control.Generation });
         }
         foreach (var method in Enum.GetValues<ReconstructionMethod>())
         foreach (var preset in Enum.GetValues<ReconstructionPreset>())

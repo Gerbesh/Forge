@@ -26,7 +26,7 @@ public readonly record struct ReconstructionFrame(ReconstructionMethod Actual, N
 /// <summary>Single owner of reconstruction on one FrameRenderer. Select between frames,
 /// then Submit at RenderWidth × RenderHeight and PresentScaled at the output size.
 /// Dispose on the render thread before shutdown.</summary>
-public sealed class ReconstructionController : IDisposable
+public sealed partial class ReconstructionController : IDisposable
 {
     readonly FrameRenderer renderer;
     readonly bool previousTemporal;
@@ -149,6 +149,7 @@ public sealed class ReconstructionController : IDisposable
             (method!=ReconstructionMethod.Dlss && projectId!=Guid.Empty))
             throw new ArgumentException("Only a DLSS module requires a stable project GUID",nameof(projectId));
 
+        renderer.Generator=null;
         bool guided=settings.RayReconstruction;
         bool? present=external ? module!=null && File.Exists(module) : null;
         bool asyncLoad=BackgroundReconstruction || (BackgroundDlss && method==ReconstructionMethod.Dlss);
@@ -268,7 +269,7 @@ public sealed class ReconstructionController : IDisposable
     }
 
     /// <summary>Actual frame generation provider, independent of upscaler version.</summary>
-    public string? InterpolationProvider => (session as FsrSession)?.InterpolationProvider;
+    public string? InterpolationProvider => renderer.Generator?.Provider ?? (session as FsrSession)?.InterpolationProvider;
 
     /// <summary>Supply an unprojected camera view to a paired FSR recorder.
     /// The controller continues normal upscaling if the module lacks this feature.</summary>
@@ -296,12 +297,14 @@ public sealed class ReconstructionController : IDisposable
     public void Dispose()
     {
         if (disposed) return;
+        renderer.Generator=null;
         bool restore=renderer.Dx12Effect==owned && renderer.VulkanEffect==ownedVulkan;
         Release();
         loading?.Dispose();
         loading=null;
         Preparing=false;
         if (restore) renderer.TemporalReconstruction=previousTemporal;
+        CloseGeneration();
         renderer.ReconstructionOwner=null;
         disposed=true;
     }

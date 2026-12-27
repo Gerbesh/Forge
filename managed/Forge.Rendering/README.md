@@ -448,6 +448,12 @@ while (running)
 * Проверяйте `LastFrame` после презентации. Для подсчёта новых обработанных кадров исключайте `FrameRenderer.LastSceneReused`. При смене направления глубины установите `ReversedZ` до следующего `Begin`. Уничтожьте объект до выключения рендера.
 * Для проверки на DX12 запустите `dotnet run -c Release --project tests/Dlss -- <modules> <new-output> 1080 --scaled` и повторите с 1440 и новым каталогом вывода. Нужны папки `dlss`, `fsr` и `xess` внутри `<modules>`, совместимые адаптеры и FSR с `-FullRange`.
 
+### Генерация кадров через контроллер
+
+Для отдельного `ReconstructionController` проверьте `catalog.SupportsFrameGeneration(settings, adaptive)` после опроса модулей. Каталог проверяет наличие провайдера интерполяции FSR и совместимость интерфейсов. Для прямого показа DX12 с VSync включите `renderer.PresentIntermediates`. После выбора режима и изменения разрешения, перед каждым `Submit`, вызывайте `controller.UpdateFrameGeneration(modules)`. Для FSR контроллер использует встроенную интерполяцию. Для автономных DLSS, DLAA и XeSS он готовит отдельный модуль AMD в фоне. Состояние доступно через `GenerationPreparing`, `GenerationReason` и `InterpolationProvider`.
+
+После `Submit` вызовите `controller.TrySetWindowFrame(camera, view, elapsedMs, handle, sync)` вместо `SetFrame`. Успешный вызов означает запрос интерполяции. Проверяйте `renderer.LastIntermediatePresented` после `PresentCanvas` или `PresentScaled`. При отключении снимите `PresentIntermediates` и продолжайте вызывать `UpdateFrameGeneration(null)` для освобождения ресурсов. Для Streamline используйте его собственную цепочку показа.
+
 ### Фоновая смена модулей
 
 Создайте контроллер с `BackgroundReconstruction = true` для отдельных модулей DLSS, FSR и XeSS. Пока `Preparing` истинно, `Select` возвращает `false`, а игра рендерит с TAA в размере вывода. Каждый кадр проверяйте `PreparationReady` и при готовности повторяйте `Select` с последним выбором. При смене режима, камеры с другим направлением глубины или размера сразу отправляйте новый `Select`. Контроллер отбросит устаревшие параметры. Отказ SDK отличается от ожидания по `Preparing == false` и заполненному `Reason`.
