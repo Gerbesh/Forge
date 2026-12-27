@@ -40,6 +40,7 @@ static class ReflectionTests
             if(Vector3.Dot(rgb,channel)<100 || Vector3.Dot(rgb,Vector3.One-channel)>80)
                 throw new Exception($"Reflection {label}: {rgb}, expected {channel}");
         }
+        Console.WriteLine($"Testing visible and occluded reflection hits at {w}x{h}");
         var original=Sample();
         var depth=r.Depth[probe];
         r.Reflectors=new Reflector[]{new(0xffffffff,.2f),new(mirrorId,1),new(0,.3f)};
@@ -60,10 +61,16 @@ static class ReflectionTests
         r.Lights=[];
         r.RayPointShadows=false;
         r.CaptureLayers=false;
+        Console.WriteLine($"Testing mixed reflection hits and misses at {w}x{h}");
         r.Reflectors=new Reflector[]{new(mirrorId,1,.12f,2)};
         if(Sample().Z<70) throw new Exception("Reflection distance limit ignored");
         r.Reflectors=new Reflector[]{new(mirrorId,1,.12f,10)};
         Expect(Sample(),Vector3.UnitX,"roughness");
+        // Inside the same mirror, the centre hits red while cone rays well
+        // beyond the panel's edge see sky. Both paths must work in one draw.
+        int sky=probe+(int)(h*1.6f/5.625f)*w;
+        if(r.Ids[sky]!=mirrorId || r.Pixels[sky*4]<70)
+            throw new Exception("Reflection miss sampled geometry instead of sky");
         r.Reflectors=default;
         if(Sample()!=original || FrameRenderer.ActiveRayReflections)
             throw new Exception("Disabling reflections changed raster rendering");

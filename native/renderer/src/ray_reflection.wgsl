@@ -27,8 +27,11 @@ fn bounce(origin: vec3f, direction: vec3f, limit: f32, sky: vec3f) -> vec3f {
     // candidate. Primary visibility and object picking stay in the G-buffer.
     rayQueryInitialize(&q,casters,RayDesc(0u,2u,0.,limit,origin,direction));
     while rayQueryProceed(&q) {}
+    // Inspect only the tag on a miss. Keep the full intersection read inside
+    // the hit path. Eager instance fetches can fault on llvmpipe 25.2.8
+    // when neighbouring cone rays miss the geometry.
+    if (rayQueryGetCommittedIntersection(&q).kind == 0u) { return sky; }
     let hit = rayQueryGetCommittedIntersection(&q);
-    if (hit.kind == 0u) { return sky; }
     let moving = (hit.instance_custom_index & 1u) != 0u;
     let first = ((hit.instance_custom_index >> 1u) + hit.primitive_index) * 3u;
     let a = hit_vertex(first,moving);
