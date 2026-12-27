@@ -96,7 +96,7 @@ public abstract unsafe partial class ReconstructionSession : IDisposable
     }
 
     private protected ReconstructionSession(FrameRenderer renderer, Binding binding,string rangeSymbol,
-        bool supportsPairs=false,bool supportsDynamicPairs=false)
+        bool supportsPairs=false,bool supportsDynamicPairs=false,bool rayGuides=false)
     {
         var (module, config, record, read, close, configure) = binding;
         this.renderer = renderer;
@@ -105,7 +105,7 @@ public abstract unsafe partial class ReconstructionSession : IDisposable
         this.read = (delegate* unmanaged[Cdecl]<nint, State*, void>)read;
         this.close = (delegate* unmanaged[Cdecl]<nint, void>)close;
         effect = new Dx12Effect(record, config.Session) {
-            Reconstruct = true, SupportsPairs = supportsPairs, SupportsDynamicPairs = supportsDynamicPairs
+            Reconstruct = true, SupportsPairs = supportsPairs, SupportsDynamicPairs = supportsDynamicPairs, RayGuides=rayGuides
         };
         this.configure = (delegate* unmanaged[Cdecl]<Config*, int>)configure;
         previousTemporal = renderer.TemporalReconstruction;
@@ -169,7 +169,7 @@ public abstract unsafe partial class ReconstructionSession : IDisposable
 
     private protected static bool Start<TMode,T>(FrameRenderer renderer, string library, Guid? project,
         ReconstructionMethod method, int width, int height, TMode mode, Func<FrameRenderer,Binding,T> create,
-        [NotNullWhen(true)] out T? session, out string reason)
+        [NotNullWhen(true)] out T? session, out string reason, bool rayGuides=false)
         where TMode : struct, Enum where T : ReconstructionSession
     {
         ArgumentNullException.ThrowIfNull(renderer);
@@ -185,7 +185,7 @@ public abstract unsafe partial class ReconstructionSession : IDisposable
         { reason = "Requires a prepared Windows x64 DX12 device"; return false; }
         if (!Load(library,project,method,width,height,Convert.ToInt32(mode),renderer.ReversedZ,
             renderer.ProbeDevice.GetValueOrDefault(),
-            out var binding,out reason)) return false;
+            out var binding,out reason,rayGuides)) return false;
         try { session = create(renderer,binding); }
         catch { binding.CloseUnused(); throw; }
         return true;
@@ -194,11 +194,11 @@ public abstract unsafe partial class ReconstructionSession : IDisposable
     // The background loader holds its own device reference. No callbacks into the
     // renderer or changes to its state are allowed on that path.
     static bool Load(string library, Guid? project, ReconstructionMethod method, int width, int height,
-        int mode, bool reversed, nint device, out Binding binding, out string reason)
+        int mode, bool reversed, nint device, out Binding binding, out string reason,bool rayGuides=false)
     {
         binding = default;
         var (prefix,runtime)=method switch {
-            ReconstructionMethod.Dlss=>("forge_dlss_","nvngx_dlss.dll"),
+            ReconstructionMethod.Dlss=>("forge_dlss_",rayGuides?"nvngx_dlssd.dll":"nvngx_dlss.dll"),
             ReconstructionMethod.Fsr=>("forge_fsr_","amd_fidelityfx_upscaler_dx12.dll"),
             ReconstructionMethod.Xess=>("forge_xess_","libxess.dll"),
             _=>throw new ArgumentOutOfRangeException(nameof(method))
@@ -219,7 +219,7 @@ public abstract unsafe partial class ReconstructionSession : IDisposable
                 NativeLibrary.GetExport(module,"forge_fsr_frame");
                 NativeLibrary.GetExport(module,"forge_fsr_provider");
             }
-            nint visitor = NativeLibrary.GetExport(module, prefix+"prepare");
+            nint visitor = NativeLibrary.GetExport(module, prefix+(rayGuides ? "prepare_ray" : "prepare"));
             nint record = NativeLibrary.GetExport(module, prefix+"record");
             nint read = NativeLibrary.GetExport(module, prefix+"state");
             nint configure = NativeLibrary.GetExport(module, prefix+"configure");

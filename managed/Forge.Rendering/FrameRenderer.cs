@@ -413,7 +413,8 @@ public sealed partial class FrameRenderer
             motion.Clip=valid?prior.Camera:Matrix4x4.Identity;
             motion.Origin=valid?prior.Origin:default;
             motion.Token=(ulong)Interlocked.Increment(ref nextMotionToken);
-            motion.Debug=DebugMotion?1u:0u;
+            motion.Debug=DebugMotion ? 1u :
+                direct && Dx12Effect.Record!=0 && Dx12Effect.RayGuides ? 2u : 0u;
         }
         var points = Lights;
         if (!(LightSourceRadius >= 0 && LightSourceRadius <= 255f/64))

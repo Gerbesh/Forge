@@ -24,7 +24,18 @@ public readonly record struct DlssResolutionRange(int MinWidth,int MinHeight,int
 /// <summary>Optional NVIDIA DLSS Super Resolution integration. Dispose before shutdown.</summary>
 public sealed class DlssSession : ReconstructionSession
 {
-    internal DlssSession(FrameRenderer renderer, Binding binding) : base(renderer,binding,"forge_dlss_range") { }
+    internal DlssSession(FrameRenderer renderer, Binding binding,bool guided=false)
+        : base(renderer,binding,"forge_dlss_range",rayGuides:guided) => RayReconstruction=guided;
+
+    public bool RayReconstruction { get; }
+
+    /// <summary>Enable NVIDIA DLSS Ray Reconstruction with the optional dual-runtime module.
+    /// Set renderer.RayCamera and Reflectors before submitting. If no DXR reflection pass
+    /// produces guides the frame falls back to TAA and LastDx12Status reports Declined.</summary>
+    public static bool TryEnableRayReconstruction(FrameRenderer renderer,string library,Guid project,
+        int width,int height,DlssMode mode,[NotNullWhen(true)] out DlssSession? session,out string reason)
+        => Start(renderer,library,project,ReconstructionMethod.Dlss,width,height,mode,
+            static (r,b)=>new DlssSession(r,b,true),out session,out reason,rayGuides:true);
 
     public DlssResolutionRange Range=>new(InputRange);
 

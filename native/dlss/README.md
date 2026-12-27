@@ -1,4 +1,4 @@
-# NVIDIA DLSS Super Resolution и DLAA
+# NVIDIA DLSS Super Resolution, DLAA и Ray Reconstruction
 
 Дополнительный модуль для Forge.Rendering, Windows x64, Direct3D 12 и совместимой видеокарты GeForce RTX. Приложение само выбирает режим. Базовые сборки Forge не зависят от NGX. Модуль работает в `Submit` → `PresentScaled` до наложения интерфейса. Он не меняет `Draw`, статические захваты CLI и окно Runner на SDL.
 
@@ -15,6 +15,42 @@ $env:WGPU_BACKEND = 'dx12'
 ```
 
 Переменная `DLSS_SDK` должна указывать на корень SDK с каталогами `include`, `lib/Windows_x86_64/x64` и `lib/Windows_x86_64/rel`. Устанавливайте графический API до создания устройства.
+
+## Ray Reconstruction для отражений
+
+Дополнительная сборка сохраняет обычные DLSS и DLAA. Для неё нужен распакованный [Streamline SDK](https://github.com/NVIDIA-RTX/Streamline/releases) с каталогами `external/ngx-sdk` и `bin/x64`. Проверена версия 2.14.16. Модуль вызывает NGX напрямую и использует две подписанные библиотеки, `nvngx_dlss.dll` и `nvngx_dlssd.dll`. Загрузчик Streamline и генерация кадров в этом режиме не используются.
+
+```powershell
+./native/dlss/Build.ps1 -Sdk $env:STREAMLINE_SDK -RayReconstruction -Output .work/rr
+$env:WGPU_BACKEND = 'dx12'
+dotnet run --project tests/Dlss -c Release -- .work/rr/ForgeDlss.dll .work/rr/fullhd 1080 --ray-reconstruction --rays --visual
+dotnet run --project tests/Dlss -c Release -- .work/rr/ForgeDlss.dll .work/rr/qhd 1440 Quality --ray-reconstruction --rays
+```
+
+Используйте новый каталог для каждого прогона. Сравнение с обычным DLSS на той же сцене запускается заменой `--ray-reconstruction` на `--reflections`. При измерении времени GPU уберите `--visual`.
+
+```csharp
+FrameRenderer.Prepare(WarmupPipelines.DeferredMotion | WarmupPipelines.Temporal |
+                      WarmupPipelines.RayReflections);
+renderer.Reflectors = materials;
+renderer.TemporalReconstruction = true;
+if (!DlssSession.TryEnableRayReconstruction(renderer, libraryPath, projectGuid, width, height,
+                                            DlssMode.Quality, out var rr, out var reason))
+    Console.WriteLine(reason);
+using (rr)
+{
+    while (running)
+    {
+        renderer.RayCamera = (view, projection);
+        renderer.Submit(rr?.RenderWidth ?? width, rr?.RenderHeight ?? height, view * projection);
+        renderer.PresentScaled(width, height, window, hud: hud);
+    }
+}
+```
+
+Матрицы задаются до смещения пикселей TAA и до переноса начала координат. ABI v6 передаёт их вместе с четырьмя плоскостями разрешения сцены. Для отражающего покрытия вес блика совпадает с коэффициентом смешивания в шейдере. Расстояние измеряется в мировых единицах. Для шероховатой поверхности берётся ближайшее попадание из четырёх лучей. Пустое небо получает 65504. Буферы содержат непрозрачный слой до частиц и интерфейса. Цвет сцены в этой версии ограничен обычным диапазоном SDR. Уровень качества задаёт фиксированное разрешение входа.
+
+При отсутствии активной трассировки отражений движок возвращается к TAA. Смотрите `LastDx12Status` и счётчик `Statistics.Evaluations`. Проверка `cargo test --release guided_reflection -- --nocapture` читает все четыре плоскости на совместимом DX12-устройстве и пропускает измерение при отсутствии поддержки. Для проверки включите DX12 в переменной окружения выше.
 
 ## Подключение из C#
 

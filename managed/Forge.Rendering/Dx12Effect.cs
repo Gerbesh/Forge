@@ -18,6 +18,9 @@ public readonly record struct Dx12Effect(nint Record, nint Context)
     /// <summary>Allow ABI v5 only on an explicit opt-in recorder that supports
     /// variable raster dimensions and a synchronized pair in the same frame.</summary>
     public bool SupportsDynamicPairs { get; init; }
+    /// <summary>ABI v6. Request fixed-size reflectance, normal and hit distance buffers.
+    /// The caller sets RayCamera before submitting the unjittered view-projection.</summary>
+    public bool RayGuides { get; init; }
 }
 
 public enum Dx12Status : uint { Disabled, Unsupported, Busy, Declined, Applied }
@@ -80,11 +83,25 @@ public sealed partial class FrameRenderer
     public uint PairIntervalMicros { get; set; }
     public uint LastPairIntervalMicros { get; private set; }
 
+    /// <summary>Unjittered world-to-view and view-to-clip for a guided DX12 pass.
+    /// Set before Submit. Their product must be the submitted world-space matrix.</summary>
+    public (Matrix4x4 View, Matrix4x4 Projection)? RayCamera { get; set; }
+    (Matrix4x4 View,Matrix4x4 Projection) submittedRayCamera;
+
+    [StructLayout(LayoutKind.Explicit)]
+    struct Extra
+    {
+        [FieldOffset(0)] public uint Target;
+        [FieldOffset(4)] public uint Measured;
+        [FieldOffset(0)] public Matrix4x4 View;
+        [FieldOffset(64)] public Matrix4x4 Projection;
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     struct NativePair
     {
         public NativePass Pass;
-        public uint Target, Measured;
+        public Extra Data;
     }
 
     unsafe NativePair Descriptor(NativePass pass)
@@ -93,9 +110,14 @@ public sealed partial class FrameRenderer
         if (pass.Version is 3 or 5)
         {
             if (PairIntervalMicros>32000) throw new ArgumentOutOfRangeException(nameof(PairIntervalMicros));
-            pass.Size=(uint)sizeof(NativePair);
+            pass.Size=(uint)sizeof(NativePass)+8;
         }
-        return new(){Pass=pass,Target=PairIntervalMicros};
+        if (pass.Version==6)
+        {
+            pass.Size=(uint)sizeof(NativePair);
+            return new(){Pass=pass,Data=new(){View=submittedRayCamera.View,Projection=submittedRayCamera.Projection}};
+        }
+        return new(){Pass=pass,Data=new(){Target=PairIntervalMicros}};
     }
 
     /// <summary>True only after an extra swap succeeded for the latest source frame.</summary>
@@ -105,6 +127,7 @@ public sealed partial class FrameRenderer
     {
         LastIntermediatePresented=false;
         if (!reconstruct) return 1;
+        if (Dx12Effect.Record!=0 && Dx12Effect.RayGuides) return 6;
         bool paired=PresentIntermediates && Dx12Effect.SupportsPairs && window!=0 && sync &&
             (simple || RepeatPairOverlays) &&
             NextPresentationObserver==default;
@@ -116,7 +139,7 @@ public sealed partial class FrameRenderer
     void RecordPassResult(NativePair descriptor,bool vk)
     {
         var pass=descriptor.Pass;
-        LastPairIntervalMicros=descriptor.Measured;
+        LastPairIntervalMicros=pass.Version is 3 or 5 ? descriptor.Data.Measured : 0;
         LastIntermediatePresented=!vk && pass.Version is 3 or 5 && (uint)pass.Status==5;
         var status=LastIntermediatePresented ? Dx12Status.Applied : pass.Status;
         LastNativeStatus=(NativePassStatus)status;

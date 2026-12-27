@@ -29,9 +29,13 @@ if (args is ["--reflex-check",var reflexPath,var samplePath,var height])
     return;
 }
 
+bool guided = args.Contains("--ray-reconstruction");
+if (guided && args.Any(a=>a is "--fsr" or "--xess" or "--reflection-pairs" or "--switch" or "--lifecycle" or "--dynamic" or "--pressure"))
+    throw new ArgumentException("Ray reconstruction requires the DLSS module and a fixed preset or the full preset sweep");
+args=args.Where(a=>a!="--ray-reconstruction").ToArray();
 bool night = args.Contains("--night");
 bool mirrorPairs = args.Contains("--reflection-pairs");
-bool mirrors = mirrorPairs || args.Contains("--reflections");
+bool mirrors = guided || mirrorPairs || args.Contains("--reflections");
 args = args.Where(a=>a!="--reflections" && a!="--reflection-pairs").ToArray();
 bool pairs = args.Contains("--ray-pairs");
 bool rays = pairs || args.Contains("--rays");
@@ -90,7 +94,7 @@ hud[marker] = hud[marker+2] = hud[marker+3] = 255;
 var reports = new List<object>();
 ReconstructionSession? session = null;
 string native = intel || amd ? "NativeAA" : "Dlaa";
-string provider = amd ? "FSR" : intel ? "XeSS" : "DLSS";
+string provider = amd ? "FSR" : intel ? "XeSS" : guided ? "DLSS-RR" : "DLSS";
 
 bool Enable(string library, string mode, out string reason)
 {
@@ -105,6 +109,13 @@ bool Enable(string library, string mode, out string reason)
     {
         bool ok = XessSession.TryEnable(r,library,w,h,Enum.Parse<XessMode>(mode),out var xe,out reason);
         session=xe;
+        return ok;
+    }
+    if (guided)
+    {
+        bool ok = DlssSession.TryEnableRayReconstruction(r,library,project,w,h,Enum.Parse<DlssMode>(mode),out var rr,out reason);
+        session=rr;
+        if (ok) Require(rr!.RayReconstruction && r.Dx12Effect.RayGuides,"Guided mode was not installed");
         return ok;
     }
     bool installed = DlssSession.TryEnable(r,library,project,w,h,Enum.Parse<DlssMode>(mode),out var nv,out reason);
@@ -386,8 +397,10 @@ void Run(string? mode, bool reversed=false)
         Matrix4x4 Camera(float angle)
         {
             var eye = focus + Vector3.Transform(new Vector3(7,17,24), Matrix4x4.CreateRotationY(angle));
-            return Matrix4x4.CreateLookAt(eye,focus,Vector3.UnitY) *
-                Matrix4x4.CreateOrthographic(27,27f*h/w,reversed?150:.1f,reversed?.1f:150);
+            var view=Matrix4x4.CreateLookAt(eye,focus,Vector3.UnitY);
+            var projection=Matrix4x4.CreateOrthographic(27,27f*h/w,reversed?150:.1f,reversed?.1f:150);
+            if (guided) r.RayCamera=(view,projection);
+            return view*projection;
         }
         void Frame(float angle, bool capture=true, bool measure=false)
         {
@@ -452,6 +465,19 @@ void Run(string? mode, bool reversed=false)
             r.ResetMotionHistory();
             Frame(-.35f);
             Require(session.Statistics.Resets == 2, "Camera cut did not reset reconstruction");
+            if (guided)
+            {
+                var ready=session.Statistics;
+                r.Reflectors=default;
+                r.Submit(sw,sh,Camera(.21f));
+                r.PresentScaled(w,h,0);
+                Require(r.LastDx12Status==Dx12Status.Declined && r.TemporalReconstruction && session.Statistics==ready,
+                    "No guides must use TAA and leave the module idle");
+                r.Capture(pixels);
+                r.Reflectors=water;
+                Frame(.22f);
+                Require(session.Statistics.Resets==3,"Missing reset after losing reflection guides");
+            }
         }
         gpu.Sort();
         screen.Sort();

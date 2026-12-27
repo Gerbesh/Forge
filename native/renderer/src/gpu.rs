@@ -429,6 +429,7 @@ struct Surface {
     filter: Sampler,
     bloom: Option<BloomTargets>,
     gbuffer: Option<deferred::GBuffer>,
+    guides: Option<ray::Guides>,
     focus: Option<(Image, BindGroup)>,
     readback: Option<Buffer>,
     pitch: u32,
@@ -508,6 +509,7 @@ impl Surface {
             filter,
             bloom: None,
             gbuffer: None,
+            guides: None,
             focus: None,
             readback: None,
             pitch,
@@ -683,7 +685,19 @@ impl Gpu {
             &DeviceDescriptor {
                 label: Some("Forge offscreen renderer"),
                 required_features: features,
-                required_limits: Limits::default(),
+                required_limits: Limits {
+                    max_color_attachment_bytes_per_sample: if adapter.get_info().backend
+                        == Backend::Dx12
+                        && features.contains(ray::FEATURES)
+                        && adapter.limits().max_color_attachment_bytes_per_sample
+                            >= ray::GUIDE_BYTES
+                    {
+                        ray::GUIDE_BYTES
+                    } else {
+                        Limits::default().max_color_attachment_bytes_per_sample
+                    },
+                    ..Limits::default()
+                },
                 memory_hints: MemoryHints::Performance,
             },
             None,
@@ -1238,6 +1252,18 @@ impl Gpu {
                 self.surface.as_mut().unwrap().gbuffer = Some(targets);
             }
         }
+        let surface = self.surface.as_mut().unwrap();
+        if history.as_ref().is_some_and(motion::History::guides)
+            && self.active_rays & ray::REFLECTIONS != 0
+            && self.device.limits().max_color_attachment_bytes_per_sample >= ray::GUIDE_BYTES
+        {
+            self.rays.as_mut().unwrap().prepare_guides(&self.device)?;
+            surface
+                .guides
+                .get_or_insert_with(|| ray::Guides::new(&self.device, w, h));
+        } else {
+            surface.guides = None;
+        }
         if graph.bloom && self.surface.as_ref().unwrap().bloom.is_none() {
             let bloom = BloomTargets::new(self, self.surface.as_ref().unwrap());
             self.surface.as_mut().unwrap().bloom = Some(bloom);
@@ -1442,16 +1468,37 @@ impl Gpu {
                             .unwrap()
                             .lighting(self, s, capture.is_some())
                     });
-                    let attachments = [
+                    let mut attachments = [
                         s.color.attachment(SKY),
                         s.normals.attachment(Color::TRANSPARENT),
                         capture
                             .as_ref()
                             .and_then(|c| c.light.attachment(Color::TRANSPARENT)),
+                        None,
+                        None,
+                        None,
                     ];
+                    let count = if let Some(g) = &s.guides {
+                        let clear = |v| Color {
+                            r: v,
+                            g: v,
+                            b: v,
+                            a: 1.,
+                        };
+                        attachments[2] = g.0[0].attachment(clear(0.5));
+                        attachments[3] = g.0[1].attachment(Color::BLACK);
+                        attachments[4] = g.0[2].attachment(Color {
+                            b: 1.,
+                            ..Color::BLACK
+                        });
+                        attachments[5] = g.0[3].attachment(clear(65504.));
+                        6
+                    } else {
+                        2 + usize::from(capture.is_some())
+                    };
                     let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                         label: Some("Deferred lighting"),
-                        color_attachments: &attachments[..2 + usize::from(capture.is_some())],
+                        color_attachments: &attachments[..count],
                         depth_stencil_attachment: None,
                         timestamp_writes: self.timestamp(index),
                         occlusion_query_set: None,

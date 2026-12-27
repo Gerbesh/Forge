@@ -128,6 +128,12 @@ public sealed partial class FrameRenderer
     {
         if (width is <=0 or >8192 || height is <=0 or >8192 || width*height>16_777_216)
             throw new ArgumentOutOfRangeException(nameof(width));
+        if (Dx12Effect.Record!=0 && Dx12Effect.RayGuides)
+        {
+            if (RayCamera is not { } camera || camera.View*camera.Projection!=viewProjection)
+                throw new InvalidOperationException("Set RayCamera to match the submitted projection");
+            submittedRayCamera=camera;
+        }
         var vp=Matrix4x4.CreateScale(1/scale)*Matrix4x4.CreateTranslation(origin)*viewProjection;
         DrawFrame(width,height,viewProjection,vp,dynamicVertices,false,true);
     }

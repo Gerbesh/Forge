@@ -15,6 +15,7 @@ pub(super) struct Inputs<'a> {
     pub reversed: bool,
     pub temporal: Option<&'a temporal::Frame>,
     pub token: u64,
+    pub guides: Option<(&'a [f32; 32], &'a [Image; 4])>,
     pub start: Option<RenderPassTimestampWrites<'a>>,
 }
 
@@ -228,6 +229,8 @@ impl NativePass {
         // Declare all inputs as shader reads and the external output as
         // a rendered attachment in wgpu's state tracker. Never infer states
         // from the last pass (which may be retained, motion or a depth copy).
+        let guide =
+            |i: usize| BindingResource::TextureView(input.guides.map_or(view, |(_, g)| &g[i].view));
         let group = bind(
             device,
             &self.prepare,
@@ -237,6 +240,10 @@ impl NativePass {
                 BindingResource::TextureView(motion.map_or(view, |m| &m.view)),
                 BindingResource::TextureView(prior.map_or(view, |h| &h.colour.view)),
                 BindingResource::TextureView(prior.map_or(&depth.view, |h| &h.depth.view)),
+                guide(0),
+                guide(1),
+                guide(2),
+                guide(3),
             ],
         );
         {

@@ -19,6 +19,102 @@ pub(crate) struct History<'a> {
     positions: &'a [u8],
 }
 
+#[test]
+fn guided_reflection_reports_primary_material_and_world_hit() {
+    let mut gpu = Gpu::new("").unwrap();
+    if !gpu.device.features().contains(ray::FEATURES)
+        || gpu.device.limits().max_color_attachment_bytes_per_sample < ray::GUIDE_BYTES
+    {
+        eprintln!("No guided DXR pipeline");
+        return;
+    }
+    gpu.configure(DIRECT, "").unwrap();
+    // At the centre the +Z camera ray bounces towards +X. The side wall
+    // is 1.6 world units away, or 0.8 in the scaled acceleration structure.
+    let v = |x, y, z, id| [x, y, z, 1., 0., -1., 1., 0., 0., f32::from_bits(id)];
+    let verts = [
+        v(-0.75, -1.5, 0.25, 7),
+        v(0.75, -1.5, 1.75, 7),
+        v(0., 1.5, 1., 7),
+        v(1.6, -2., 0., 8),
+        v(1.6, 2., 0., 8),
+        v(1.6, 0., 2., 8),
+    ];
+    let (w, h) = (1920, 1080);
+    let frame = Descriptor {
+        clip: Mat4::IDENTITY.to_cols_array(),
+        origin: [0.; 4],
+        models: std::ptr::null(),
+        positions: std::ptr::null(),
+        token: 1,
+        debug: 2,
+    };
+    let draw = |gpu: &mut Gpu, frame: &Descriptor| {
+        gpu.render(
+            w,
+            h,
+            Geometry {
+                history: Some(unsafe { frame.read(0, 6) }.unwrap()),
+                emitters: &[],
+                ranges: &[],
+                transforms: &[],
+                bytes: bytemuck::cast_slice(&verts),
+                fixed_count: 0,
+                revision: 0,
+            },
+            Mat4::IDENTITY,
+            Lights {
+                parameters: [0.; 4],
+                lens: [0.; 5],
+                lighting: [1.; 8],
+                origin_scale: [0., 0., 0., 0.5],
+                sun: Vec3::Y,
+                lamps: &[],
+                mirrors: &[[7, 0.5f32.to_bits(), 0.03125f32.to_bits(), 0]],
+            },
+            [std::ptr::null_mut(); 5],
+        )
+        .unwrap();
+    };
+    draw(&mut gpu, &frame);
+    let guides = &gpu.surface.as_ref().unwrap().guides.as_ref().unwrap().0;
+    let centre = (h / 2 * w + w / 2) as usize;
+    let mut data = vec![0u8; (w * h * 8) as usize];
+    let load = |i: usize, stride, data: &mut [u8]| unsafe {
+        gpu.download(&guides[i], data.as_mut_ptr(), w, h, stride)
+            .unwrap();
+    };
+    load(0, 4, &mut data);
+    assert!((126..=129).contains(&data[4 * centre]));
+    assert_eq!(data[4 * centre + 1], 0);
+    assert!(matches!(data[0], 127 | 128)); // 0.5 in UNORM8
+    load(1, 4, &mut data);
+    assert!(
+        data[4 * centre..4 * centre + 3]
+            .iter()
+            .all(|n| (126..=129).contains(n))
+    );
+    assert_eq!(data[0], 0);
+    load(2, 8, &mut data);
+    let half = |i: usize, data: &[u8]| u16::from_le_bytes([data[i], data[i + 1]]);
+    assert!((0x39a0..=0x39b0).contains(&half(8 * centre, &data)));
+    assert!((0xb9a0..=0xb9b0).contains(&half(8 * centre + 4, &data)));
+    assert_eq!(half(8 * centre + 6, &data), 0x2800);
+    load(3, 2, &mut data);
+    assert_eq!(half(0, &data), 0x7bff);
+    let t = half(2 * centre, &data);
+    assert!((0x3e60..=0x3e6a).contains(&t), "hit {t:04x}");
+    draw(
+        &mut gpu,
+        &Descriptor {
+            debug: 0,
+            token: 2,
+            ..frame
+        },
+    );
+    assert!(gpu.surface.as_ref().unwrap().guides.is_none());
+}
+
 impl Descriptor {
     pub(crate) unsafe fn read(
         &self,
@@ -26,7 +122,7 @@ impl Descriptor {
         streamed: u32,
     ) -> Result<History<'_>, String> {
         if self.token == 0
-            || self.debug > 1
+            || self.debug > 2
             || self.origin[3] < 0.
             || !self.clip.iter().chain(&self.origin).all(|n| n.is_finite())
             || (transforms > 0 && self.models.is_null())
@@ -329,7 +425,10 @@ impl History<'_> {
         self.frame.token
     }
     pub fn debug(&self) -> bool {
-        self.frame.debug != 0
+        self.frame.debug == 1
+    }
+    pub fn guides(&self) -> bool {
+        self.frame.debug == 2
     }
 }
 

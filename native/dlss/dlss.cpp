@@ -8,6 +8,9 @@
 #include <memory>
 #include <string>
 #include <nvsdk_ngx_helpers.h>
+#ifdef FORGE_RAY_RECONSTRUCTION
+#include <nvsdk_ngx_helpers_dlssd_d3d.h>
+#endif
 #include "forge_renderer.h"
 #include "forge_reconstruction.h"
 
@@ -32,6 +35,7 @@ struct Feature {
     NVSDK_NGX_Parameter* params = nullptr;
     NVSDK_NGX_Handle* handle = nullptr;
     bool reversed = false;
+    bool guided = false;
     uint32_t width = 0, height = 0;
     unsigned maxW = 0, maxH = 0, minW = 0, minH = 0;
     uint64_t previous = 0;
@@ -56,12 +60,22 @@ struct Feature {
     bool prepare(const Config& cfg, ID3D12Device* d) {
         device = d;
         if (!ok(2, NVSDK_NGX_D3D12_GetCapabilityParameters(&params))) return false;
+        auto capability = NVSDK_NGX_Parameter_SuperSampling_Available;
+        auto failure = NVSDK_NGX_Parameter_SuperSampling_FeatureInitResult;
+        auto optimal = NGX_DLSS_GET_OPTIMAL_SETTINGS;
+#ifdef FORGE_RAY_RECONSTRUCTION
+        if (guided) {
+            capability = NVSDK_NGX_Parameter_SuperSamplingDenoising_Available;
+            failure = NVSDK_NGX_Parameter_SuperSamplingDenoising_FeatureInitResult;
+            optimal = NGX_DLSSD_GET_OPTIMAL_SETTINGS;
+        }
+#endif
         int available = 0;
-        if (!ok(3, NVSDK_NGX_Parameter_GetI(params, NVSDK_NGX_Parameter_SuperSampling_Available, &available)))
+        if (!ok(3, NVSDK_NGX_Parameter_GetI(params, capability, &available)))
             return false;
         if (!available) {
             int reason = 0;
-            NVSDK_NGX_Parameter_GetI(params, NVSDK_NGX_Parameter_SuperSampling_FeatureInitResult, &reason);
+            NVSDK_NGX_Parameter_GetI(params, failure, &reason);
             state.result = static_cast<uint32_t>(reason);
             return false;
         }
@@ -70,14 +84,14 @@ struct Feature {
         reversed = cfg.reversed != 0;
         float sharpness = 0;
         const auto mode = modes[cfg.mode];
-        if (!ok(4, NGX_DLSS_GET_OPTIMAL_SETTINGS(params, width, height, mode,
+        if (!ok(4, optimal(params, width, height, mode,
                 &state.width, &state.height, &maxW, &maxH, &minW, &minH, &sharpness))) return false;
         if (!state.width || !state.height || state.width > width || state.height > height ||
             (cfg.mode == 0 && (state.width != width || state.height != height))) return false;
 
         // Keep DLAA native. Older runtimes and unsupported combinations
         // supply no range or one fixed pair. Always create at NGX's optimum.
-        if (cfg.mode == 0 || !minW || !minH || minW > state.width || minH > state.height ||
+        if (guided || cfg.mode == 0 || !minW || !minH || minW > state.width || minH > state.height ||
             maxW < state.width || maxH < state.height || maxW > width || maxH > height) {
             minW = maxW = state.width;
             minH = maxH = state.height;
@@ -104,8 +118,23 @@ struct Feature {
         creation.InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_MVLowRes |
             NVSDK_NGX_DLSS_Feature_Flags_MVJittered | NVSDK_NGX_DLSS_Feature_Flags_AutoExposure;
         if (reversed) creation.InFeatureCreateFlags |= NVSDK_NGX_DLSS_Feature_Flags_DepthInverted;
-        if (!ok(6, NGX_D3D12_CREATE_DLSS_EXT(list.Get(), 1, 1, &handle, params, &creation)) ||
-            !check(list->Close())) return false;
+#ifdef FORGE_RAY_RECONSTRUCTION
+        if (guided) {
+            NVSDK_NGX_DLSSD_Create_Params ray{};
+            ray.InWidth = state.width;
+            ray.InHeight = state.height;
+            ray.InTargetWidth = width;
+            ray.InTargetHeight = height;
+            ray.InPerfQualityValue = mode;
+            ray.InFeatureCreateFlags = creation.InFeatureCreateFlags & ~NVSDK_NGX_DLSS_Feature_Flags_AutoExposure;
+            ray.InDenoiseMode = NVSDK_NGX_DLSS_Denoise_Mode_DLUnified;
+            ray.InRoughnessMode = NVSDK_NGX_DLSS_Roughness_Mode_Packed;
+            ray.InUseHWDepth = NVSDK_NGX_DLSS_Depth_Type_HW;
+            if (!ok(6, NGX_D3D12_CREATE_DLSSD_EXT(list.Get(), 1, 1, &handle, params, &ray))) return false;
+        } else
+#endif
+        if (!ok(6, NGX_D3D12_CREATE_DLSS_EXT(list.Get(), 1, 1, &handle, params, &creation))) return false;
+        if (!check(list->Close())) return false;
         ID3D12CommandList* commands[] = { list.Get() };
         queue->ExecuteCommandLists(1, commands);
         return check(queue->Signal(fence.Get(), 1)) && check(fence->SetEventOnCompletion(1, nullptr))
@@ -113,7 +142,9 @@ struct Feature {
     }
 
     bool record(const ForgeDx12Frame& f) {
-        const bool compatible = f.version == 4 ?
+        const bool compatible = guided ?
+            f.version == 6 && f.size >= sizeof(ForgeDx12Guided) && f.width == state.width && f.height == state.height :
+            f.version == 4 ?
             f.width >= minW && f.width <= maxW && f.height >= minH && f.height <= maxH :
             f.version == 2 && f.width == state.width && f.height == state.height;
         if (!compatible || f.size < sizeof(ForgeDx12Reconstruction) ||
@@ -139,7 +170,8 @@ struct Feature {
 
         constexpr auto read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
         constexpr auto all = read | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-        D3D12_RESOURCE_BARRIER barriers[4]{};
+        D3D12_RESOURCE_BARRIER barriers[8]{};
+        UINT count = 4;
         auto transition = [&](int i, ID3D12Resource* resource, D3D12_RESOURCE_STATES before,
                               D3D12_RESOURCE_STATES after) {
             barriers[i].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -150,13 +182,46 @@ struct Feature {
         transition(2, eval.pInMotionVectors, all, read);
         transition(3, eval.Feature.pInOutput, D3D12_RESOURCE_STATE_RENDER_TARGET,
                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        list->ResourceBarrier(4, barriers);
-        if (!ok(8, NGX_D3D12_EVALUATE_DLSS_EXT(list, handle, params, &eval))) {
+        NVSDK_NGX_Result result;
+#ifdef FORGE_RAY_RECONSTRUCTION
+        if (guided) {
+            auto& g = reinterpret_cast<const ForgeDx12Guided&>(f);
+            NVSDK_NGX_D3D12_DLSSD_Eval_Params ray{};
+            ray.pInColor = eval.Feature.pInColor;
+            ray.pInOutput = eval.Feature.pInOutput;
+            ray.pInDepth = eval.pInDepth;
+            ray.pInMotionVectors = eval.pInMotionVectors;
+            ray.InRenderSubrectDimensions = eval.InRenderSubrectDimensions;
+            ray.InJitterOffsetX = eval.InJitterOffsetX;
+            ray.InJitterOffsetY = eval.InJitterOffsetY;
+            ray.InMVScaleX = ray.InMVScaleY = 1.f;
+            ray.InReset = eval.InReset;
+            ray.pInDiffuseAlbedo = static_cast<ID3D12Resource*>(g.diffuse);
+            ray.pInSpecularAlbedo = static_cast<ID3D12Resource*>(g.specular);
+            ray.pInNormals = static_cast<ID3D12Resource*>(g.normal_roughness);
+            ray.pInSpecularHitDistance = static_cast<ID3D12Resource*>(g.hit_distance);
+            ray.pInWorldToViewMatrix = const_cast<float*>(g.world_to_view);
+            ray.pInViewToClipMatrix = const_cast<float*>(g.view_to_clip);
+            transition(4, ray.pInDiffuseAlbedo, all, read);
+            transition(5, ray.pInSpecularAlbedo, all, read);
+            transition(6, ray.pInNormals, all, read);
+            transition(7, ray.pInSpecularHitDistance, all, read);
+            count = 8;
+            list->ResourceBarrier(count, barriers);
+            result = NGX_D3D12_EVALUATE_DLSSD_EXT(list, handle, params, &ray);
+        } else
+#endif
+        {
+            list->ResourceBarrier(count, barriers);
+            result = NGX_D3D12_EVALUATE_DLSS_EXT(list, handle, params, &eval);
+        }
+        if (!ok(8, result)) {
             previous = 0;
             return false; // Forge discards the entire list.
         }
-        for (auto& b : barriers) std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
-        list->ResourceBarrier(4, barriers);
+        for (UINT i = 0; i < count; ++i)
+            std::swap(barriers[i].Transition.StateBefore, barriers[i].Transition.StateAfter);
+        list->ResourceBarrier(count, barriers);
         previous = f.current;
         ++state.evaluations;
         if (eval.InReset) ++state.resets;
@@ -172,10 +237,12 @@ struct Session {
     const wchar_t* path = nullptr;
     NVSDK_NGX_FeatureCommonInfo common{};
     bool initialized = false;
+    bool guided = false;
     std::unique_ptr<Feature> feature;
 
     bool configure(Config& cfg) {
         auto next = std::make_unique<Feature>();
+        next->guided = guided;
         bool active = next->prepare(cfg, device.Get());
         cfg.state = next->state;
         if (active) feature = std::move(next);
@@ -202,13 +269,14 @@ struct Session {
 };
 }
 
-EXPORT void forge_dlss_prepare(void* context, void* device) noexcept {
+static void prepare(void* context, void* device, bool guided) noexcept {
     auto* cfg = static_cast<Config*>(context);
     if (!cfg || cfg->size != sizeof(Config) || cfg->mode >= std::size(modes) ||
         !device || !cfg->directory || !cfg->cache || !cfg->project) return;
     if (occupied.test_and_set()) { cfg->state.stage = 9; return; }
     try {
         auto session = std::make_unique<Session>();
+        session->guided = guided;
         bool active = session->prepare(*cfg, static_cast<ID3D12Device*>(device));
         if (active) {
             cfg->session = session.release();
@@ -217,6 +285,15 @@ EXPORT void forge_dlss_prepare(void* context, void* device) noexcept {
     } catch (...) { cfg->state.stage = 10; }
     occupied.clear();
 }
+
+EXPORT void forge_dlss_prepare(void* context, void* device) noexcept {
+    prepare(context, device, false);
+}
+#ifdef FORGE_RAY_RECONSTRUCTION
+EXPORT void forge_dlss_prepare_ray(void* context, void* device) noexcept {
+    prepare(context, device, true);
+}
+#endif
 
 // Only between frames, after draining the native pass queue.
 EXPORT int32_t forge_dlss_configure(Config* cfg) noexcept {

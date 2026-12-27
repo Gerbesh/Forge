@@ -32,6 +32,7 @@ fn bounce(origin: vec3f, direction: vec3f, limit: f32, sky: vec3f) -> vec3f {
     // when neighbouring cone rays miss the geometry.
     if (rayQueryGetCommittedIntersection(&q).kind == 0u) { return sky; }
     let hit = rayQueryGetCommittedIntersection(&q);
+    // FORGE_HIT_DISTANCE
     let moving = (hit.instance_custom_index & 1u) != 0u;
     let first = ((hit.instance_custom_index >> 1u) + hit.primitive_index) * 3u;
     let a = hit_vertex(first,moving);
@@ -94,5 +95,6 @@ fn reflect_surface(p: Interpolated, normal: vec3f, lit: vec3f) -> vec3f {
     }
     let grazing = pow(clamp(1. + dot(incoming,n),0.,1.),5.);
     let fresnel = mix(material.x, max(material.x,1.-rough),grazing);
+    // FORGE_REFLECTANCE
     return mix(lit,incoming_light,fresnel);
 }

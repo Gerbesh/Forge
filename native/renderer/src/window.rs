@@ -46,6 +46,14 @@ impl NativeEffect {
 }
 
 #[repr(C)]
+struct RayEffect {
+    base: NativeEffect,
+    camera: [f32; 32],
+}
+
+type NativeRequest<'a> = (Backend, u32, &'a mut NativeEffect, Option<&'a [f32; 32]>);
+
+#[repr(C)]
 struct PairTiming {
     target_us: u32,
     measured_us: u32,
@@ -552,7 +560,7 @@ impl Gpu {
         hud_revision: u64,
         source_size: Option<(u32, u32)>,
         temporal: Option<&temporal::Frame>,
-        native: Option<(Backend, u32, &mut NativeEffect)>,
+        native: Option<NativeRequest<'_>>,
         timing: Option<&mut PairTiming>,
         canvas: Option<&canvas::CanvasFrame>,
         observer: Option<&markers::Observer>,
@@ -712,7 +720,7 @@ impl Gpu {
         }
         // Reconstruction consumes the jittered world before built-in TAA. On decline
         // the temporal pass below still sees the original depth and colour.
-        let reconstruct = native.as_ref().is_some_and(|(_, _, e)| e.version >= 2);
+        let reconstruct = native.as_ref().is_some_and(|(_, _, e, _)| e.version >= 2);
         #[cfg(any(windows, target_os = "linux"))]
         let mut generated: Option<TextureView> = None;
         #[cfg(not(any(windows, target_os = "linux")))]
@@ -729,7 +737,7 @@ impl Gpu {
             #[cfg(not(any(windows, target_os = "linux")))]
             let result = {
                 let _ = (encoder, writes, texture, view);
-                if let Some((_, _, effect)) = native.take() {
+                if let Some((_, _, effect, _)) = native.take() {
                     effect.status = if temporal.is_some_and(|t| t.debug != 0) {
                         0
                     } else {
@@ -739,9 +747,12 @@ impl Gpu {
                 None
             };
             #[cfg(any(windows, target_os = "linux"))]
-            let result = if let Some((backend, wait_us, effect)) = native.take() {
+            let result = if let Some((backend, wait_us, effect, camera)) = native.take() {
                 if temporal.is_some_and(|t| t.debug != 0) {
                     effect.status = 0;
+                    None
+                } else if camera.is_some() && s.guides.is_none() {
+                    effect.status = 3;
                     None
                 } else if self
                     .native
@@ -780,6 +791,7 @@ impl Gpu {
                                 device: &self.device,
                                 queue: &self.queue,
                                 encoder,
+                                guides: camera.zip(s.guides.as_ref()).map(|(c, g)| (c, &g.0)),
                                 colour: texture,
                                 view,
                                 depth: &s.depth,
@@ -1448,6 +1460,7 @@ unsafe fn present_native(
 ) -> i32 {
     call(|gpu| unsafe {
         clock.split(|m| &mut m.lock);
+        let mut camera = None;
         let (native, timing) = match effect.as_ref() {
             None => (None, None),
             Some(e) if e.record.is_none() || (e.version >= 2 && temporal.is_null()) => {
@@ -1458,6 +1471,18 @@ unsafe fn present_native(
                     && e.size as usize == size_of::<NativeEffect>() =>
             {
                 (effect.as_mut(), None)
+            }
+            Some(e)
+                if e.version == 6
+                    && backend == Backend::Dx12
+                    && e.size as usize == size_of::<RayEffect>() =>
+            {
+                let ray = &mut *effect.cast::<RayEffect>();
+                if !ray.camera.iter().all(|v| v.is_finite()) {
+                    return Err("Invalid ray reconstruction camera".into());
+                }
+                camera = Some(&ray.camera);
+                (Some(&mut ray.base), None)
             }
             Some(e) if e.paired() && e.size as usize == size_of::<PairEffect>() => {
                 let pair = &mut *effect.cast::<PairEffect>();
@@ -1472,9 +1497,9 @@ unsafe fn present_native(
         if wait_us > 8000 {
             return Err("Native slot wait exceeds 8000 microseconds".into());
         }
-        let native = native.map(|e| (backend, wait_us, e));
+        let native = native.map(|e| (backend, wait_us, e, camera));
         let f = frame.as_ref().ok_or("Missing frame")?;
-        if native.as_ref().is_some_and(|(_, _, e)| e.paired())
+        if native.as_ref().is_some_and(|(_, _, e, _)| e.paired())
             && (backend != Backend::Dx12 || f.handle.is_null() || f.sync == 0 || observer.is_some())
         {
             return Err("Paired output requires a synchronized DX12 window and no observer".into());

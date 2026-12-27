@@ -74,6 +74,13 @@ struct Pair {
     intermediate: *mut c_void,
 }
 
+#[repr(C)]
+struct Guided {
+    real: Reconstruction,
+    guides: [*mut c_void; 4],
+    camera: [f32; 32],
+}
+
 struct Slot {
     allocator: ID3D12CommandAllocator,
     list: ID3D12GraphicsCommandList,
@@ -255,7 +262,9 @@ impl NativePass {
         self.begin().map_err(|e| e.to_string())?;
         let slot = self.slots[self.next].as_mut().unwrap();
         let data = Payload {
-            size: if intermediate.is_some() {
+            size: if input.guides.is_some() {
+                size_of::<Guided>()
+            } else if intermediate.is_some() {
                 size_of::<Pair>()
             } else if prior.is_some() {
                 size_of::<Reconstruction>()
@@ -300,15 +309,31 @@ impl NativePass {
                 .unwrap_or_default(),
             prior_offset: prior.map_or([0.; 2], |h| h.offset),
         };
-        let pair = Pair {
-            real: payload,
-            intermediate: intermediate
-                .map(|m| raw(&m.texture))
-                .transpose()?
-                .unwrap_or_default(),
+        let has_previous = payload.frame.previous != 0;
+        let record = effect.record.unwrap();
+        let code = if let Some((camera, g)) = input.guides {
+            let frame = Guided {
+                real: payload,
+                guides: [
+                    raw(&g[0].texture)?,
+                    raw(&g[1].texture)?,
+                    raw(&g[2].texture)?,
+                    raw(&g[3].texture)?,
+                ],
+                camera: *camera,
+            };
+            unsafe { record(effect.context, (&frame as *const Guided).cast()) }
+        } else {
+            let pair = Pair {
+                real: payload,
+                intermediate: intermediate
+                    .map(|m| raw(&m.texture))
+                    .transpose()?
+                    .unwrap_or_default(),
+            };
+            unsafe { record(effect.context, (&pair as *const Pair).cast()) }
         };
-        let code = unsafe { effect.record.unwrap()(effect.context, (&pair as *const Pair).cast()) };
-        let paired = code == 2 && intermediate.is_some() && pair.real.frame.previous != 0;
+        let paired = code == 2 && intermediate.is_some() && has_previous;
         let accepted = code == 1 || paired;
         if let Err(e) = unsafe { slot.list.Close() } {
             self.slots[self.next] = None;
@@ -334,6 +359,9 @@ impl NativePass {
         }
         if let Some(m) = intermediate {
             slot.planes.push(m.texture.clone());
+        }
+        if let Some((_, g)) = input.guides {
+            slot.planes.extend(g.iter().map(|t| t.texture.clone()));
         }
         if let Some(h) = prior {
             slot.planes

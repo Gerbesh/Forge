@@ -401,13 +401,40 @@ impl Casters {
     }
 }
 
+// Six simultaneous targets. Devices limited to the WebGPU minimum keep
+// ordinary reflections and decline the optional guided native pass.
+pub(super) const GUIDE_BYTES: u32 = 48;
+pub(super) struct Guides(pub [Image; 4]);
+
+const FORMATS: [TextureFormat; 4] = [NORMAL, NORMAL, COLOR, TextureFormat::R16Float];
+
+impl Guides {
+    pub fn new(device: &Device, w: u32, h: u32) -> Self {
+        Self(FORMATS.map(|format| {
+            Image::new(
+                device,
+                "Ray guide",
+                w,
+                h,
+                format,
+                if cfg!(test) {
+                    TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_SRC
+                } else {
+                    TextureUsages::TEXTURE_BINDING
+                },
+            )
+        }))
+    }
+}
+
 struct RayPipelines {
+    guided: Option<RenderPipeline>,
     lighting: RenderPipeline,
     capture: RenderPipeline,
 }
 
 impl RayPipelines {
-    fn new(device: &Device, reflections: bool) -> Result<Self, String> {
+    fn shader(device: &Device, reflections: bool, guided: bool) -> Result<ShaderModule, String> {
         let mut code = include_str!("scene.wgsl")
             .replace("fn light_visibility(", "fn raster_visibility(")
             .replace(
@@ -419,6 +446,18 @@ impl RayPipelines {
             code = code.replace("// FORGE_REFLECTIONS", "lit = reflect_surface(p,n,lit);");
             code.push_str(include_str!("ray_reflection.wgsl"));
         }
+        if guided {
+            code = code
+                .replace(
+                    "// FORGE_HIT_DISTANCE",
+                    "distance_to_hit = min(distance_to_hit,hit.t/scene.origin_scale.w);",
+                )
+                .replace(
+                    "// FORGE_REFLECTANCE",
+                    "reflectance = fresnel; linear_roughness = rough;",
+                );
+            code.push_str(include_str!("ray_guides.wgsl"));
+        }
         device.push_error_scope(ErrorFilter::Validation);
         let shader = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("inline shadow queries"),
@@ -427,6 +466,10 @@ impl RayPipelines {
         if let Some(e) = pollster::block_on(device.pop_error_scope()) {
             return Err(format!("ray_shadow.wgsl: {e}"));
         }
+        Ok(shader)
+    }
+    fn new(device: &Device, reflections: bool) -> Result<Self, String> {
+        let shader = Self::shader(device, reflections, false)?;
         device.push_error_scope(ErrorFilter::Validation);
         let lighting = pipeline(
             device,
@@ -448,7 +491,33 @@ impl RayPipelines {
         if let Some(e) = pollster::block_on(device.pop_error_scope()) {
             return Err(format!("ray lighting: {e}"));
         }
-        Ok(Self { lighting, capture })
+        Ok(Self {
+            lighting,
+            capture,
+            guided: None,
+        })
+    }
+
+    fn prepare_guided(&mut self, device: &Device) -> Result<(), String> {
+        if self.guided.is_some() {
+            return Ok(());
+        }
+        let shader = Self::shader(device, true, true)?;
+        device.push_error_scope(ErrorFilter::Validation);
+        let [a, b, c, d] = FORMATS;
+        let guided = pipeline(
+            device,
+            &shader,
+            "screen",
+            Some("resolve_guided"),
+            &[COLOR, NORMAL, a, b, c, d],
+            None,
+        );
+        if let Some(e) = pollster::block_on(device.pop_error_scope()) {
+            return Err(format!("ray guides: {e}"));
+        }
+        self.guided = Some(guided);
+        Ok(())
     }
 }
 
@@ -487,6 +556,10 @@ impl Shadows {
         Ok(())
     }
 
+    pub(super) fn prepare_guides(&mut self, device: &Device) -> Result<(), String> {
+        self.reflections.as_mut().unwrap().prepare_guided(device)
+    }
+
     pub(super) fn has_reflections(&self) -> bool {
         self.reflections.is_some()
     }
@@ -503,7 +576,13 @@ impl Shadows {
         } else {
             &self.shadows
         };
-        let pipeline = if capture { &p.capture } else { &p.lighting };
+        let pipeline = if s.guides.is_some() {
+            p.guided.as_ref().unwrap()
+        } else if capture {
+            &p.capture
+        } else {
+            &p.lighting
+        };
         let base = [
             (0, gpu.uniform.as_entire_binding()),
             (2, BindingResource::TextureView(&gpu.shadow_map.view)),
