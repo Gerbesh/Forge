@@ -39,9 +39,16 @@ internal sealed class DirectWindow : IDisposable
     internal GraphicsMenu? Menu { get; }
     internal ReconstructionSettings Requested=>requested;
 
-    internal LightingChoice Lighting=>new(r.RayShadows,r.RayAmbient.Radius>0,r.RayIndirect.Radius>0,useReflections);
+    internal RayLightingSettings Lighting=>new(r.RayShadows,r.RayAmbient.Radius>0,r.RayIndirect.Radius>0,useReflections);
 
-    internal void ApplyGraphics((ReconstructionSettings Mode,LightingChoice Light) selected)
+    internal bool PollGraphics(UiRect view)
+    {
+        if (Menu==null || !Menu.Poll(view,out var restore)) return false;
+        if (restore.HasValue) ApplyGraphics(restore.Value);
+        return true;
+    }
+
+    internal void ApplyGraphics(GraphicsProfile selected)
     {
         if (Lighting!=selected.Light)
         {
@@ -577,6 +584,14 @@ internal sealed class DirectWindow : IDisposable
             }
         }
         var result=control.LastFrame!.Value;
+        if (!control.Preparing && Menu?.Profile is { NeedsConfirmation:true } slot)
+        {
+            bool builtIn=requested.Method is ReconstructionMethod.Taa or ReconstructionMethod.Off;
+            bool appliedMode=result.Actual==requested.Method &&
+                (builtIn || result.Status==NativePassStatus.Applied && r.Dx12Effect.RayGuides==requested.RayReconstruction);
+            slot.Confirm(new(requested,Lighting),appliedMode &&
+                Lighting==new RayLightingSettings(activeRays,rayAmbientActive,rayIndirectActive,reflectionsActive));
+        }
         if (result.Actual!=requested.Method && pendingTiming==ticket) pendingScale=0;
         if (control.Preparing) preparingFrames++;
         else if (result.Actual!=requested.Method) fallback++;

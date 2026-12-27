@@ -12,7 +12,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
     internal static void Validate(Args args)
     {
         args.Expect(1, "project", "session", "branch", "width", "height", "locale", "light", "bloom", "shading", "navigation", "sound", "slow-frames",
-            "method", "preset", "module", "app-id", "slot-wait-us", "vsync", "reflex", "reflex-module", "reflex-limit", "frame-generation", "streamline-module", "generated-frames", "graphics-menu", "dlss-module", "fsr-module", "xess-module", "ray-shadows", "background-dlss", "reflections", "ray-reconstruction", "ray-ao", "ray-gi", "render-ahead", "gpu-budget-ms", "motion-samples");
+            "method", "preset", "module", "app-id", "slot-wait-us", "vsync", "reflex", "reflex-module", "reflex-limit", "frame-generation", "streamline-module", "generated-frames", "graphics-menu", "graphics-profile", "dlss-module", "fsr-module", "xess-module", "ray-shadows", "background-dlss", "reflections", "ray-reconstruction", "ray-ao", "ray-gi", "render-ahead", "gpu-budget-ms", "motion-samples");
         Reconstruct.RayOptions(args);
         DirectWindow.LatencyOptions(args);
         GraphicsMenu.Enabled(args);
@@ -171,7 +171,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
         string pickMarker = "";
         while (!quit)
         {
-            if (direct?.ReconstructionReady==true || direct?.Menu?.Poll(viewport)==true) redraw=true;
+            if (direct?.ReconstructionReady==true || direct?.PollGraphics(viewport)==true) redraw=true;
             // Coalesce input against the last presented scene before updating the
             // simulation. Never discard actions or block the window event pump.
             if (direct?.LimitQueue==true && frames>0 &&
@@ -435,6 +435,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
         if (direct?.Menu is { } menu)
         {
             if (scan==59) { ToggleMenu(); return; } // F2
+            if (!menu.Visible && scan is 58 or >=60 and <=64) menu.Profile?.Preview();
             if (menu.Visible && scan!=69)
             {
                 if (scan==41) ToggleMenu();
