@@ -12,9 +12,10 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
     internal static void Validate(Args args)
     {
         args.Expect(1, "project", "session", "branch", "width", "height", "locale", "light", "bloom", "shading", "navigation", "sound", "slow-frames",
-            "method", "preset", "module", "app-id", "slot-wait-us", "vsync", "reflex", "reflex-module", "reflex-limit", "frame-generation", "streamline-module", "generated-frames", "ray-shadows", "background-dlss", "reflections", "render-ahead", "gpu-budget-ms", "motion-samples");
+            "method", "preset", "module", "app-id", "slot-wait-us", "vsync", "reflex", "reflex-module", "reflex-limit", "frame-generation", "streamline-module", "generated-frames", "graphics-menu", "dlss-module", "fsr-module", "xess-module", "ray-shadows", "background-dlss", "reflections", "render-ahead", "gpu-budget-ms", "motion-samples");
         Reconstruct.RayOptions(args);
         DirectWindow.LatencyOptions(args);
+        GraphicsMenu.Enabled(args);
         ResolutionBudget.Parse(args);
         if (args.Int("motion-samples",1) is <1 or >8)
             throw new ArgumentException("Expected --motion-samples 1..8");
@@ -146,7 +147,8 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
     int Samples => direct?.MotionSamples ?? 1;
     double NextSample => (sample+1d)/Samples;
     UiRect viewport, panel, header, footer;
-    UiLayout order = null!, controls = null!;
+    UiLayout order = null!, controls = null!, title = null!;
+    bool resumeAfterMenu;
     PanelState? previous;
     ActionSpec[] previousActions = [];
     string? previousFocus;
@@ -169,7 +171,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
         string pickMarker = "";
         while (!quit)
         {
-            if (direct?.DlssReady==true) redraw=true;
+            if (direct?.DlssReady==true || direct?.Menu?.Poll(viewport)==true) redraw=true;
             // Coalesce input against the last presented scene before updating the
             // simulation. Never discard actions or block the window event pump.
             if (direct?.LimitQueue==true && frames>0 &&
@@ -221,7 +223,8 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
                 var state = PanelState.From(Game, Design, selected, false, default);
                 if (notice != null) state = state with { Hint = notice };
                 var actions = Game.Actions;
-                if (state != previous || previousFocus != focused || !previousActions.SequenceEqual(actions))
+                if (direct?.Menu?.Visible==true) direct.PaintMenu(ui,card,panel,scale);
+                else if (state != previous || previousFocus != focused || !previousActions.SequenceEqual(actions))
                 {
                     order = ui.Order(Design, state, scale, actions);
                     if (focused != null && !order.Focus.Contains(focused)) focused = null;
@@ -230,13 +233,19 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
                 }
                 if (bar != (session.Branch, paused))
                 {
-                    var title = Strip(Design, header, scale, [
+                    title = Strip(Design, header, scale, [
                         Label("brand", "FORGE", 128, 18, true, Design.Card.Accent),
                         Label("game", Game.Info.Name, 0, 23, true),
+                        .. (direct?.Menu is { } menu ? new[] { Button("graphics",menu.Caption,156) } : Array.Empty<UiNode>()),
                         Label("branch", T("branch") + "   " + session.Branch, 288, 16, true, "#AAC2CF"),
                         Label("state", T(paused ? "paused" : "running"), 124, 17, true, paused ? "#FFB05D" : Design.Card.Accent)
                     ]);
-                    controls = Strip(Design, footer, scale, [
+                    controls = direct?.Menu?.Visible==true
+                        ? Strip(Design, footer, scale, [
+                            Label("keys",Design.Locale=="ru" ? "Tab   Выбрать     /     Enter   Подтвердить     /     Esc   Назад"
+                                : "Tab   Navigate     /     Enter   Select     /     Esc   Back",0,16,false,"#AAC2CF")
+                        ])
+                        : Strip(Design, footer, scale, [
                         Label("help", T("camera"), 0, 16, false, "#AAC2CF"),
                         Button("reset", T("reset") + "    Home", 248),
                         Button("restart", T("restart") + "    R", 174),
@@ -376,7 +385,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
             case 0x100: quit = true; break; // SDL_QUIT
             case 0x200:
                 if (e.WindowEvent == 14) quit = true;
-                if (e.WindowEvent == 13) { dragging = false; paused = true; sound.Stop(); host.Save(); }
+                if (e.WindowEvent == 13) { resumeAfterMenu = false; dragging = false; paused = true; sound.Stop(); host.Save(); }
                 redraw = true;
                 break;
             case 0x300 when e.Scan == 20 && (e.Modifiers & 0xC0) != 0: quit = true; break; // Ctrl+Q
@@ -384,16 +393,58 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
             case 0x400 when dragging: angle += e.DeltaX * .007f; redraw = true; break;
             case 0x401 when windowWidth > 0 && windowHeight > 0 && frames > 0:
                 int x = (int)((long)e.X * width / windowWidth), y = (int)((long)e.Y * height / windowHeight);
-                if (e.Button == 3 && viewport.Contains(x, y) && !Game.Flat) dragging = true;
+                if (direct?.Menu?.Visible!=true && e.Button == 3 && viewport.Contains(x, y) && !Game.Flat) dragging = true;
                 if (e.Button == 1) Click(x, y, e.Timestamp);
                 break;
             case 0x402 when e.Button == 3: dragging = false; break;
-            case 0x403: Zoom(e.Direction == 1 ? -e.Wheel : e.Wheel); break;
+            case 0x403 when direct?.Menu?.Visible!=true: Zoom(e.Direction == 1 ? -e.Wheel : e.Wheel); break;
         }
+    }
+
+    void ToggleMenu()
+    {
+        if (direct?.Menu is not { } menu) return;
+        if (!menu.Visible)
+        {
+            resumeAfterMenu=!paused;
+            paused=true;
+            dragging=false;
+            sound.Stop();
+        }
+        else
+        {
+            paused=!resumeAfterMenu;
+            clock.Restart();
+        }
+        menu.Toggle(direct.Requested);
+        previous=null;
+        bar=null;
+        redraw=true;
+    }
+
+    void MenuAction(string? action)
+    {
+        if (action=="back") { ToggleMenu(); return; }
+        if (action!=null && direct?.Menu?.Choose(action) is { } mode)
+            direct.SelectMode(mode);
+        redraw=true;
     }
 
     void Key(int scan, bool shift)
     {
+        if (direct?.Menu is { } menu)
+        {
+            if (scan==59) { ToggleMenu(); return; } // F2
+            if (menu.Visible && scan!=69)
+            {
+                if (scan==41) ToggleMenu();
+                else if (scan is 40 or 44) MenuAction(menu.Focus);
+                else if (scan is 43 or 79 or 80 or 81 or 82)
+                    menu.Move(scan is 80 or 82 || scan==43 && shift ? -1 : 1);
+                redraw=true;
+                return;
+            }
+        }
         // Physical SDL scancodes keep action keys usable with a Cyrillic keyboard layout.
         switch (scan)
         {
@@ -427,6 +478,12 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
 
     void Click(int x, int y, uint timestamp)
     {
+        if (title.Hit(x-header.X,y-header.Y)=="graphics") { ToggleMenu(); return; }
+        if (direct?.Menu is { Visible:true } menu)
+        {
+            MenuAction(menu.Layout?.Hit(x-panel.X,y-panel.Y));
+            return;
+        }
         if (controls.Hit(x - footer.X, y - footer.Y) is string control) { Control(control); return; }
         if (order.Hit(x - panel.X, y - panel.Y) is string action) { Issue(new Input(action)); return; }
         if (!viewport.Contains(x, y)) return;

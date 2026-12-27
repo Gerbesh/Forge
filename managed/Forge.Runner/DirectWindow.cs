@@ -36,6 +36,21 @@ internal sealed class DirectWindow : IDisposable
     readonly StreamlineOutput? stream;
     readonly FrameRenderer r;
     readonly ReconstructionController control;
+    internal GraphicsMenu? Menu { get; }
+    internal ReconstructionSettings Requested=>requested;
+
+    internal void SelectMode(ReconstructionSettings setting)
+    {
+        if (requested==setting && (control.PreparingDlss || control.Active==setting.Method)) return;
+        requested=setting;
+        configured=false;
+    }
+
+    internal void PaintMenu(WindowUi ui,StreamingLayer card,UiRect panel,float scale)
+    {
+        if (Menu!.Update(panel,scale,control,sourceWidth,sourceHeight))
+            ui.Paint(card,Menu.Layout!,Menu.Focus,this,panel);
+    }
     readonly Reflector[] coatings;
     bool useReflections, reflectionsActive;
     readonly string? module;
@@ -128,7 +143,8 @@ internal sealed class DirectWindow : IDisposable
         stream?.Attach(handle,sync);
         if (stream!=null && vendor==ReconstructionMethod.Dlss)
             module=stream.Live==null ? null : stream.Library;
-        control=new ReconstructionController(r) { BackgroundDlss=args.Get("background-dlss")=="on" };
+        if (GraphicsMenu.Enabled(args)) Menu=new GraphicsMenu(args,app,design.Locale);
+        control=new ReconstructionController(r) { BackgroundDlss=Menu!=null || args.Get("background-dlss")=="on" };
         desired=LatencyOptions(args);
         if (desired is { } mode)
         {
@@ -298,6 +314,7 @@ internal sealed class DirectWindow : IDisposable
     // Only switch between built-ins and the explicitly supplied library.
     internal void Toggle()
     {
+        if (Menu!=null) { SelectMode(Menu.Next(requested,false)); return; }
         requested=requested.Method switch {
             ReconstructionMethod.Off when vendor is ReconstructionMethod.Taa or ReconstructionMethod.Off =>
                 new(ReconstructionMethod.Taa),
@@ -311,6 +328,7 @@ internal sealed class DirectWindow : IDisposable
     ReconstructionPreset vendorPreset;
     internal void CyclePreset()
     {
+        if (Menu!=null) { SelectMode(Menu.Next(requested,true)); return; }
         if (vendor is ReconstructionMethod.Taa or ReconstructionMethod.Off) { Toggle(); return; }
         var preset=vendorPreset switch {
             ReconstructionPreset.Native=>ReconstructionPreset.Quality,
@@ -344,7 +362,12 @@ internal sealed class DirectWindow : IDisposable
         if (configured && !DlssReady && control.OutputWidth==view.Width && control.OutputHeight==view.Height) return;
         bool external=requested.Method is not (ReconstructionMethod.Off or ReconstructionMethod.Taa);
         long start=Stopwatch.GetTimestamp();
-        control.Select(requested,view.Width,view.Height,external?module:null,requested.Method==ReconstructionMethod.Dlss ? app : default);
+        if (Menu!=null)
+        {
+            Menu.Start(view);
+            Menu.Modules.Select(control,requested,view.Width,view.Height);
+        }
+        else control.Select(requested,view.Width,view.Height,external?module:null,requested.Method==ReconstructionMethod.Dlss ? app : default);
         double ms=Stopwatch.GetElapsedTime(start).TotalMilliseconds;
         if (changes==0) { firstSelect=start; firstConfigureMs=ms; }
         else maxReconfigureMs=Math.Max(maxReconfigureMs,ms);
@@ -533,6 +556,8 @@ internal sealed class DirectWindow : IDisposable
         if (useReflections)
             Title+=reflectionsActive ? "   /   RT reflections" :
                 coatings.Length==0 ? "   /   No reflective materials" : "   /   Reflections unavailable";
+        if (Menu!=null)
+            Title+=Menu.Checking ? "   /   Checking GPU" : Menu.Visible ? "   /   Graphics" : "   /   F2";
         if (stream!=null) Title+="   /   "+stream.Title;
         if (r.PresentIntermediates && requested.Method==ReconstructionMethod.Fsr)
             Title+=generator==null ? "   /   FG unavailable" : "   /   FG "+intermediates;
@@ -552,7 +577,7 @@ internal sealed class DirectWindow : IDisposable
         requested=requested.Method.ToString(), preset=requested.Preset.ToString(), vsyncRequested=sync,
         reflectionsRequested=useReflections, reflectionsActive, reflectorCount=coatings.Length,
         rayShadowsRequested=r.RayShadows.ToString(), rayShadowsActive=activeRays.ToString(),
-        backgroundDlss=control.BackgroundDlss, preparingFrames, preparingDlss=control.PreparingDlss,
+        graphics=Menu?.Report(),backgroundDlss=control.BackgroundDlss, preparingFrames, preparingDlss=control.PreparingDlss,
         renderAhead, queueLimitedFrames, queueWaits, queueEvents, longestPumpMs,
         timings=new { firstConfigureMs, maxReconfigureMs, maxDlssPollMs, firstAppliedMs, gpuRequests, gpuResolved },
         motionSamples=MotionSamples, fractionalFrames, betweenSteps,
@@ -570,6 +595,7 @@ internal sealed class DirectWindow : IDisposable
 
     public void Dispose()
     {
+        Menu?.Dispose();
         latency?.Dispose();
         control.Dispose();
         FrameRenderer.DetachWindow();
