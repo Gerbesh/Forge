@@ -80,6 +80,7 @@ internal sealed class StreamlineOutput : IDisposable
         if (Live is not { } api) return;
         bool available=Available(renderer.PresentedWidth,renderer.PresentedHeight);
         bool enabled=Wanted && running && available;
+        api.RetainGenerationResources=Wanted && available;
         api.Present(renderer,w,h,view,.1f,150,enabled);
         var last=api.Last;
         // Only count presentations the driver actually reported on a requested frame.

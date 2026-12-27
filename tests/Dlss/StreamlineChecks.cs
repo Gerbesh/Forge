@@ -357,7 +357,14 @@ internal static class StreamlineChecks
                 if(method==ReconstructionMethod.Dlss) session.PrepareScene(r,view,.1f,150);
                 r.NextDisplayUiQuads=0;
                 r.PresentScaled(w,h,0,hud:hud,hudRevision:762);
-                session.Present(r,w,h,view,.1f,150,true);
+                // Short idle runs retain the generator. Explicit opt-out
+                // while already idle must release it and still allow restart.
+                session.RetainGenerationResources=i!=9;
+                bool generate=i is not (2 or 5 or 8 or 9 or 12 or 14 or 15);
+                var start=System.Diagnostics.Stopwatch.GetTimestamp();
+                session.Present(r,w,h,view,.1f,150,generate);
+                if(i is 3 or 6 or 10 or 13)
+                    Console.WriteLine($"Resume {i} (cold={i==10}): {System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds:F2} ms");
                 if (session.Last.Status!=0 || scaled.LastFrame?.Actual!=method ||
                     method==ReconstructionMethod.Dlss && r.LastNativeStatus!=NativePassStatus.Applied)
                     throw new Exception($"Scaled frame {i}: {session.Last}, {scaled.LastFrame}");

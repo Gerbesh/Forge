@@ -132,6 +132,7 @@ public sealed unsafe class StreamlineSession : IDisposable
     readonly delegate* unmanaged[Cdecl]<nint,nint,nint,uint,int> attach;
     readonly delegate* unmanaged[Cdecl]<nint,int> begin, render, pause;
     readonly delegate* unmanaged[Cdecl]<nint,Camera*,void> setCamera;
+    readonly delegate* unmanaged[Cdecl]<nint,Camera*,uint,void> setCameraV2;
     readonly delegate* unmanaged[Cdecl]<nint,Stats*,void> report;
     readonly delegate* unmanaged[Cdecl]<nint> error;
     readonly nint display, scene, windowSwitch, cancel;
@@ -152,6 +153,11 @@ public sealed unsafe class StreamlineSession : IDisposable
     /// Must be within the device limit returned by Attach.</summary>
     public uint GeneratedFrames { get; set; } = 1;
     public bool VSync { get; set; }
+
+    /// <summary>Keep generation resources while an enabled feature is temporarily
+    /// idle, e.g. for still frames. Set false on user opt-out. Pause, window
+    /// release, resize and disposal also release them. Older modules ignore this.</summary>
+    public bool RetainGenerationResources { get; set; }
 
     /// <summary>Load a trusted local ForgeStreamline module and the signed
     /// release runtime alongside it. Each application needs its own project ID.</summary>
@@ -175,6 +181,8 @@ public sealed unsafe class StreamlineSession : IDisposable
             render = (delegate* unmanaged[Cdecl]<nint,int>)Get("render");
             pause = (delegate* unmanaged[Cdecl]<nint,int>)Get("pause");
             setCamera = (delegate* unmanaged[Cdecl]<nint,Camera*,void>)Get("camera");
+            if (NativeLibrary.TryGetExport(module, "forge_streamline_camera_v2", out var cameraV2))
+                setCameraV2 = (delegate* unmanaged[Cdecl]<nint,Camera*,uint,void>)cameraV2;
             report = (delegate* unmanaged[Cdecl]<nint,Stats*,void>)Get("report");
             error = (delegate* unmanaged[Cdecl]<nint>)Get("error");
             display = Get("present");
@@ -370,7 +378,8 @@ public sealed unsafe class StreamlineSession : IDisposable
         var (token, _, clip, _) = renderer.DisplayHistory;
         var data = MakeCamera(renderer, view, near, far, renderer.PresentedWidth, renderer.PresentedHeight);
         data.Generated = enabled ? GeneratedFrames : 0;
-        setCamera(session, &data);
+        if (setCameraV2 != null) setCameraV2(session, &data, RetainGenerationResources ? 1u : 0u);
+        else setCamera(session, &data);
         try { renderer.DisplayDx12(width, height, overlay, display, session); }
         catch (InvalidOperationException e)
         {

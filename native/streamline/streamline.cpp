@@ -68,6 +68,7 @@ struct Session {
     std::wstring root;
     std::string id;
     bool started{}, configured{}, enabled{}, sync{};
+    bool allocated{}, keepWhileIdle{};
     sl::FrameToken* token{};
     HWND window{};
     uint32_t width{}, height{}, viewWidth{}, viewHeight{}, viewX{}, viewY{}, multiplier{};
@@ -223,6 +224,9 @@ struct Session {
     void mode(bool on) {
         sl::DLSSGOptions o{};
         o.mode = on ? sl::DLSSGMode::eOn : sl::DLSSGMode::eOff;
+        // Switching to Off normally evicts the interpolation workload. A
+        // motionless tick should not pay setup again on the next camera move.
+        o.flags = sl::DLSSGFlags::eRetainResourcesWhenOff;
         o.numFramesToGenerate = on ? camera.generated : 1;
         if (on && (camera.generated > report.maximum || viewWidth < report.minimum || viewHeight < report.minimum))
             throw std::runtime_error("Unsupported DLSS-G multiplier or viewport");
@@ -240,7 +244,16 @@ struct Session {
         multiplier = on ? camera.generated : 0;
         sync = camera.sync != 0;
         enabled = on;
+        if (on) allocated = true;
         configured = true;
+    }
+
+    void releaseGeneration(bool flush = false) {
+        if (enabled) mode(false);
+        if (flush || allocated) drain();
+        if (!allocated) return;
+        check(slFreeResources(sl::kFeatureDLSS_G, 0), "Release DLSS-G");
+        allocated = false;
     }
 
     void create() {
@@ -316,8 +329,7 @@ struct Session {
         if (!queue) queue = static_cast<ID3D12CommandQueue*>(frame.queue);
         const bool resized = width != frame.width || height != frame.height;
         if (resized || viewWidth != frame.viewport_width || viewHeight != frame.viewport_height) {
-            if (enabled) mode(false);
-            drain();
+            releaseGeneration(true);
             width = frame.width;
             height = frame.height;
             viewWidth = frame.viewport_width;
@@ -338,6 +350,7 @@ struct Session {
             mode(on);
             camera.reset = 1;
         }
+        if (!on && !keepWhileIdle) releaseGeneration();
         auto index = swap->GetCurrentBackBufferIndex();
         if (index >= slots) throw std::runtime_error("Invalid Streamline back buffer");
         wait(retire[index]);
@@ -373,8 +386,7 @@ struct Session {
 
     ~Session() {
         if (currentSession == this) currentSession = nullptr;
-        if (enabled) protect([&] { mode(false); });
-        if (queue) protect([&] { drain(); });
+        protect([&] { releaseGeneration(true); });
         swap.Reset();
         if (started) slShutdown();
         if (library) FreeLibrary(library);
@@ -424,7 +436,14 @@ API int forge_streamline_render(Session* s) {
         s->mark(sl::PCLMarker::eRenderSubmitStart);
     });
 }
-API void forge_streamline_camera(Session* s, const Camera* data) { s->camera = *data; }
+API void forge_streamline_camera(Session* s, const Camera* data) {
+    s->camera = *data;
+    s->keepWhileIdle = false;
+}
+API void forge_streamline_camera_v2(Session* s, const Camera* data, uint32_t keepWhileIdle) {
+    s->camera = *data;
+    s->keepWhileIdle = keepWhileIdle != 0;
+}
 API void forge_streamline_scene(Session* s, const Camera* data, uint64_t token) {
     s->camera = *data;
     s->sceneToken = token;
@@ -434,8 +453,7 @@ API int forge_streamline_present(void* context, const ForgeDx12DisplayFrame* fra
 }
 API int forge_streamline_pause(Session* s) {
     return protect([&] {
-        if (s->enabled) s->mode(false);
-        s->drain();
+        s->releaseGeneration(true);
     });
 }
 // A scene change can remove the view during simulation. Close only the
@@ -454,8 +472,7 @@ API int forge_streamline_window(Session* s, HWND hwnd) {
     return protect([&] {
         if (!s->device || s->token || (hwnd && !IsWindow(hwnd)))
             throw std::runtime_error("Switch the display window between frames");
-        if (s->enabled) s->mode(false);
-        s->drain();
+        s->releaseGeneration(true);
         s->swap.Reset();
         s->window = hwnd;
         s->configured = false;
