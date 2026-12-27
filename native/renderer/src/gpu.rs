@@ -1193,7 +1193,7 @@ impl Gpu {
             !lamps.is_empty(),
             !mirrors.is_empty() && self.flags & crate::graph::VIEW == 0,
             ambient[0] > 0.
-                && ambient[1] > 0.
+                && ambient[1] != 0.
                 && matches!(self.flags & crate::graph::VIEW, 0 | 3 | 4),
             ray::Input {
                 fixed: prefix,

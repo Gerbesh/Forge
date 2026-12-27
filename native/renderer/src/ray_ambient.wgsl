@@ -16,8 +16,10 @@ fn receiver(pixel: vec2i) -> vec3f {
 fn ambient_blocker(origin: vec3f, direction: vec3f, radius: f32) -> f32 {
     var q: ray_query;
     // The nearest caster determines distance falloff, including off-screen
-    // geometry. Mask 1 follows the same shadow flags as sun and point lights.
-    rayQueryInitialize(&q,casters,RayDesc(0u,1u,0.,radius,origin,direction));
+    // geometry. The sign selects all casters (1) or just the intersection
+    // of visible and shadow-casting geometry (4). No TLAS rebuild on toggle.
+    let mask = select(1u,4u,bitcast<f32>(scene.filters.w)<0.);
+    rayQueryInitialize(&q,casters,RayDesc(0u,mask,0.,radius,origin,direction));
     while rayQueryProceed(&q) {}
     if (rayQueryGetCommittedIntersection(&q).kind == 0u) { return 0.; }
     let fraction = rayQueryGetCommittedIntersection(&q).t / radius;
@@ -81,5 +83,5 @@ fn ambient_visibility(p: Interpolated, n: vec3f) -> f32 {
             total += tap.z*weight;
         }
     }
-    return 1. - bitcast<f32>(scene.filters.w)*total/max(.0001,weights);
+    return 1. - abs(bitcast<f32>(scene.filters.w))*total/max(.0001,weights);
 }

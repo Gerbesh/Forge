@@ -43,7 +43,11 @@ static class RayTests
             throw new Exception("Static ambient noise");
         if (Sample(Wall(FrameRenderer.NoShadow))!=open || Sample(Wall(FrameRenderer.ShadowOnly))!=blocked)
             throw new Exception("AO caster mask mismatch");
-        r.RayAmbient=new(1,.5f);
+        r.RayAmbient=new(1) { ExcludeShadowOnly=true };
+        if (Sample(Wall(FrameRenderer.ShadowOnly))!=open || Sample(Wall(FrameRenderer.NoShadow))!=open ||
+            Sample(wall)!=blocked)
+            throw new Exception("Cutaway AO must still trace off-camera visible casters");
+        r.RayAmbient=new(1,.5f) { ExcludeShadowOnly=true };
         if(Math.Abs(Sample(wall)-(open+blocked)*.5f)>.002f) throw new Exception("AO strength not linear");
         r.RayAmbient=new(.02f);
         if(Sample(wall)!=open) throw new Exception("Blocker outside AO radius");

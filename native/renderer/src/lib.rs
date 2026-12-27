@@ -1118,8 +1118,8 @@ pub unsafe extern "C" fn forge_render_ray_lighting(
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
         let emitters = unsafe { gpu::particles::inputs(emitters, emitter_count) }?;
         if !(0. ..=1.0e12).contains(&ambient_radius)
-            || !(0. ..=1.).contains(&ambient_strength)
-            || (ambient_radius > 0. && ambient_strength > 0. && flags & graph::FLAT != 0)
+            || !(-1. ..=1.).contains(&ambient_strength)
+            || (ambient_radius > 0. && ambient_strength != 0. && flags & graph::FLAT != 0)
         {
             return Err("Invalid ray ambient radius, strength or 3D options".into());
         }
@@ -1229,7 +1229,7 @@ pub unsafe extern "C" fn forge_render_ray_lighting(
             unsafe { origin_scale.cast::<[f32; 4]>().read_unaligned() }
         };
         if origin_scale[3] <= 0.
-            || (ambient_strength > 0. && !(ambient_radius * origin_scale[3]).is_finite())
+            || (ambient_strength != 0. && !(ambient_radius * origin_scale[3]).is_finite())
             || !origin_scale.iter().all(|v| v.is_finite())
             || (flags & graph::FLAT != 0 && origin_scale != [0., 0., 0., 1.])
         {

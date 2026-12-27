@@ -8,7 +8,13 @@ public enum RayShadowMode : uint { Off, Hard = 8, Soft = 16 }
 
 /// <summary>Ambient visibility against shadow casters, in world units.
 /// A zero radius or strength retains the screen-space contact pass.</summary>
-public readonly record struct RayAmbientOcclusion(float Radius,float Strength=1);
+public readonly record struct RayAmbientOcclusion(float Radius,float Strength=1)
+{
+    /// <summary>For cutaway views, keep hidden shadow proxies in the sun and lamp
+    /// passes without darkening adjacent surfaces in the ambient pass.</summary>
+    public bool ExcludeShadowOnly { get; init; }
+    internal float SignedStrength => ExcludeShadowOnly && Strength>0 ? -Strength : Strength;
+}
 
 /// <summary>Reflective coating for a visible object ID, after resolving transforms and
 /// optional shadow flags. Reflectance in (0,1], roughness in [0,1], range in world
@@ -464,7 +470,7 @@ public sealed partial class FrameRenderer
                     (uint)staticCount, revision, &parameters, texWidth, texHeight, rgba, textureRevision,
                     transform, (uint)transforms.Length, &lens,runs,(uint)ranges.Count,
                     capture ? normal : null, capture ? hdr : null,prior==null?null:&motion,sources,(uint)emitters.Length,materials,(uint)mirrors.Length,
-                    RayAmbient.Radius,RayAmbient.Strength) != 0)
+                    RayAmbient.Radius,RayAmbient.SignedStrength) != 0)
                 throw new InvalidOperationException(Marshal.PtrToStringUTF8(forge_renderer_error()));
         }
         prior?.Commit(vp,normalization,ReversedZ,transforms,!TransformKeys.IsEmpty);

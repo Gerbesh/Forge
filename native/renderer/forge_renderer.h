@@ -321,7 +321,9 @@ int32_t forge_render_reflections(uint32_t width, uint32_t height,
                          const ForgeParticleEmitter *emitters, uint32_t emitter_count,
                          const ForgeReflector *materials, uint32_t material_count);
 /* Additional ray-traced ambient visibility for the sky term. Radius in world
-   units [0,1e12], strength [0,1]. Zero or no ray support keeps screen-space AO. */
+   units [0,1e12]. Strength magnitude [0,1]; negative selects visible casters
+   only (ignore ShadowOnly proxies for ambient rays, not sun or lamp rays).
+   Zero or no ray support keeps screen-space AO. */
 int32_t forge_render_ray_lighting(uint32_t width, uint32_t height,
                          const ForgeVertex *vertices, uint32_t vertex_count,
                          const float *view_projection, uint8_t *bgra,

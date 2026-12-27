@@ -172,7 +172,8 @@ fn palette(v: &[u8], count: usize) -> Option<usize> {
 // in a mirror, and invisible proxy geometry must never appear in one.
 const SHADOW: u8 = 1;
 const MIRROR: u8 = 2;
-const MASKS: [u8; 3] = [SHADOW | MIRROR, MIRROR, SHADOW];
+const VISIBLE_CASTER: u8 = 4;
+const MASKS: [u8; 3] = [SHADOW | MIRROR | VISIBLE_CASTER, MIRROR, SHADOW];
 pub(super) const AMBIENT: u32 = 4;
 pub(super) const REFLECTIONS: u32 = 2; // ray_status bit, not a draw flag
 
