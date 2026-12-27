@@ -1,4 +1,4 @@
-"""Compare water offline, then exercise F4 only on an isolated Win32 desktop."""
+"""Compare water and ambient visibility offline, then exercise F3 and F4 only on an isolated Win32 desktop."""
 import argparse
 import ctypes
 import json
@@ -34,22 +34,27 @@ def run(work, require, sizes, captures_only):
     for size in sizes:
         os.environ["FORGE_QA_RESOLUTION"]=size
         w,h=map(int,size.split("x"))
-        def still(reflect):
+        def still(reflect, ambient=False):
             mode="on" if reflect else "off"
-            path=work/f"{h}-capture-{mode}.png"
+            suffix="-ambient" if ambient else ""
+            path=work/f"{h}-capture-{mode}{suffix}.png"
             result=cli("reconstruct","--project",project,"--method","off","--frames",1,
                        "--shading","deferred","--width",w,"--height",h,"--output",path,
-                       "--ray-shadows","hard","--reflections",mode)
+                       "--ray-shadows","hard","--reflections",mode,"--ray-ao","on" if ambient else "off")
             check_png(path,w,h)
             assert result["reflectionsRequested"]==reflect and result["reflectorCount"]==1
             assert result["rayShadowsRequested"]=="Hard" and result["tick"]==0
             supported=result["rayShadowsActive"]=="Hard"
             assert result["reflectionsActive"]==(reflect and supported) and (supported or not require)
+            assert result["rayAmbientRequested"]==ambient and result["rayAmbientActive"]==(ambient and supported)
             return supported,region(path,w,(40,715,1850,1040))
 
         supported,base=still(False)
         other,reflected=still(True)
-        assert supported==other
+        active,occluded=still(True,True)
+        assert supported==other==active
+        occlusion=sum(abs(x-y)>4 for x,y in zip(reflected,occluded))
+        assert (occlusion>1000 if supported else reflected==occluded),occlusion
         difference=sum(abs(x-y)>4 for x,y in zip(base,reflected))
         assert (difference>1000 if supported else base==reflected),difference
         print(size,"capture reflections",supported,"changed channels",difference,flush=True)
@@ -93,6 +98,18 @@ def run(work, require, sizes, captures_only):
             assert a==c and region(first,w,panel)==region(plain,w,panel)
             changed=sum(abs(x-y)>4 for x,y in zip(a,b))
             assert (changed>1000 if enabled else a==b),changed
+            label="RTAO" if supported else "AO fallback"
+            send("F3")
+            wait(lambda:label in title())
+            shaded=shot("ambient")
+            assert region(first,w,panel)==region(shaded,w,panel)
+            comparison=region(shaded,w,water)
+            assert (sum(abs(x-y)>4 for x,y in zip(a,comparison))>1000 if enabled else a==comparison)
+            send("F3")
+            wait(lambda:label not in title())
+            assert region(shot("ambient-restored"),w,water)==a
+            send("F3")
+            wait(lambda:label in title())
             send("q")
             turned=shot("turn")
             assert region(turned,w,water)!=a
@@ -100,6 +117,7 @@ def run(work, require, sizes, captures_only):
             wait(lambda:" TICK 100 " in title(),timeout=20)
             report=finish()
         direct=report["reconstruction"]
+        assert direct["rayAmbientRequested"] and direct["rayAmbientActive"]==supported
         assert direct["reflectorCount"]==1 and direct["reflectionsRequested"]
         assert direct["reflectionsActive"]==enabled and report["width"]==w and report["height"]==h
         assert report["commands"]==1 and report["tick"]==100
