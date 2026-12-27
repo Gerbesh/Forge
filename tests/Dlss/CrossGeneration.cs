@@ -9,6 +9,36 @@ internal static class CrossGeneration
         if(!ok) throw new InvalidOperationException(reason);
     }
 
+    const float Step=.26f, Span=27;
+
+    // A lateral orthographic pan moves every stationary surface the same
+    // distance at output resolution. Match a sparse central patch, away
+    // from the HUD and disoccluded edges, without using the motion buffer.
+    static void CheckPan(byte[] first,byte[] middle,byte[] last,int w,int h)
+    {
+        float travel=w*Step/Span;
+        int Shift(byte[] a,byte[] b)
+        {
+            long best=long.MaxValue;
+            int shift=0;
+            for(int dx=0;dx<=Math.Ceiling(travel)+3;dx++)
+            {
+                long error=0;
+                for(int y=h/4;y<3*h/4;y+=4)
+                    for(int x=w/4;x<3*w/4;x+=4)
+                    {
+                        int green=4*(w*y+x)+1;
+                        error+=Math.Abs(a[green]-b[green-4*dx]);
+                    }
+                if(error<best) { best=error; shift=dx; }
+            }
+            return shift;
+        }
+        int full=Shift(first,last),left=Shift(first,middle),right=Shift(middle,last);
+        Check(Math.Abs(full-travel)<=1.5f && Math.Abs(left-travel/2)<=1.5f &&
+            Math.Abs(right-travel/2)<=1.5f,$"Pan expected {travel:F1}px, got {full}px via {left}px + {right}px");
+    }
+
     internal static void Run(string fsr,string root,int h,string output,string dlss,string xess,
         bool expect,bool testGuides,bool legacy)
     {
@@ -21,7 +51,7 @@ internal static class CrossGeneration
             var focus=new Vector3(0,1.3f,0);
             var offset=new Vector3(7,17,24);
             var right=Vector3.Normalize(Vector3.Cross(Vector3.UnitY,offset));
-            var camera=FsrCamera.Orthographic(.1f,150,27f*h/w,offset.Length());
+            var camera=FsrCamera.Orthographic(.1f,150,Span*h/w,offset.Length());
             FrameRenderer.Prepare(WarmupPipelines.ForwardMotion|WarmupPipelines.ForwardMotionReversed|WarmupPipelines.Temporal);
             r.SetScene(mesh.Buffer.AsSpan(0,mesh.Count),focus,.3f);
             using var view=new ScaledReconstruction(r,modules) {CrossVendorGeneration=true};
@@ -64,9 +94,9 @@ internal static class CrossGeneration
                     if(settled && i==8) r.ResetMotionHistory();
                     bool shot=settled && i==6 && available;
                     if(shot)r.RequestPairCapture();
-                    var target=focus+right*(.26f*(i-6));
+                    var target=focus+right*(Step*(i-6));
                     var v=Matrix4x4.CreateLookAt(target+offset,target,Vector3.UnitY);
-                    var projection=Matrix4x4.CreateOrthographic(27,27f*h/w,r.ReversedZ ? 150:.1f,r.ReversedZ ? .1f:150);
+                    var projection=Matrix4x4.CreateOrthographic(Span,Span*h/w,r.ReversedZ ? 150:.1f,r.ReversedZ ? .1f:150);
                     r.RayCamera=(v,projection);
                     r.Submit(size.Width,size.Height,v*projection);
                     bool sync=i!=9;
@@ -91,16 +121,13 @@ internal static class CrossGeneration
                         r.Capture(source);
                         Check(r.TryCapturePair(middle),"Missing pair capture");
                         Check(source[marker+1]==255 && middle[marker+1]==255 && middle[marker+2]==0,"Lost HUD");
-                        int a=0,b=0;
+                        CheckPan(prior,middle,source,w,h);
                         long brightness=0,reference=0;
                         for(int j=w*h;j<source.Length;j+=4)
                         {
                             brightness+=2*middle[j+1];
                             reference+=source[j+1]+prior[j+1];
-                            if(Math.Abs(middle[j]-source[j])>5)a++;
-                            if(Math.Abs(middle[j]-prior[j])>5)b++;
                         }
-                        Check(a>w*h/150 && b>w*h/150,$"Repeated endpoints {a} {b}");
                         Check(Math.Abs(brightness-reference)<reference/20,"Unexpected transfer function");
                         string id=Path.Combine(output,$"{method}-{percent}-{h}"+(guided ? "-rr" : ""));
                         InterpolationChecks.Save(id+"-first.png",w,h,prior);
