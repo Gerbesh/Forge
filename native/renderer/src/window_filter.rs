@@ -88,16 +88,12 @@ impl Effect {
         }
     }
 
-    pub(super) fn resolve(
-        &self,
-        queue: &Queue,
-        encoder: &mut CommandEncoder,
-        result: &Image,
-        front: &[u8],
-        params: &[u8],
-    ) {
+    pub(super) fn upload(&self, queue: &Queue, front: &[u8], params: &[u8]) {
         upload(queue, &self.front, front);
         queue.write_buffer(&self.uniform, 0, params);
+    }
+
+    pub(super) fn resolve(&self, encoder: &mut CommandEncoder, result: &Image) {
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
             label: Some("Window filter"),
             color_attachments: &[result.attachment(Color::BLACK)],

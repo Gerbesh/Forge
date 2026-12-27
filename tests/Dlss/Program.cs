@@ -4,6 +4,12 @@ using System.Drawing.Imaging;
 using System.Numerics;
 using System.Text.Json;
 
+if (args is ["--pair-layers",var pairLibrary,var projectPath,var layerHeight,var destination])
+{
+    InterpolationChecks.Layers(pairLibrary,projectPath,int.Parse(layerHeight),destination);
+    return;
+}
+
 if (args is ["--policy"])
 {
     ReconstructionPolicy.Check();

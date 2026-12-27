@@ -438,7 +438,8 @@ typedef struct {
 } ForgeDx12Effect;
 /* v3/v5: pass &pair.base with size=sizeof(ForgeDx12PairEffect).
    target_us requests a minimum delay (0..32000 us) between present calls.
-   measured_us reports the actual interval, not display scan-out. */
+   measured_us reports the actual interval, not display scan-out.
+   Both swaps reuse overlay inputs and the source camera and depth. */
 typedef struct {
     ForgeDx12Effect base;
     uint32_t target_us, measured_us;
@@ -574,6 +575,11 @@ int32_t forge_renderer_capture_canvas(uint8_t *bgra, uint32_t width, uint32_t he
    address the jittered input, before reconstruction. Writes one ID. */
 int32_t forge_renderer_presented_id(uint64_t token, uint32_t x, uint32_t y, uint32_t *id);
 int32_t forge_renderer_capture(uint8_t *bgra, uint32_t width, uint32_t height);
+/* Diagnostics: arm after a motion-enabled presentation. Before the next submit
+   after a pair, read the full intermediate display once with its new token. */
+int32_t forge_renderer_request_pair_capture(uint64_t token);
+int32_t forge_renderer_capture_pair(uint8_t *bgra, uint32_t width, uint32_t height,
+        uint64_t token, uint32_t *available);
 void forge_renderer_detach(void);
 /* One outstanding RGBA8 preview per device. A newer request supersedes it.
    Poll with the same dimensions and width*height*4 writable bytes.

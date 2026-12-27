@@ -26,6 +26,87 @@ internal static class InterpolationChecks
         return (byte)Math.Clamp((int)(srgb*255+.5f),0,255);
     }
 
+    internal static void Layers(string dll,string root,int h,string output)
+    {
+        int w=h*16/9;
+        using var form=WindowFixture.Open(root,h,out var mesh);
+        try
+        {
+            var r=new FrameRenderer { PresentIntermediates=true };
+            var focus=new Vector3(0,1.3f,0);
+            var offset=new Vector3(7,17,24);
+            var projection=Matrix4x4.CreateOrthographic(27,27f*h/w,.1f,150);
+            var camera=FsrCamera.Orthographic(.1f,150,27f*h/w,offset.Length());
+            FrameRenderer.Prepare(WarmupPipelines.ForwardMotion|WarmupPipelines.Temporal);
+            r.SetScene(mesh.Buffer.AsSpan(0,mesh.Count),focus,.3f);
+            if (!FsrSession.TryEnable(r,dll,w,h,FsrMode.Quality,out var fsr,out string reason))
+                throw new Exception(reason);
+            using var session=fsr;
+            Check(fsr.InterpolationProvider!=null,"Missing interpolation provider");
+            var hud=new byte[w*h*4];
+            var front=new byte[hud.Length];
+            var real=new byte[hud.Length];
+            var extra=new byte[hud.Length];
+            for(int y=16;y<64;y++)
+            for(int x=16;x<64;x++)
+            {
+                int i=(y*w+x)*4;
+                hud[i+2]=hud[i+3]=255;
+                front[i+320+1]=front[i+320+3]=255;
+            }
+            OverlayQuad[] quads=[new(new(0,.84f,1,0),new(.25f,0,0,0),new(0,.08f,0,0),new(0,0,1,1))];
+            const string filter="return select(base,base*a.x,pos.x<160.);";
+            Vector4[] args=[new(.5f),default,default,default];
+            void Verify(byte[] pixels,bool filtered)
+            {
+                int marker=(w*32+32)*4;
+                Check(Math.Abs(pixels[marker+2]-(filtered?128:255))<=1 && pixels[marker]==0,"HUD or filter");
+                if(filtered) Check(pixels[marker+321]==255 && pixels[marker+322]==0,"Foreground");
+                int sprite=(w*(int)(h*.08f)+w/2)*4;
+                Check(pixels[sprite]==255 && pixels[sprite+1]==0 && pixels[sprite+2]==0,"Lost decal");
+            }
+            for(int i=0;i<8;i++)
+            {
+                bool filtered=i>=3 && i<=6;
+                bool request=i is 1 or 2 or 3 or 5 or 6;
+                bool paired=i>=2 && i!=5;
+                r.RepeatPairOverlays=i>=2;
+                if(request) r.RequestPairCapture();
+                if(i==3 && fsr.InputRange is { CanReduce:true } range)
+                {
+                    var reduced=range.Scale(85);
+                    Check(fsr.TrySetRenderSize(reduced.Width,reduced.Height),"Rejected FSR input");
+                }
+                if(i==5) r.ResetMotionHistory();
+                var eye=focus+Vector3.Transform(offset,Matrix4x4.CreateRotationY(i*.019f));
+                var view=Matrix4x4.CreateLookAt(eye,focus,Vector3.UnitY);
+                fsr.SetInterpolationFrame(camera,view,1000f/60,false);
+                r.Submit(fsr.RenderWidth,fsr.RenderHeight,view*projection);
+                r.PresentScaled(w,h,form.Handle,true,hud,quads,pixelShader:"return a;",filterShader:filtered?filter:"",
+                    foreground:filtered?front:[],parameters:filtered?args:[]);
+                Check(r.LastDx12Status==Dx12Status.Applied && r.LastIntermediatePresented==paired,
+                    $"Pair {i} status {r.LastDx12Status}, generated {r.LastIntermediatePresented}");
+                r.Capture(real);
+                Verify(real,filtered);
+                Check(r.TryCapturePair(extra)==(paired && request),$"Unexpected capture {i}");
+                Check(!r.TryCapturePair(extra),"Repeated capture");
+                if(!paired || !request) continue;
+                Verify(extra,filtered);
+                int changed=0;
+                for(int j=w*h;j<real.Length;j+=4)
+                    if(Math.Abs(real[j]-extra[j])>5) changed++;
+                Check(changed>w*h/150,"Expected distinct views below HUD");
+                Console.WriteLine($"{w}x{h} pair {i}, filtered={filtered}, {changed} differing pixels");
+                if(i==3)
+                {
+                    Save(Path.Combine(output,$"source-{h}.png"),w,h,real);
+                    Save(Path.Combine(output,$"middle-{h}.png"),w,h,extra);
+                }
+            }
+        }
+        finally { FrameRenderer.DetachWindow(); FrameRenderer.Shutdown(); }
+    }
+
     internal static void Run(FrameRenderer r,string library,string output,int w,int h)
     {
         if (!FsrSession.TryEnable(r,library,w,h,FsrMode.Quality,out var fsr,out string reason))

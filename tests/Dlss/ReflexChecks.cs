@@ -1,16 +1,9 @@
 using Forge;
 using System.Numerics;
-using System.Runtime.InteropServices;
-using System.Text;
 using System.Text.Json;
 
 internal static class ReflexChecks
 {
-    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
-    [DllImport("user32.dll")] static extern nint GetThreadDesktop(uint thread);
-    [DllImport("user32.dll",CharSet=CharSet.Unicode)]
-    static extern bool GetUserObjectInformationW(nint obj,int index,StringBuilder buffer,int bytes,out int needed);
-
     static void Check(bool ok,string detail)
     {
         if (!ok) throw new Exception(detail);
@@ -39,23 +32,8 @@ internal static class ReflexChecks
     internal static void Run(string dll,string root,int h)
     {
         int w=h*16/9;
-        var name=new StringBuilder(128);
-        Check(GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()),2,name,256,out _) &&
-            name.ToString().StartsWith("Forge-QA-",StringComparison.Ordinal) &&
-            Environment.GetEnvironmentVariable("FORGE_QA_SILENT")=="1" &&
-            Environment.GetEnvironmentVariable("FORGE_QA_RESOLUTION")==$"{w}x{h}" && h is 1080 or 1440,
-            "Use tests/reflex_test.py on a private desktop");
-        Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
-        var game=new Coast.Service();
-        game.Configure(new GameContent(root,"","en",
-            JsonSerializer.Deserialize<Dictionary<string,string>>(File.ReadAllText(Path.Combine(root,"localization/en.json")))!));
-        var mesh=game.BuildFrame(71,0,27);
         var reports=new List<object>();
-        using var form=new Form { FormBorderStyle=FormBorderStyle.None, ShowInTaskbar=false,
-            StartPosition=FormStartPosition.Manual, AutoScaleMode=AutoScaleMode.None, ClientSize=new(w,h) };
-        form.Show();
-        Application.DoEvents();
-        Check(form.ClientSize==new Size(w,h),"Window size");
+        using var form=WindowFixture.Open(root,h,out var mesh);
         var focus=new Vector3(0,1.3f,0);
         string device="";
         for (int pass=0;pass<2;pass++)

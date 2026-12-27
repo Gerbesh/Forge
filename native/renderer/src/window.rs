@@ -125,6 +125,8 @@ pub(super) struct Screen {
     canvas: Option<canvas::Canvas>,
     pick: Option<Buffer>,
     swap: Option<Swap>,
+    capture_next_pair: bool,
+    captured_pair: Option<Image>,
     pub(super) result: Image,
 }
 
@@ -411,6 +413,8 @@ impl Screen {
             canvas: None,
             pick: None,
             swap: None,
+            capture_next_pair: false,
+            captured_pair: None,
             result,
         }
     }
@@ -613,6 +617,10 @@ impl Gpu {
                 return Err("No matching direct frame".into());
             }
         }
+        let capture_pair = self
+            .screen
+            .as_mut()
+            .is_some_and(|s| std::mem::take(&mut s.capture_next_pair));
         self.prepare_compositor(shader)?;
         if let Some(ref effect) = filter {
             self.prepare_filter(effect.code)?;
@@ -900,8 +908,11 @@ impl Gpu {
                 screen.displacement.as_entire_binding(),
             ],
         );
-        let output = if filter.is_some() {
-            &screen.effect.as_ref().unwrap().under
+        // A pair shares the current overlay inputs. Upload each UI plane once.
+        let output = if let Some(ref effect) = filter {
+            let pipeline = screen.effect.as_ref().unwrap();
+            pipeline.upload(&self.queue, effect.front, effect.params);
+            &pipeline.under
         } else {
             &screen.result
         };
@@ -928,7 +939,17 @@ impl Gpu {
                 pass.set_bind_group(0, &screen.hud.group, &[]);
                 pass.draw(0..3, 0..1);
             }
+            drop(pass);
+            if filter.is_some() {
+                screen
+                    .effect
+                    .as_ref()
+                    .unwrap()
+                    .resolve(encoder, &screen.result);
+            }
+            screen.composite_canvas(encoder);
         };
+        let mut snapshot = None;
         let mut intermediate_start = None;
         if let Some(view) = generated {
             let target = bind(
@@ -938,7 +959,23 @@ impl Gpu {
             );
             compose(&mut encoder, &target, writes.take());
             writes = self.present_timing.writes(self.timing.as_ref(), true);
-            screen.composite_canvas(&mut encoder);
+            if capture_pair {
+                let src = &screen.display().texture;
+                let image = Image::new(
+                    &self.device,
+                    "Presented intermediate",
+                    src.width(),
+                    src.height(),
+                    BGRA,
+                    TextureUsages::COPY_SRC | TextureUsages::COPY_DST,
+                );
+                encoder.copy_texture_to_texture(
+                    src.as_image_copy(),
+                    image.texture.as_image_copy(),
+                    src.size(),
+                );
+                snapshot = Some(image);
+            }
             clock.split(|m| &mut m.compose);
             let image = match screen.acquire(&mut encoder) {
                 Ok(Some(image)) => image,
@@ -957,16 +994,7 @@ impl Gpu {
             encoder = self.device.create_command_encoder(&Default::default());
         }
         compose(&mut encoder, &world, writes);
-        if let Some(effect) = filter {
-            screen.effect.as_ref().unwrap().resolve(
-                &self.queue,
-                &mut encoder,
-                &screen.result,
-                effect.front,
-                effect.params,
-            );
-        }
-        screen.composite_canvas(&mut encoder);
+        screen.captured_pair = snapshot;
         clock.split(|m| &mut m.compose);
         let swap = match screen.acquire(&mut encoder) {
             Ok(image) => image,
@@ -1440,17 +1468,9 @@ unsafe fn present_native(
         let native = native.map(|e| (backend, wait_us, e));
         let f = frame.as_ref().ok_or("Missing frame")?;
         if native.as_ref().is_some_and(|(_, _, e)| e.paired())
-            && (backend != Backend::Dx12
-                || f.handle.is_null()
-                || f.sync == 0
-                || f.count != 0
-                || code_len != 0
-                || observer.is_some())
+            && (backend != Backend::Dx12 || f.handle.is_null() || f.sync == 0 || observer.is_some())
         {
-            return Err(
-                "Paired output requires a synchronized DX12 window, flat HUD and no observer"
-                    .into(),
-            );
+            return Err("Paired output requires a synchronized DX12 window and no observer".into());
         }
         let temporal = temporal.as_ref();
         let source_size = Some((source_width, source_height));
@@ -1550,6 +1570,45 @@ fn drain_native(_backend: Backend) -> i32 {
 pub unsafe extern "C" fn forge_renderer_capture(bgra: *mut u8, width: u32, height: u32) -> i32 {
     call(|gpu| unsafe { gpu.read_screen(bgra, width, height) })
 }
+/// Diagnostics only. Arm a single extra GPU copy for the next presentation.
+#[unsafe(no_mangle)]
+pub extern "C" fn forge_renderer_request_pair_capture(token: u64) -> i32 {
+    call(|gpu| {
+        if gpu.submitted || token == 0 || token != gpu.motion_token {
+            return Err("Missing matching presentation".into());
+        }
+        let screen = gpu.screen.as_mut().ok_or("Missing screen")?;
+        screen.capture_next_pair = true;
+        Ok(())
+    })
+}
+
+/// # Safety
+/// bgra must be writable for width * height * 4 bytes and available for one u32.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn forge_renderer_capture_pair(
+    bgra: *mut u8,
+    width: u32,
+    height: u32,
+    token: u64,
+    available: *mut u32,
+) -> i32 {
+    call(|gpu| {
+        let available = unsafe { available.as_mut() }.ok_or("Missing availability flag")?;
+        *available = 0;
+        if gpu.submitted || token == 0 || token != gpu.motion_token {
+            return Ok(());
+        }
+        if let Some(image) = gpu.screen.as_mut().and_then(|s| s.captured_pair.take()) {
+            unsafe {
+                gpu.download(&image, bgra, width, height, 4)?;
+            }
+            *available = 1;
+        }
+        Ok(())
+    })
+}
+
 /// Download the actual scene depth that was sampled by the screen compositor.
 /// # Safety
 /// depth must be writable for width * height floats.

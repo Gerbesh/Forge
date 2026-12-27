@@ -42,8 +42,39 @@ public sealed partial class FrameRenderer
     public Dx12Status LastDx12Status { get; private set; }
 
     /// <summary>Allow an additional swap for a v3/v5 recorder on a synchronized
-    /// window with a flat HUD and no presentation observer. Default false.</summary>
+    /// window with no presentation observer. Default false.</summary>
     public bool PresentIntermediates { get; set; }
+    /// <summary>Allow pairs to draw the same quads and screen filter on both
+    /// images. Overlay shaders see source camera and depth on both. Leave off
+    /// when a moving overlay needs its own intermediate transforms.</summary>
+    public bool RepeatPairOverlays { get; set; }
+
+    [DllImport("forge_renderer")] static extern int forge_renderer_request_pair_capture(ulong token);
+    [DllImport("forge_renderer")] static extern unsafe int forge_renderer_capture_pair(
+        byte* pixels,int width,int height,ulong token,out uint available);
+
+    /// <summary>After a motion-enabled presentation, request an extra GPU
+    /// copy of the next intermediate with its UI. Diagnostics only.</summary>
+    public void RequestPairCapture()
+    {
+        if (!onGpu || motionToken==0 || PresentedWidth==0)
+            throw new InvalidOperationException("Present a frame with motion data first");
+        CheckWindow(forge_renderer_request_pair_capture(motionToken));
+    }
+
+    /// <summary>Synchronously read the requested intermediate once before
+    /// the next Submit. Supply the entire window in BGRA, including canvas.</summary>
+    public unsafe bool TryCapturePair(Span<byte> pixels)
+    {
+        if (!onGpu || !LastIntermediatePresented || motionToken==0) return false;
+        int w=canvasWidth==0?PresentedWidth:canvasWidth;
+        int h=canvasHeight==0?PresentedHeight:canvasHeight;
+        if (pixels.Length!=w*h*4) throw new ArgumentException("Expected a complete output plane",nameof(pixels));
+        uint available;
+        fixed (byte* ptr=pixels)
+            CheckWindow(forge_renderer_capture_pair(ptr,w,h,motionToken,out available));
+        return available!=0;
+    }
     /// <summary>Requested gap between the intermediate and real present calls.
     /// 0..32000 microseconds. A nonzero request may delay the real frame.</summary>
     public uint PairIntervalMicros { get; set; }
@@ -74,7 +105,8 @@ public sealed partial class FrameRenderer
     {
         LastIntermediatePresented=false;
         if (!reconstruct) return 1;
-        bool paired=PresentIntermediates && Dx12Effect.SupportsPairs && window!=0 && sync && simple &&
+        bool paired=PresentIntermediates && Dx12Effect.SupportsPairs && window!=0 && sync &&
+            (simple || RepeatPairOverlays) &&
             NextPresentationObserver==default;
         if (Dx12Effect.Record!=0 && Dx12Effect.DynamicInput)
             return paired && Dx12Effect.SupportsDynamicPairs ? 5u : 4u;
