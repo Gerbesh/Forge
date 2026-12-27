@@ -147,7 +147,9 @@ int32_t forge_render_world(uint32_t width, uint32_t height,
                          const float *origin_scale);
 /* Optional sun direction (three floats pointing towards the sun) and at most
    128 lamps, each [position.xyz, range, linear_r, linear_g, linear_b, energy].
-   Position and range are given in the original world units. */
+   Position and range are given in the original world units. When flag 2048
+   is set, a negative range skips the shadow ray for this light only. The
+   absolute value is its radius. Zero range is always invalid. */
 int32_t forge_render_lights(uint32_t width, uint32_t height,
                          const ForgeVertex *vertices, uint32_t vertex_count,
                          const float *view_projection, uint8_t *bgra,

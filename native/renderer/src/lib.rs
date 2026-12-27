@@ -1315,7 +1315,11 @@ pub unsafe extern "C" fn forge_render_indirect_lighting(
         let lamps = &mut lamps[..point_count as usize];
         for (i, p) in lamps.iter_mut().enumerate() {
             *p = unsafe { points.cast::<[f32; 8]>().add(i).read_unaligned() };
-            if !p.iter().all(|v| v.is_finite()) || p[3] <= 0. || p[4..].iter().any(|v| *v < 0.) {
+            if !p.iter().all(|v| v.is_finite())
+                || p[3] == 0.
+                || (p[3] < 0. && flags & graph::RAY_POINTS == 0)
+                || p[4..].iter().any(|v| *v < 0.)
+            {
                 return Err(format!("Invalid point light {i}"));
             }
         }

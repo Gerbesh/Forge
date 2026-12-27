@@ -79,7 +79,7 @@ fn bin_lights(data: &mut [f32; UNIFORM_FLOATS], count: usize, vp: Mat4, width: u
         .enumerate()
     {
         let p = vp * Vec3::from_slice(lamp).extend(1.);
-        let range = lamp[3];
+        let range = lamp[3].abs();
         let dw = bounds[2] * range;
         if p.w + dw <= 0. || lamp[7] == 0. {
             continue;
@@ -1196,7 +1196,7 @@ impl Gpu {
             flags &= !crate::graph::GPU_CULLING;
         }
         let trace = self.prepare_rays(
-            !lamps.is_empty(),
+            lamps.iter().any(|lamp| lamp[3] > 0.),
             !mirrors.is_empty() && self.flags & crate::graph::VIEW == 0,
             ambient[0] > 0.
                 && ambient[1] != 0.

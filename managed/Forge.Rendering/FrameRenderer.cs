@@ -158,6 +158,9 @@ public sealed partial class FrameRenderer
     /// <summary>One visibility ray per contributing point light on supported devices.
     /// Independent of the sun. Disabled by default.</summary>
     public bool RayPointShadows { get; set; }
+    /// <summary>Optional one entry per light. False keeps the light but skips its shadow ray.
+    /// Empty selects all lights. Ignored when RayPointShadows is off.</summary>
+    public ReadOnlyMemory<bool> RayPointShadowMask { get; set; }
     /// <summary>Up to 64 distinct IDs for one-bounce ray reflections.
     /// Unsupported devices keep the ordinary material.</summary>
     public ReadOnlyMemory<Reflector> Reflectors { get; set; }
@@ -453,6 +456,20 @@ public sealed partial class FrameRenderer
         if (!Enum.IsDefined(RayShadows)) throw new ArgumentOutOfRangeException(nameof(RayShadows));
         if (View > FrameView.Lighting) throw new ArgumentOutOfRangeException(nameof(View));
         if (points.Length > MaxLights) throw new ArgumentOutOfRangeException(nameof(Lights));
+        var shadowMask = RayPointShadowMask.Span;
+        if (RayPointShadows && !shadowMask.IsEmpty && shadowMask.Length != points.Length)
+            throw new ArgumentException("Expected one shadow flag per light", nameof(RayPointShadowMask));
+        // Preserve the eight-float ABI and never mutate the host's array.
+        Span<PointLight> submitted = RayPointShadows && !shadowMask.IsEmpty
+            ? stackalloc PointLight[points.Length] : points;
+        if (RayPointShadows)
+            for (int i=0; i<points.Length; i++)
+            {
+                var point = points[i];
+                if (!(point.Range > 0)) throw new ArgumentOutOfRangeException(nameof(Lights));
+                if (!shadowMask.IsEmpty)
+                    submitted[i] = shadowMask[i] ? point : point with { Range = -point.Range };
+            }
         readable = false;
         if (!direct && bgra.Length != n * 4) bgra = new byte[n * 4];
         if (picking && ids.Length != n) { ids = new uint[n]; depth = new float[n]; }
@@ -463,7 +480,7 @@ public sealed partial class FrameRenderer
         fixed (Reflector* materials=mirrors)
         fixed (Vertex* v = buffer) fixed (byte* px = bgra) fixed (uint* map = ids)
         fixed (float* z = depth) fixed (float* light = Lighting)
-        fixed (byte* grade = gradeBytes) fixed (PointLight* lamps = points)
+        fixed (byte* grade = gradeBytes) fixed (PointLight* lamps = submitted)
         fixed (byte* rgba=texture)
         fixed (DrawRange* runs=CollectionsMarshal.AsSpan(ranges))
         fixed (ParticleEmitter* sources=emitters)

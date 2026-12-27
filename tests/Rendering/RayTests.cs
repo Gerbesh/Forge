@@ -180,6 +180,20 @@ static class RayTests
             throw new Exception($"Local visibility failed, behind lamp {lit}, between lamp and surface {blocked}");
         var omitted=Sample(1,FrameRenderer.ShadowOnly|FrameRenderer.NoShadow);
         if(Vector3.Distance(omitted,lit)>.001f) throw new Exception("NoShadow occluded a point light");
+        r.RayPointShadowMask=new bool[] { false, true };
+        if(Vector3.Distance(Sample(1),lit)>.001f || r.Lights[0].Range!=10)
+            throw new Exception("Fill light lost irradiance or modified its source");
+        r.RayPointShadowMask=new bool[] { true, false };
+        if(Vector3.Distance(Sample(1),blocked)>.001f)
+            throw new Exception("Shadow selection was not refreshed");
+        r.RayPointShadowMask=new bool[] { false, false };
+        r.Draw(w,h,camera,Quad(center+Vector3.UnitY,1,FrameRenderer.ShadowOnly|71));
+        if(FrameRenderer.ActiveRayPointShadows || Vector3.Distance(r.LightMap[probe].Diffuse,lit)>.001f)
+            throw new Exception("Unshadowed lamps should skip all point rays");
+        r.RayPointShadowMask=new bool[] { true };
+        try { Sample(1); throw new Exception("Accepted mismatched shadow selection"); }
+        catch(ArgumentException) { }
+        r.RayPointShadowMask=default;
         r.DirectionalShadows=true;
         r.Lighting[3]=1;
         foreach(var mode in Enum.GetValues<RayShadowMode>())

@@ -416,7 +416,7 @@ impl RayPipelines {
             .replace("fn light_visibility(", "fn raster_visibility(")
             .replace(
                 "// FORGE_POINT_SHADOW",
-                "weight *= point_visibility(p.world, n, delta, d2, cosine * radiance.w);",
+                "if (light.w > 0.) { weight *= point_visibility(p.world, n, delta, d2, cosine * radiance.w); }",
             );
         code.push_str(include_str!("ray_shadow.wgsl"));
         code = code.replace(
