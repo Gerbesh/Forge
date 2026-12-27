@@ -200,11 +200,9 @@ impl NativePass {
         };
         if effect.version >= 2 {
             let size = depth.texture.size();
-            if self
-                .history
-                .as_ref()
-                .is_none_or(|h| !matches!(effect.version, 4 | 5) && h.depth.texture.size() != size)
-            {
+            if self.history.as_ref().is_none_or(|h| {
+                !matches!(effect.version, 4 | 5 | 9 | 10) && h.depth.texture.size() != size
+            }) {
                 self.history = Some(History {
                     colour: target(device, dst),
                     depth: previous_depth(device, size),

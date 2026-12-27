@@ -57,7 +57,7 @@ internal static class CrossGeneration
     }
 
     internal static void Run(string fsr,string root,int h,string output,string dlss,string xess,
-        bool expect,bool testGuides,bool legacy)
+        bool expect,bool testGuides,bool legacy,bool fixedOnly)
     {
         int w=h*16/9;
         var modules=new ReconstructionModules(dlss,Guid.Parse("2585d5c9-cccb-4c8d-81ab-6e6871ad544a"),xess,fsr);
@@ -86,7 +86,7 @@ internal static class CrossGeneration
                 view.RayReconstruction=guided;
                 r.RayIndirect=guided ? new(2.4f) : default;
                 r.PairIntervalMicros=guided ? 1500u : 0;
-                bool available=expect && enabled && !(guided && legacy);
+                bool available=expect && enabled && !(guided && (legacy || fixedOnly && dynamic));
                 var clock=Stopwatch.StartNew();
                 int pairs=0,accepted=0;
                 r.ResetMotionHistory();
@@ -106,6 +106,12 @@ internal static class CrossGeneration
                         Check(guided ? view.InputRange?.Contains(size.Width,size.Height)==true &&
                             (size.Settings.Preset==ReconstructionPreset.Native)==(scale==100) :
                             (size.Width,size.Height)==(w*scale/100,h*scale/100),"Wrong input size");
+                        if(guided && dynamic)
+                        {
+                            Check((size.Width,size.Height)==(w*scale/100,h*scale/100) && r.Dx12Effect.DynamicInput,
+                                "Dynamic guided size not applied");
+                            if(fixedOnly)Check(view.GenerationReason.Contains("v10"),"No variable pair diagnostic");
+                        }
                         if(guided && legacy)Check(view.GenerationReason.Contains("v7"),"Missing ABI diagnostic");
                     }
                     if(settled && i==8) r.ResetMotionHistory();
@@ -165,7 +171,7 @@ internal static class CrossGeneration
             }
             Test(ReconstructionMethod.Dlss,67,true);
             Test(ReconstructionMethod.Dlss,100,false);
-            if(testGuides)Test(ReconstructionMethod.Dlss,67,false,guided:true);
+            if(testGuides)Test(ReconstructionMethod.Dlss,67,true,guided:true);
             r.ReversedZ=true;
             if(testGuides)Test(ReconstructionMethod.Dlss,100,false,guided:true);
             Test(ReconstructionMethod.Xess,67,true);

@@ -1,6 +1,6 @@
 #pragma once
 // Generate from a completed RGBA8 reconstruction on the same command list.
-// The upstream recorder still receives exactly the v2/v4/v6 contract it knows.
+// The upstream recorder still receives exactly the v2/v4/v6/v9 contract it knows.
 namespace {
 struct DisplayPair : forge::Conversion<true> {
     ComPtr<ID3D12Device> retainedDevice;
@@ -115,7 +115,7 @@ struct DisplayPair : forge::Conversion<true> {
     }
 
     int32_t record(const ForgeDx12Frame& f) {
-        if (!upstream || f.version<2 || f.version>7 || f.size<sizeof(ForgeDx12Reconstruction) ||
+        if (!upstream || f.version<2 || f.version==8 || f.version>10 || f.size<sizeof(ForgeDx12Reconstruction) ||
             f.slot>=FORGE_DX12_SLOTS || f.device!=device || !f.motion || !f.depth ||
             !(f.flags&FORGE_DX12_RECONSTRUCT) || ((f.flags&FORGE_DX12_REVERSED)!=0)!=reversed ||
             !f.width || !f.height || f.width>width || f.height>height ||
@@ -124,13 +124,13 @@ struct DisplayPair : forge::Conversion<true> {
         int32_t upstreamStatus;
         if (f.version>=6) {
             if (f.size<sizeof(ForgeDx12Guided)) return 0;
-            if (f.version==7) {
+            if (f.version==7 || f.version==10) {
                 if (f.size<sizeof(ForgeDx12GuidedPair)) return 0;
                 middle=reinterpret_cast<const ForgeDx12GuidedPair&>(f).intermediate;
                 if (!middle) return 0;
             }
             // Keep the four guide planes and both matrices in the upstream ABI.
-            upstreamStatus=forward<ForgeDx12Guided>(f,6);
+            upstreamStatus=forward<ForgeDx12Guided>(f,f.version>=9 ? 9 : 6);
         } else {
             if (f.version==3 || f.version==5) {
                 if (f.size<sizeof(ForgeDx12Pair)) return 0;
@@ -158,6 +158,7 @@ struct DisplayPair : forge::Conversion<true> {
 }
 
 EXPORT int32_t forge_fsr_display_guided_v7() noexcept { return 1; }
+EXPORT int32_t forge_fsr_display_guided_v10() noexcept { return 1; }
 
 EXPORT void forge_fsr_display_prepare(Config* cfg,ID3D12Device* device) noexcept {
     if (!device || !cfg || cfg->size!=sizeof(Config) || !cfg->directory ||

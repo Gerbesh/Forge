@@ -35,7 +35,7 @@ if __name__ == "__main__":
     parser.add_argument("--expect-upscale-only", action="store_true")
     parser.add_argument("--vendors", type=Path, nargs=2, metavar=("DLSS", "XESS"))
     modes = parser.add_mutually_exclusive_group()
-    for flag in ("--guided", "--expect-guided-fallback"):
+    for flag in ("--guided", "--expect-guided-fallback", "--expect-fixed-guides"):
         modes.add_argument(flag, dest="guided", action="store_const", const=flag)
     a = parser.parse_args()
     if a.guided and not a.vendors:

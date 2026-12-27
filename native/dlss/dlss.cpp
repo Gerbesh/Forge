@@ -94,7 +94,7 @@ struct Feature {
 
         // Keep DLAA native. Older runtimes and unsupported combinations
         // supply no range or one fixed pair. Always create at NGX's optimum.
-        if (guided || cfg.mode == 0 || !minW || !minH || minW > state.width || minH > state.height ||
+        if (cfg.mode == 0 || !minW || !minH || minW > state.width || minH > state.height ||
             maxW < state.width || maxH < state.height || maxW > width || maxH > height) {
             minW = maxW = state.width;
             minH = maxH = state.height;
@@ -145,11 +145,12 @@ struct Feature {
     }
 
     bool record(const ForgeDx12Frame& f) {
+        // v6/v2 recorders keep their original, fixed raster contract.
+        const bool inRange = f.width >= minW && f.width <= maxW && f.height >= minH && f.height <= maxH;
+        const bool optimal = f.width == state.width && f.height == state.height;
         const bool compatible = guided ?
-            f.version == 6 && f.size >= sizeof(ForgeDx12Guided) && f.width == state.width && f.height == state.height :
-            f.version == 4 ?
-            f.width >= minW && f.width <= maxW && f.height >= minH && f.height <= maxH :
-            f.version == 2 && f.width == state.width && f.height == state.height;
+            f.size >= sizeof(ForgeDx12Guided) && (f.version == 9 ? inRange : f.version == 6 && optimal) :
+            f.version == 4 ? inRange : f.version == 2 && optimal;
         if (!compatible || f.size < sizeof(ForgeDx12Reconstruction) ||
             !(f.flags & FORGE_DX12_RECONSTRUCT) || !f.motion || device != f.device ||
             ((f.flags & FORGE_DX12_REVERSED) != 0) != reversed ||
@@ -321,15 +322,24 @@ EXPORT int32_t forge_dlss_record(void* context, const ForgeDx12Frame* frame) noe
     catch (...) { return 0; }
 }
 // Optional ABI extension. Query only between frames on the controller thread.
-EXPORT void forge_dlss_range(void* context, uint32_t dimensions[6]) noexcept {
+static void range(void* context, uint32_t dimensions[6], bool allowDynamicGuides) noexcept {
     const auto& f = *static_cast<Session*>(context)->feature;
-    dimensions[0] = f.minW;
-    dimensions[1] = f.minH;
+    const bool fixedRaster = f.guided && !allowDynamicGuides;
+    dimensions[0] = fixedRaster ? f.state.width : f.minW;
+    dimensions[1] = fixedRaster ? f.state.height : f.minH;
     dimensions[2] = f.state.width;
     dimensions[3] = f.state.height;
-    dimensions[4] = f.maxW;
-    dimensions[5] = f.maxH;
+    dimensions[4] = fixedRaster ? f.state.width : f.maxW;
+    dimensions[5] = fixedRaster ? f.state.height : f.maxH;
 }
+EXPORT void forge_dlss_range(void* context, uint32_t dimensions[6]) noexcept {
+    range(context, dimensions, false);
+}
+#ifdef FORGE_RAY_RECONSTRUCTION
+EXPORT void forge_dlss_guided_range(void* context, uint32_t dimensions[6]) noexcept {
+    range(context, dimensions, true);
+}
+#endif
 EXPORT void forge_dlss_state(void* context, State* state) noexcept {
     *state = static_cast<Session*>(context)->feature->state;
 }

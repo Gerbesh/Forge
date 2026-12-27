@@ -27,7 +27,7 @@ public sealed class ScaledReconstruction : IDisposable
     public bool GenerationPreparing { get; private set; }
     public string GenerationReason { get; private set; }="";
 
-    /// <summary>Prefer DLSS Ray Reconstruction for fixed scales when Reflectors or RayIndirect
+    /// <summary>Prefer DLSS Ray Reconstruction when Reflectors or RayIndirect
     /// is enabled. Set the unjittered RayCamera before Submit. If the guided feature is
     /// unavailable, try ordinary DLSS once and keep it until the request changes.</summary>
     public bool RayReconstruction { get; set; }
@@ -113,10 +113,10 @@ public sealed class ScaledReconstruction : IDisposable
     {
         if (method is ReconstructionMethod.Taa or ReconstructionMethod.Off ||
             !adaptive && (width,height)==(w,h)) return new(method);
-        if (adaptive && controller.Requested.Method==method && !controller.Requested.RayReconstruction &&
+        if (adaptive && controller.Requested.Method==method &&
             controller.Requested.Preset!=ReconstructionPreset.Native &&
             (controller.Preparing || controller.InputRange?.Contains(width,height)==true))
-            return controller.Requested;
+            return controller.Requested with { RayReconstruction=false };
         int percent=Math.Min(100*width/w,100*height/h);
         return new(method,percent switch {
             <45=>ReconstructionPreset.UltraPerformance,
@@ -142,7 +142,7 @@ public sealed class ScaledReconstruction : IDisposable
         var settings=catalog!=null ? Choose(catalog,method,width,height,adaptive,Current.Settings).Settings
             : Initial(method,outputWidth,outputHeight,width,height,adaptive);
         RayFallbackReason="";
-        bool request=RayReconstruction && method==ReconstructionMethod.Dlss && !adaptive &&
+        bool request=RayReconstruction && method==ReconstructionMethod.Dlss &&
             (!renderer.Reflectors.IsEmpty || renderer.RayIndirect is { Radius:>0, Strength:>0 });
         if (request)
         {
@@ -150,7 +150,7 @@ public sealed class ScaledReconstruction : IDisposable
             else if (catalog==null) settings=settings with { RayReconstruction=true };
             else
             {
-                var guided=Choose(catalog,method,width,height,false,null,true).Settings;
+                var guided=Choose(catalog,method,width,height,adaptive,Current.Settings,true).Settings;
                 if (guided.RayReconstruction) settings=guided;
                 else RayFallbackReason="No guided preset on this device";
             }
@@ -232,6 +232,12 @@ public sealed class ScaledReconstruction : IDisposable
         if (settings.RayReconstruction && !pair.SupportsGuides && pair.Reason.Length==0)
         {
             GenerationReason="Ray reconstruction pairs require renderer and FSR module ABI v7";
+            return;
+        }
+        if (active && settings.RayReconstruction && renderer.Dx12Effect.DynamicInput &&
+            !pair.SupportsDynamicGuides && pair.Reason.Length==0)
+        {
+            GenerationReason="Variable ray reconstruction pairs require FSR module ABI v10";
             return;
         }
         if (active && pair.Bind(renderer.Dx12Effect)) renderer.Generator=pair;

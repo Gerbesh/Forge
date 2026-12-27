@@ -21,6 +21,7 @@ internal sealed unsafe class DisplayPair : IDisposable
     internal string Reason { get; private set; }="";
     internal bool Used { get; private set; }
     internal bool SupportsGuides { get; }
+    internal bool SupportsDynamicGuides { get; }
 
     [DllImport("forge_renderer")] static extern uint forge_renderer_paired_guides();
 
@@ -54,6 +55,7 @@ internal sealed unsafe class DisplayPair : IDisposable
             frame=(delegate* unmanaged[Cdecl]<nint,FsrSession.FrameInfo*,FsrSession.Pose*,void>)Symbol("frame");
             Record=Symbol("record");
             SupportsGuides=GuidedPairAvailable(module);
+            SupportsDynamicGuides=SupportsGuides && NativeLibrary.TryGetExport(module,"forge_fsr_display_guided_v10",out _);
             fixed (char* directory=Path.GetDirectoryName(library))
             {
                 Config cfg=new() { Size=sizeof(Config),Width=size.Width,Height=size.Height,
@@ -71,7 +73,7 @@ internal sealed unsafe class DisplayPair : IDisposable
     internal bool Bind(Dx12Effect source)
     {
         if (Reason.Length!=0 || Context==0 || source.Record==0 ||
-            source.RayGuides && !SupportsGuides) return false;
+            source.RayGuides && (!SupportsGuides || source.DynamicInput && !SupportsDynamicGuides)) return false;
         State state=default;
         nint name=bind(Context,source.Record,source.Context,&state);
         if (name==0) { Reason=state.Describe(); Provider=null; return false; }

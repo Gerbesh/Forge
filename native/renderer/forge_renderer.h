@@ -478,8 +478,9 @@ typedef struct {
     void *intermediate;
 } ForgeDx12Pair;
 
-/* ABI v6. Fixed-raster reconstruction with four additional shader-read
- * resources from the same reflection rays, in raster coordinates before UI.
+/* ABI v6 (fixed raster) and v9 (variable raster as in v4). Four shader-read
+ * resources at the current raster size, before UI. In v9 prior_depth may
+ * have different dimensions. Inspect its description before sampling.
  * Linear diffuse and specular reflectance are RGBA8_UNORM. Signed unit world
  * normals plus linear roughness use RGBA16_FLOAT. R16_FLOAT hit distance is
  * in original world units with 65504 for sky/miss. All pointers borrowed.
@@ -489,12 +490,12 @@ typedef struct {
     void *diffuse, *specular, *normal_roughness, *hit_distance;
     float world_to_view[16], view_to_clip[16];
 } ForgeDx12Guided;
-/* ABI v7 appends the v3 intermediate contract after all v6 data. */
+/* ABI v7 extends v6 and v10 extends v9 with the intermediate target. */
 typedef struct {
     ForgeDx12Guided guided;
     void *intermediate;
 } ForgeDx12GuidedPair;
-/* Optional tail after the entire v2..v7 payload, included in frame.size.
+/* Optional tail after the entire v2..v7 or v9..v10 payload, included in frame.size.
  * R8_UNORM ID3D12Resource at input resolution in the same read state as
  * colour. A marked plane contributes opacity times strength, max on overlap.
  * Zero keeps normal history. The caller must not retain this resource. */
@@ -504,8 +505,8 @@ static inline void *forge_dx12_reactive_mask(const ForgeDx12Frame *f) {
     switch (f->version) {
         case 2: case 4: base=sizeof(ForgeDx12Reconstruction); break;
         case 3: case 5: base=sizeof(ForgeDx12Pair); break;
-        case 6: base=sizeof(ForgeDx12Guided); break;
-        case 7: base=sizeof(ForgeDx12GuidedPair); break;
+        case 6: case 9: base=sizeof(ForgeDx12Guided); break;
+        case 7: case 10: base=sizeof(ForgeDx12GuidedPair); break;
         default: return 0;
     }
     void *mask=0;
@@ -532,21 +533,23 @@ typedef struct {
     uint32_t target_us, measured_us;
 } ForgeDx12PairEffect;
 
-/* Pass &guided.base with version 6 and size sizeof(ForgeDx12GuidedEffect).
+/* Pass &guided.base with version 6 or 9 and size sizeof(ForgeDx12GuidedEffect).
  * Requires a direct draw using ForgeMotion.debug=2 and reflections or indirect rays.
  * Missing guides decline the pass before invoking its recorder. */
 typedef struct {
     ForgeDx12Effect base;
     float world_to_view[16], view_to_clip[16];
 } ForgeDx12GuidedEffect;
-/* v7: pass &pair.guided.base with size=sizeof(ForgeDx12GuidedPairEffect).
- * Fixed raster as in v6. The v3 timing and return codes apply. Check both
+/* v7/v10: pass &pair.guided.base with size=sizeof(ForgeDx12GuidedPairEffect).
+ * The v3 timing and return codes apply. Check both
  * renderer and recorder support before requesting this layout. */
 typedef struct {
     ForgeDx12GuidedEffect guided;
     uint32_t target_us, measured_us;
 } ForgeDx12GuidedPairEffect;
 uint32_t forge_renderer_paired_guides(void);
+/* Query before using v9 or v10. The recorder must also opt in. */
+uint32_t forge_renderer_dynamic_guides(void);
 int32_t forge_renderer_present_dx12(const ForgeWindowFrame *frame,
         uint32_t world_width, uint32_t world_height, uint64_t hud_revision,
         const uint8_t *code, uint32_t length, const uint8_t *foreground, const float params[16],

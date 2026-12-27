@@ -12,16 +12,20 @@ internal static class ScaledChecks
         int frames=0,applied=0;
         var water=renderer.Reflectors;
         if(water.IsEmpty)throw new ArgumentException("Supply --reflections to the guided scale test");
-        void Settle(int scale,bool dynamic=false)
+        void Settle(int scale,bool dynamic=false,bool retain=false)
         {
-            bool requested=view.RayReconstruction && !dynamic &&
+            bool requested=view.RayReconstruction &&
                 (!renderer.Reflectors.IsEmpty || renderer.RayIndirect.Radius>0);
             bool guided=available && requested;
             var watch=Stopwatch.StartNew();
             for(int fresh=0;fresh<4;)
             {
                 if(watch.Elapsed.TotalSeconds>60)throw new TimeoutException("Guided switch");
+                var previous=view.Current.Settings;
                 var input=view.Begin(ReconstructionMethod.Dlss,w,h,w*scale/100,h*scale/100,dynamic);
+                if(retain && (view.Preparing || input.Settings!=previous ||
+                    (input.Width,input.Height)!=(w*scale/100,h*scale/100)))
+                    throw new Exception($"Recreated an in-range feature at {scale}%");
                 var camera=Matrix4x4.CreateLookAt(new(7+.01f*frames++,18.3f,24),new(0,1.3f,0),Vector3.UnitY);
                 var lens=Matrix4x4.CreateOrthographic(27,27f*h/w,renderer.ReversedZ ? 150 : .1f,renderer.ReversedZ ? .1f : 150);
                 renderer.RayCamera=(camera,lens);
@@ -59,6 +63,12 @@ internal static class ScaledChecks
         renderer.RayIndirect=default;
         Settle(50);
         Settle(67,true);
+        if(view.InputRange is { } range && range.Contains(w/2,h/2) && range.Contains(w,h))
+        {
+            Settle(50,true,true);
+            Settle(100,true,true);
+            Settle(67,true,true);
+        }
         Settle(67);
         view.RayReconstruction=false;
         Settle(67);

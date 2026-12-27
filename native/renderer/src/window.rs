@@ -44,7 +44,7 @@ pub struct NativeEffect {
 
 impl NativeEffect {
     fn paired(&self) -> bool {
-        matches!(self.version, 3 | 5 | 7)
+        matches!(self.version, 3 | 5 | 7 | 10)
     }
 }
 
@@ -76,6 +76,11 @@ struct GuidedPairEffect {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn forge_renderer_paired_guides() -> u32 {
+    1
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn forge_renderer_dynamic_guides() -> u32 {
     1
 }
 
@@ -1844,7 +1849,7 @@ unsafe fn present_native(
                 (effect.as_mut(), None)
             }
             Some(e)
-                if e.version == 6
+                if matches!(e.version, 6 | 9)
                     && backend == Backend::Dx12
                     && e.size as usize == size_of::<RayEffect>() =>
             {
@@ -1853,7 +1858,7 @@ unsafe fn present_native(
                 (Some(&mut ray.base), None)
             }
             Some(e)
-                if e.version == 7
+                if matches!(e.version, 7 | 10)
                     && backend == Backend::Dx12
                     && e.size as usize == size_of::<GuidedPairEffect>() =>
             {

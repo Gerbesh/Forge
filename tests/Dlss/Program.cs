@@ -18,10 +18,10 @@ if (args is ["--pair-layers" or "--pair-fallback",var pairLibrary,var projectPat
 
 if (args is ["--pair-layers" or "--pair-fallback",var generator,var sampleRoot,var crossHeight,
     var crossOutput,var nvidiaPath,var intelPath,..] &&
-    (args.Length==7 || args is [..,"--guided" or "--expect-guided-fallback"] && args.Length==8))
+    (args.Length==7 || args is [..,"--guided" or "--expect-guided-fallback" or "--expect-fixed-guides"] && args.Length==8))
 {
     CrossGeneration.Run(generator,sampleRoot,int.Parse(crossHeight),crossOutput,nvidiaPath,intelPath,
-        args[0]=="--pair-layers",args.Length==8,args[^1]=="--expect-guided-fallback");
+        args[0]=="--pair-layers",args.Length==8,args[^1]=="--expect-guided-fallback",args[^1]=="--expect-fixed-guides");
     return;
 }
 
@@ -39,8 +39,8 @@ if (args is ["--reflex-check",var reflexPath,var samplePath,var height])
 }
 
 bool guided = args.Contains("--ray-reconstruction");
-if (guided && args.Any(a=>a is "--fsr" or "--xess" or "--reflection-pairs" or "--switch" or "--scaled" or "--lifecycle" or "--dynamic" or "--pressure"))
-    throw new ArgumentException("Ray reconstruction requires the DLSS module and a fixed preset or the full preset sweep");
+if (guided && args.Any(a=>a is "--fsr" or "--xess" or "--reflection-pairs" or "--switch" or "--scaled" or "--lifecycle" or "--pressure"))
+    throw new ArgumentException("Ray reconstruction requires the DLSS module and a preset, a preset sweep or --dynamic");
 args=args.Where(a=>a!="--ray-reconstruction").ToArray();
 bool indirectPairs=args.Contains("--indirect-pairs");
 bool indirect=indirectPairs || args.Contains("--ray-gi");
@@ -309,7 +309,9 @@ void Dynamic()
             if (cut) r.ResetMotionHistory();
             PrepareFrame(w,h);
             var eye=focus+Vector3.Transform(new Vector3(7,17,24),Matrix4x4.CreateRotationY(i*.003f));
-            r.Submit(width,height,Matrix4x4.CreateLookAt(eye,focus,Vector3.UnitY)*projection);
+            var view=Matrix4x4.CreateLookAt(eye,focus,Vector3.UnitY);
+            if (guided) r.RayCamera=(view,projection);
+            r.Submit(width,height,view*projection);
             r.PresentScaled(w,h,0,hud:hud,hudRevision:1);
             r.Capture(pixels);
             Require(r.LastDx12Status==Dx12Status.Applied && live.Statistics.Evaluations==i+1 &&

@@ -24,8 +24,22 @@ public readonly record struct DlssResolutionRange(int MinWidth,int MinHeight,int
 /// <summary>Optional NVIDIA DLSS Super Resolution integration. Dispose before shutdown.</summary>
 public sealed class DlssSession : ReconstructionSession
 {
+    [System.Runtime.InteropServices.DllImport("forge_renderer")]
+    static extern uint forge_renderer_dynamic_guides();
+
+    // Older hosts only know v6, even if a newer module is installed.
+    static string RangeSymbol(bool guided)
+    {
+        if (guided)
+        {
+            try { if (forge_renderer_dynamic_guides()!=0) return "forge_dlss_guided_range"; }
+            catch (EntryPointNotFoundException) { }
+        }
+        return "forge_dlss_range";
+    }
+
     internal DlssSession(FrameRenderer renderer, Binding binding,bool guided=false)
-        : base(renderer,binding,"forge_dlss_range",rayGuides:guided) => RayReconstruction=guided;
+        : base(renderer,binding,RangeSymbol(guided),rayGuides:guided) => RayReconstruction=guided;
 
     public bool RayReconstruction { get; }
 
