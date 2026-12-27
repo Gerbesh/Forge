@@ -47,6 +47,13 @@ internal static class ReconstructionPolicy
             catalog.Options.DistinctBy(o=>o.Settings).Count()!=19)
             throw new Exception(string.Join(", ",catalog.Options.Where(o=>!o.Available)));
         if (concurrent==0) throw new Exception("Expected frames during discovery");
+        foreach (var item in catalog.Options)
+        {
+            var match=ScaledReconstruction.Choose(catalog,item.Settings.Method,item.RenderWidth,item.RenderHeight);
+            if (match.Width!=item.RenderWidth || match.Height!=item.RenderHeight ||
+                match.Settings.Method!=item.Settings.Method || !catalog.Supports(match.Settings))
+                throw new Exception($"Scale mapping mismatch {item} -> {match}");
+        }
         void Draw(ReconstructionMethod actual, NativePassStatus expected, bool wrongSize=false)
         {
             c.SetFrame(FsrCamera.Orthographic(.1f,150,27f*h/w,new Vector3(7,17,24).Length()),1000f/60);
@@ -216,6 +223,10 @@ internal static class ReconstructionPolicy
             throw new Exception("Unavailable guided settings advertised to the host");
         var catalog=modules.Probe(1920,1080,true);
         Preferences(catalog);
+        Invalid(()=>ScaledReconstruction.Choose(catalog,ReconstructionMethod.Dlss,1921,1080));
+        foreach (var method in new[]{ReconstructionMethod.Fsr,ReconstructionMethod.Dlss,ReconstructionMethod.Xess})
+            if (ScaledReconstruction.Choose(catalog,method,1280,720)!=new ReconstructionSize(new(ReconstructionMethod.Taa),1280,720))
+                throw new Exception("Missing module must preserve the requested source dimensions");
         if (!catalog.ReversedZ || catalog.OutputWidth!=1920 || catalog.OutputHeight!=1080 ||
             catalog.Options.Count!=19 || catalog.Options.Count(o=>o.Available)!=2 ||
             !catalog.Supports(new(ReconstructionMethod.Taa)) || !catalog.Supports(new(ReconstructionMethod.Off)) ||

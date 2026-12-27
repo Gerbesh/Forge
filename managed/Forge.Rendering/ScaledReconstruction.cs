@@ -1,0 +1,156 @@
+namespace Forge;
+
+/// <summary>Source dimensions and preset selected for the next frame.</summary>
+public readonly record struct ReconstructionSize(ReconstructionSettings Settings, int Width, int Height);
+
+/// <summary>One view whose host controls the input resolution. Call Begin between
+/// frames after device preparation. Keep the output aspect for the projection,
+/// Submit at the returned size and PresentScaled at the output size. The host
+/// owns its settings, UI and timing policy. Standalone adapters only.</summary>
+public sealed class ScaledReconstruction : IDisposable
+{
+    readonly FrameRenderer renderer;
+    readonly ReconstructionModules modules;
+    readonly ReconstructionController controller;
+    readonly bool previousDynamic;
+    bool reversed;
+    bool configured, disposed;
+
+    public ScaledReconstruction(FrameRenderer renderer, ReconstructionModules modules)
+    {
+        ArgumentNullException.ThrowIfNull(modules);
+        controller=new(renderer) { BackgroundReconstruction=true };
+        this.renderer=renderer;
+        this.modules=modules;
+        previousDynamic=renderer.DynamicTemporalResolution;
+    }
+
+    public bool Preparing { get; private set; }
+    public string Reason { get; private set; }="";
+    public ReconstructionFrame? LastFrame=>controller.LastFrame;
+    public RenderResolutionRange? InputRange=>controller.InputRange;
+    public ReconstructionSize Current { get; private set; }
+
+    /// <summary>Match a host's requested dimensions to the actual SDK limits.
+    /// Manual 100% requires native AA. Auto stays in a scalable preset even at
+    /// 100% and keeps the current one while the requested size remains in range.
+    /// A fixed-size adapter can report a nearby size instead of the exact request.</summary>
+    public static ReconstructionSize Choose(ReconstructionCatalog catalog, ReconstructionMethod method,
+        int width, int height, bool adaptive=false, ReconstructionSettings? current=null)
+    {
+        ArgumentNullException.ThrowIfNull(catalog);
+        int w=catalog.OutputWidth,h=catalog.OutputHeight;
+        Validate(method,w,h,width,height);
+        if (method is ReconstructionMethod.Taa or ReconstructionMethod.Off)
+            return new(new(method),width,height);
+        bool native=!adaptive && width==w && height==h;
+        ReconstructionSize best=new(new(ReconstructionMethod.Taa),width,height);
+        (long Error,long Span,long Distance) score=(long.MaxValue,0,0);
+        static long Distance(int x,int y)=>(long)x*x+(long)y*y;
+        for (int i=0;i<catalog.Options.Count;i++)
+        {
+            var option=catalog.Options[i];
+            var settings=option.Settings;
+            if (settings.Method!=method || settings.RayReconstruction || !option.Available ||
+                (settings.Preset==ReconstructionPreset.Native)!=native || option.InputRange is not { } range)
+                continue;
+            if (adaptive && settings==current && range.Contains(width,height))
+                return new(settings,width,height);
+            var (x,y)=Fit(range,width,height);
+            long span=adaptive ? (long)range.MaxWidth*range.MaxHeight-(long)range.MinWidth*range.MinHeight : 0;
+            var next=(Distance(x-width,y-height),-span,Distance(range.OptimalWidth-width,range.OptimalHeight-height));
+            if (next.CompareTo(score)>=0) continue;
+            score=next;
+            best=new(settings,x,y);
+        }
+        return best;
+    }
+
+    static void Validate(ReconstructionMethod method,int w,int h,int width,int height)
+    {
+        if (!Enum.IsDefined(method)) throw new ArgumentOutOfRangeException(nameof(method));
+        if (w is <1 or >8192 || h is <1 or >8192 || w*h>16_777_216)
+            throw new ArgumentOutOfRangeException(nameof(w));
+        if (width<1 || height<1 || width>w || height>h)
+            throw new ArgumentOutOfRangeException(nameof(width));
+    }
+
+    // Clamp the two axes together at fractional SDK boundaries.
+    static (int Width,int Height) Fit(RenderResolutionRange range,int width,int height)
+    {
+        if (range.Contains(width,height)) return (width,height);
+        double min=Math.Max((double)range.MinWidth/width,(double)range.MinHeight/height);
+        double max=Math.Min((double)range.MaxWidth/width,(double)range.MaxHeight/height);
+        if (min>max) return (range.OptimalWidth,range.OptimalHeight);
+        double scale=Math.Clamp(1.0,min,max);
+        return ((int)Math.Round(width*scale),(int)Math.Round(height*scale));
+    }
+
+    // Without a completed host probe, open just one preset. Percentages
+    // are initial hints only. The live adapter decides the exact dimensions.
+    ReconstructionSettings Initial(ReconstructionMethod method,int w,int h,int width,int height,bool adaptive)
+    {
+        if (method is ReconstructionMethod.Taa or ReconstructionMethod.Off ||
+            !adaptive && (width,height)==(w,h)) return new(method);
+        if (adaptive && controller.Requested.Method==method && controller.Requested.Preset!=ReconstructionPreset.Native &&
+            (controller.Preparing || controller.InputRange?.Contains(width,height)==true))
+            return controller.Requested;
+        int percent=Math.Min(100*width/w,100*height/h);
+        return new(method,percent switch {
+            <45=>ReconstructionPreset.UltraPerformance,
+            <55=>ReconstructionPreset.Performance,
+            <61=>ReconstructionPreset.Balanced,
+            _=>ReconstructionPreset.Quality
+        });
+    }
+
+    /// <summary>Poll once per frame. Optionally supply a completed host probe.
+    /// Stale catalogs are ignored. While the selected feature loads, TAA uses
+    /// the requested input size. Read LastFrame after presentation to distinguish
+    /// an actual native frame from fallback. Never save a fallback as a preference.</summary>
+    public ReconstructionSize Begin(ReconstructionMethod method,int outputWidth,int outputHeight,
+        int width,int height,bool adaptive=false,ReconstructionCatalog? catalog=null)
+    {
+        ObjectDisposedException.ThrowIf(disposed,this);
+        Validate(method,outputWidth,outputHeight,width,height);
+        bool depth=renderer.ReversedZ;
+        var settings=catalog!=null && (catalog.OutputWidth,catalog.OutputHeight,catalog.ReversedZ)==
+            (outputWidth,outputHeight,depth)
+            ? Choose(catalog,method,width,height,adaptive,Current.Settings).Settings
+            : Initial(method,outputWidth,outputHeight,width,height,adaptive);
+        renderer.DynamicTemporalResolution=adaptive || previousDynamic;
+        if (!configured || settings!=controller.Requested || controller.OutputWidth!=outputWidth ||
+            controller.OutputHeight!=outputHeight || reversed!=depth || controller.PreparationReady)
+        {
+            modules.Select(controller,settings,outputWidth,outputHeight);
+            configured=true;
+            reversed=depth;
+        }
+        controller.PollRetirement();
+        Preparing=controller.Preparing;
+        Reason=settings.Method!=method ? "No matching preset on this device" : controller.Reason;
+        if (controller.Active!=settings.Method)
+            return Current=new(new(ReconstructionMethod.Taa),width,height);
+        if (controller.InputRange is { } range)
+        {
+            var size=Fit(range,width,height);
+            if ((controller.RenderWidth,controller.RenderHeight)!=size)
+                controller.TrySetRenderSize(size.Width,size.Height);
+            width=controller.RenderWidth;
+            height=controller.RenderHeight;
+        }
+        return Current=new(settings,width,height);
+    }
+
+    /// <summary>Call before Submit with the current camera and real time for FSR.</summary>
+    public void SetFrame(FsrCamera camera,float elapsedMilliseconds,float sharpness=0)=>
+        controller.SetFrame(camera,elapsedMilliseconds,sharpness);
+
+    public void Dispose()
+    {
+        if (disposed) return;
+        disposed=true;
+        controller.Dispose();
+        renderer.DynamicTemporalResolution=previousDynamic;
+    }
+}
