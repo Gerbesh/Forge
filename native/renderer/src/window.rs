@@ -1493,6 +1493,18 @@ unsafe fn present_native(
     })
 }
 
+/// # Safety
+/// Supply writable storage for one u32. This pumps callbacks without requesting
+/// a GPU wait. The result is a snapshot of all submissions on this wgpu device.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn forge_renderer_poll_queue_idle(idle: *mut u32) -> i32 {
+    call(|gpu| {
+        let out = unsafe { idle.as_mut() }.ok_or("Missing queue status output")?;
+        *out = u32::from(gpu.device.poll(Maintain::Poll).is_queue_empty());
+        Ok(())
+    })
+}
+
 /// Wait for accepted recorder work without invalidating reconstruction history.
 #[unsafe(no_mangle)]
 pub extern "C" fn forge_renderer_wait_native() -> i32 {

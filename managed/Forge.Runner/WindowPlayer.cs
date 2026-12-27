@@ -12,7 +12,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
     internal static void Validate(Args args)
     {
         args.Expect(1, "project", "session", "branch", "width", "height", "locale", "light", "bloom", "shading", "navigation", "sound", "slow-frames",
-            "method", "preset", "module", "app-id", "slot-wait-us", "vsync", "reflex", "reflex-module", "reflex-limit", "frame-generation", "ray-shadows", "background-dlss", "reflections");
+            "method", "preset", "module", "app-id", "slot-wait-us", "vsync", "reflex", "reflex-module", "reflex-limit", "frame-generation", "ray-shadows", "background-dlss", "reflections", "render-ahead");
         Reconstruct.RayOptions(args);
         DirectWindow.LatencyOptions(args);
         if (args.Has("method"))
@@ -23,7 +23,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
             if (args.Int("slot-wait-us",0) is <0 or >8000)
                 throw new ArgumentException("Expected --slot-wait-us 0..8000");
         }
-        else if (args.Has("preset") || args.Has("module") || args.Has("app-id") || args.Has("slot-wait-us") || args.Has("vsync"))
+        else if (args.Has("preset") || args.Has("module") || args.Has("app-id") || args.Has("slot-wait-us") || args.Has("vsync") || args.Has("render-ahead"))
             throw new ArgumentException("Specify --method for direct window options");
         args.SlowFrameLimit();
         if (args.Get("sound") is not (null or "on" or "off"))
@@ -143,7 +143,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
     (string Branch, bool Paused)? bar;
     readonly List<string> screenshots = [];
 
-    enum Phase { Wait, Events, Simulation, World, Upload, Interface, Composite, Screenshot, Present, Checkpoint }
+    enum Phase { Wait, Events, Simulation, World, Upload, Interface, Composite, Screenshot, Present, Checkpoint, QueueWait }
 
     object Loop(int keep)
     {
@@ -160,6 +160,14 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
         while (!quit)
         {
             if (direct?.DlssReady==true) redraw=true;
+            // Coalesce input against the last presented scene before updating the
+            // simulation. Never discard actions or block the window event pump.
+            if (direct?.LimitQueue==true && frames>0 &&
+                (redraw || !paused && elapsed+clock.Elapsed.TotalSeconds*session.Hz>=1))
+            {
+                PumpQueue(direct);
+                if (quit) break;
+            }
             if (direct?.Pacing==true && (redraw || !paused && elapsed+clock.Elapsed.TotalSeconds*session.Hz>=1))
                 direct.BeforeInput();
             if (!paused)
@@ -319,6 +327,30 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
         string file = Path.Combine(directory, $"{session.Branch}-{Game.Tick}-{Guid.NewGuid():N}.png");
         FrameArchive.WritePng(file, width, height, pixels);
         screenshots.Add(file);
+    }
+
+    void PumpQueue(DirectWindow output)
+    {
+        long start = Stopwatch.GetTimestamp();
+        bool waited = false;
+        int inputs = 0;
+        while (!FrameRenderer.PollQueueIdle())
+        {
+            waited = true;
+            bool got = SDL_WaitEventTimeout(out var ev, 1) != 0;
+            trace?.Mark((int)Phase.QueueWait);
+            if (got)
+            {
+                Handle(ev);
+                inputs++;
+                trace?.Mark((int)Phase.Events);
+                if (quit) break;
+            }
+            // Fall back to the regular submit path if a device stops progressing.
+            if (Stopwatch.GetElapsedTime(start).TotalMilliseconds >= 500) break;
+        }
+        trace?.Mark((int)Phase.QueueWait);
+        if (waited) output.RecordQueueWait(inputs, Stopwatch.GetElapsedTime(start).TotalMilliseconds);
     }
 
     void Handle(Event e)

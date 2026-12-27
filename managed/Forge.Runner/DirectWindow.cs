@@ -60,6 +60,21 @@ internal sealed class DirectWindow : IDisposable
     double? firstAppliedMs;
     int preparingFrames;
     int gpuRequests, gpuResolved;
+    int queueWaits, queueEvents;
+    readonly string renderAhead;
+    readonly FrameQueuePolicy? queuePolicy;
+    double longestPumpMs, pumpMs;
+    int queueLimitedFrames;
+    internal bool LimitQueue=>renderAhead=="0" || queuePolicy?.LimitQueue==true;
+
+    internal void RecordQueueWait(int inputs,double elapsedMs)
+    {
+        pumpMs=elapsedMs;
+        queueWaits++;
+        queueEvents+=inputs;
+        longestPumpMs=Math.Max(elapsedMs,longestPumpMs);
+    }
+
     ulong pendingTiming;
     (long Tick,uint Selected,float Angle,float Zoom,Shot Shot) prior;
     ReadOnlyMemory<Vertex>? mesh;
@@ -79,6 +94,8 @@ internal sealed class DirectWindow : IDisposable
         vendor=requested.Method;
         vendorPreset=requested.Preset;
         sync=args.Get("vsync")!="off";
+        renderAhead=args.Get("render-ahead")??"auto";
+        if (renderAhead=="adaptive") queuePolicy=new FrameQueuePolicy();
         WindowInfo info=default;
         SDL_GetVersion(ref info);
         if (SDL_GetWindowWMInfo(window,ref info)==0 || info.Subsystem!=1 || info.Window==0)
@@ -112,6 +129,10 @@ internal sealed class DirectWindow : IDisposable
 
     internal static ReflexMode? LatencyOptions(Args args)
     {
+        if (args.Get("render-ahead") is not (null or "0" or "auto" or "adaptive"))
+            throw new ArgumentException("Expected --render-ahead auto|0|adaptive");
+        if (args.Get("render-ahead") is ("0" or "adaptive") && (args.Has("reflex") || args.Get("frame-generation")=="on"))
+            throw new ArgumentException("Render queue control requires independent pacing without Reflex or frame generation");
         if (args.Has("background-dlss") && (args.Get("method") is not ("dlss" or "dlaa") ||
             args.Get("background-dlss") is not ("off" or "on")))
             throw new ArgumentException("Expected --method dlss|dlaa --background-dlss on|off");
@@ -407,7 +428,7 @@ internal sealed class DirectWindow : IDisposable
     internal string Title { get; private set; }="";
     internal void Present(UiRect view,uint gapMicros,FrameTimeline? trace,ulong ticket)
     {
-        r.ProfilePresentation=trace!=null;
+        r.ProfilePresentation=trace!=null || queuePolicy!=null;
         double poll=0;
         if (trace!=null)
         {
@@ -419,6 +440,9 @@ internal sealed class DirectWindow : IDisposable
         r.PresentCanvas(width,height,background,view.X,view.Y,view.Width,view.Height,handle,
             sync:sync,revision:revision);
         trace?.RecordPresentation(r,poll);
+        if (LimitQueue) queueLimitedFrames++;
+        queuePolicy?.Observe(r.LastPresentation!.Value.Acquire,pumpMs);
+        pumpMs=0;
         // F8 is processed after Sleep. Only advertise the new mode after
         // presenting a frame that actually started in that mode, even on pause.
         CheckLatencyMode();
@@ -479,6 +503,7 @@ internal sealed class DirectWindow : IDisposable
         reflectionsRequested=useReflections, reflectionsActive, reflectorCount=coatings.Length,
         rayShadowsRequested=r.RayShadows.ToString(), rayShadowsActive=activeRays.ToString(),
         backgroundDlss=control.BackgroundDlss, preparingFrames, preparingDlss=control.PreparingDlss,
+        renderAhead, queueLimitedFrames, queueWaits, queueEvents, longestPumpMs,
         timings=new { firstConfigureMs, maxReconfigureMs, maxDlssPollMs, firstAppliedMs, gpuRequests, gpuResolved },
         generationRequested=r.PresentIntermediates,generator,intermediates,
         pairIntervals= pacedPairs==0 ? null : new {

@@ -71,8 +71,10 @@ internal static class CanvasTests
                 Require(r.LastPresentation==null,"stale timing after error");
             }
             else Require(r.LastPresentation==null,"timing without opt-in");
+            _=FrameRenderer.PollQueueIdle();
             r.CaptureCanvas(actual);
             r.Capture(world);
+            Require(FrameRenderer.PollQueueIdle(),"pending submissions after synchronous readback");
             Require(world[marker]==255 && world[marker+1]==0 && world[marker+2]==255,"HUD was resampled");
             Require(r.TryPickPresented(vw/2,vh/2,out var id) && id==23,"centre pick failed");
             Require(r.TryPickPresented(1,1,out id) && id==0,"background pick failed");

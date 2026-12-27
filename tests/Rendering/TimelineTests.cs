@@ -142,8 +142,28 @@ static class TimelineTests
                 Near(ranges[i].StartMs, ranges[i-1].StartMs + ranges[i-1].WallMs), "coverage");
     }
 
+    static void CheckQueue()
+    {
+        Reject<ArgumentOutOfRangeException>(() => new FrameQueuePolicy(double.NaN));
+        var queue = new FrameQueuePolicy(16);
+        Reject<ArgumentOutOfRangeException>(() => queue.Observe(-1, 0));
+        Reject<ArgumentOutOfRangeException>(() => queue.Observe(0, double.PositiveInfinity));
+        foreach (int acquire in new[] { 8, 2, 15 }) queue.Observe(acquire, 0);
+        Check(!queue.LimitQueue, "isolated stall");
+        queue.Observe(8, 0);
+        Check(queue.LimitQueue, "sustained acquisition stalls");
+        for (int i = 0; i < 15; i++) queue.Observe(0, 20);
+        for (int i = 0; i < 5; i++) queue.Observe(1, 1);
+        Check(queue.LimitQueue, "displaced wait released the queue early");
+        queue.Observe(1, 1);
+        Check(!queue.LimitQueue, "overlap not restored");
+        queue.Observe(16, 0);
+        Check(queue.LimitQueue, "full budget lost");
+    }
+
     public static void Run()
     {
+        CheckQueue();
         Reject<ArgumentException>(() => new FrameTimeline(["x","x"]));
         Reject<ArgumentOutOfRangeException>(() => new FrameTimeline(["x"], 0));
         Reject<ArgumentOutOfRangeException>(() => new FrameTimeline(["x"], 257));

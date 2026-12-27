@@ -547,6 +547,9 @@ int32_t forge_renderer_present_marked(const ForgeWindowFrame *frame,
         const uint8_t *code, uint32_t length, const uint8_t *foreground, const float params[16],
         const ForgeTemporal *temporal, void *effect, uint32_t vulkan, uint32_t wait_us,
         const ForgeCanvas *canvas, const ForgeFrameObserver *observer);
+/* Poll the shared wgpu device without waiting. On success idle is 1 if
+   no submissions remain. This does not test display scanout. */
+int32_t forge_renderer_poll_queue_idle(uint32_t *idle);
 /* Synchronous CPU wall times in milliseconds, summed across both images of
    a generated pair. The observer is optional here. Pass exclusive storage
    for cost and read it only on success. No GPU wait is added. */

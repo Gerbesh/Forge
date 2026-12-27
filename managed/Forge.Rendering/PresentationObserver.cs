@@ -32,6 +32,18 @@ public sealed partial class FrameRenderer
         TemporalFrame* temporal,NativePass* effect,uint vulkan,uint waitMicros,Canvas* canvas,
         PresentationObserver* observer,PresentationTiming* cost);
 
+    [DllImport("forge_renderer")]
+    static extern int forge_renderer_poll_queue_idle(out uint idle);
+
+    /// <summary>Pump callbacks and sample the shared wgpu submission queue without
+    /// requesting a GPU wait. Requires an initialized renderer. This does not
+    /// indicate that the display has scanned out the last presented image.</summary>
+    public static bool PollQueueIdle()
+    {
+        CheckWindow(forge_renderer_poll_queue_idle(out uint idle));
+        return idle!=0;
+    }
+
     /// <summary>Opt in to synchronous CPU phase timings without waiting for GPU queries.</summary>
     public bool ProfilePresentation { get; set; }
     public PresentationTiming? LastPresentation { get; private set; }

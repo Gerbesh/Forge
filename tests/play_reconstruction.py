@@ -53,7 +53,7 @@ def exercise_loading(args,size,height):
             assert direct["actual"]=="Taa" and direct["applied"]==0
 
 
-def exercise(work, size, method, module, app_id, resize, reflex, unavailable, generation, rays, background):
+def exercise(work, size, method, module, app_id, resize, reflex, unavailable, generation, rays, background, render_ahead):
     os.environ["FORGE_QA_RESOLUTION"]=size
     width, height = map(int, size.split("x"))
     project = work / "depot"
@@ -66,6 +66,8 @@ def exercise(work, size, method, module, app_id, resize, reflex, unavailable, ge
     images=project/".forge"/"runner"/cli("doctor")["platform"]/session/"screens"
     args=[*CLI,"play",*options,"--width",str(width),"--height",str(height),"--sound","off",
           "--method",method,"--locale","en","--slow-frames","256"]
+    if render_ahead:
+        args.extend(["--render-ahead",render_ahead])
     if background:
         args.extend(["--background-dlss","on"])
     if rays:
@@ -190,6 +192,19 @@ def exercise(work, size, method, module, app_id, resize, reflex, unavailable, ge
     direct=report["reconstruction"]
     if rays:
         assert direct["rayShadowsActive"].lower()==rays,direct
+    assert direct["renderAhead"]==(render_ahead or "auto")
+    assert 0<=direct["queueWaits"]<=report["frames"] and direct["queueEvents"]>=0
+    queue=report["timeline"]["phasesMs"]["QueueWait"]
+    limited=direct["queueLimitedFrames"]
+    assert 0<=limited<=report["frames"] and direct["longestPumpMs"]>=0
+    if render_ahead=="0":
+        assert queue>0 and limited==report["frames"]
+    elif render_ahead=="adaptive":
+        assert limited<report["frames"]
+        if limited>1:
+            assert queue>0
+    else:
+        assert queue==limited==direct["queueWaits"]==direct["queueEvents"]==direct["longestPumpMs"]==0
     times=direct["timings"]
     assert times["firstConfigureMs"]>=0 and times["maxReconfigureMs"]>=0
     assert 0<=times["gpuResolved"]<=times["gpuRequests"]<=report["frames"]
@@ -265,6 +280,7 @@ if __name__=="__main__":
     parser.add_argument("--method",choices=["off","taa","dlss","dlaa","xess","fsr"],default="fsr")
     parser.add_argument("--app-id")
     parser.add_argument("--resize",action="store_true")
+    parser.add_argument("--render-ahead",choices=["auto","0","adaptive"])
     parser.add_argument("--background-dlss",action="store_true")
     parser.add_argument("--ray-shadows",choices=["hard","soft"])
     parser.add_argument("--generation",choices=["on","unavailable"])
@@ -282,4 +298,4 @@ if __name__=="__main__":
     with tempfile.TemporaryDirectory(prefix="Forge direct ") as d:
         for size in ([a.size] if a.size else ["1920x1080","2560x1440"]):
             exercise(a.output.resolve() if a.output else Path(d),size,a.method,a.module,a.app_id,a.resize,
-                     a.reflex_module,a.expect_reflex_unavailable,a.generation,a.ray_shadows,a.background_dlss)
+                     a.reflex_module,a.expect_reflex_unavailable,a.generation,a.ray_shadows,a.background_dlss,a.render_ahead)
