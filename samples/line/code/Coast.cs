@@ -14,11 +14,15 @@ public sealed partial class Service
         var scene=BuildFrame(selected,0,Info.Camera.Span);
         return scene.Buffer.AsSpan(0,scene.Count).ToArray();
     }
-    public GeometrySlice BuildFrame(uint selected,int lod,float span)
+    public GeometrySlice BuildFrame(uint selected,int lod,float span)=>SampleFrame(selected,lod,span,0);
+    public GeometrySlice SampleFrame(uint selected,int lod,float span,float fraction)
     {
+        if (!(fraction>=0 && fraction<1)) throw new ArgumentOutOfRangeException(nameof(fraction));
+        if (!Active) fraction=0;
         output.Reset();
         moving.Points.Clear();
-        float camera=Distance;
+        float progress=s.Progress+fraction;
+        float camera=(s.Origin+s.Station+Travel(fraction))*Width;
         int cell=(int)MathF.Floor(camera/Width+.5f);
         int near=0,proxies=0,people=0;
         int extent=Math.Clamp((int)MathF.Ceiling(span*.65f/Width),1,3);
@@ -32,13 +36,13 @@ public sealed partial class Service
             output.Append(block.Mesh,new(x,0,0));
             int station=Index(district-s.Origin);
             int queue=station switch {0=>12,1=>7,2=>14,3=>0,_=>6+block.Layout[91]%9};
-            people+=Crowd(moving,block.Layout,x,district,queue,level,selected);
-            if(station==3) Ferry(moving,x+2.25f,OnTime?0:Math.Min(8,(s.Elapsed-Deadline)*.28f));
+            people+=Crowd(moving,block.Layout,x,district,queue,level,selected,fraction);
+            if(station==3) Ferry(moving,x+2.25f,Math.Clamp((s.Elapsed-Deadline+fraction)*.28f,0,8));
             else Boat(moving,x+5.4f,5+block.Layout[80]%4);
         }
         // Prefetch the detailed geometry just beyond the next HLOD threshold.
         scenery.Prefetch((Index(cell+extent+1),1));
-        Tram(moving,s.Stage==Phase.Boarding ? Math.Min(1,Math.Min(s.Progress,Duration-s.Progress)/4f) : 0);
+        Tram(moving,s.Stage==Phase.Boarding ? Math.Min(1,Math.Min(progress,Duration-progress)/4f) : 0);
         output.Append(CollectionsMarshal.AsSpan(moving.Points));
         return output.Finish(new {
             center=Index(cell),sectors=Districts,worldMetres=Width*Districts,near,proxies,people,decks=2,
@@ -46,10 +50,10 @@ public sealed partial class Service
         });
     }
 
-    int Crowd(MeshBuilder m,byte[] plan,float x,int district,int queue,int lod,uint selected)
+    int Crowd(MeshBuilder m,byte[] plan,float x,int district,int queue,int lod,uint selected,float fraction)
     {
         int count=0,taken=Boarded(district);
-        float time=(Tick%2400)/20f;
+        float time=(Tick%2400+fraction)/20f;
         for(int i=0;i<24;i++)
         {
             uint id=(uint)(10000+district*100+i);
@@ -64,7 +68,7 @@ public sealed partial class Service
                 z=-1.42f-i/6*.69f;
                 if(district==Index(s.Origin+s.Station)&&s.Stage==Phase.Boarding)
                 {
-                    float t=Math.Clamp(s.Progress/(float)Duration*queue-i+1,0,1);
+                    float t=Math.Clamp((s.Progress+fraction)/Duration*queue-i+1,0,1);
                     px+=(lane*3.58f-3.58f-px)*t;
                     z+=(-.045f-z)*t;
                 }

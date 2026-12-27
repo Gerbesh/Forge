@@ -48,9 +48,24 @@ void Move(string action,int ticks)
 Move("depart",60);
 var crossing=game.Save();
 var original=Frame();
+// At tick 60 the tram is halfway between the first two stations.
+// The quayside moves smoothly under a fixed camera, without simulation steps.
+float Quay(float fraction)
+{
+    var frame=game.SampleFrame(0,0,27,fraction);
+    for(int i=0;i<frame.Count;i++)
+        if(frame.Buffer[i].Id==101)return frame.Buffer[i].Position.X;
+    throw new Exception("missing station");
+}
+float left=Quay(0),third=Quay(1f/3),half=Quay(.5f),twoThirds=Quay(2f/3);
+Check(left>third && third>half && half>twoThirds && Math.Abs(half-left+.225f)<.001f,"fractional travel");
+Check(Quay(.5f)==half && game.Save().SequenceEqual(crossing) && Frame()==original,"sampling altered state");
+game.Step(61);
+Check(Quay(0)<twoThirds && Math.Abs((left+Quay(0))*.5f-half)<.001f,"motion across tick");
 game.Step(100);
 var fork=game.Save();
 Check(game.Waiting,"first stop");
+Check(Quay(.5f)==Quay(0) && game.Save().SequenceEqual(fork),"animation advanced at station");
 Move("board",120);
 Move("board",120);
 Check(game.Score==0 && !game.Active,"missed ferry");

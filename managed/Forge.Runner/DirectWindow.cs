@@ -78,7 +78,10 @@ internal sealed class DirectWindow : IDisposable
     readonly ResolutionBudget? budget;
     int pendingScale, sourceWidth, sourceHeight;
     ulong pendingTiming;
-    (long Tick,uint Selected,float Angle,float Zoom,Shot Shot) prior;
+    (long Tick,uint Selected,float Angle,float Zoom,Shot Shot,int Sample) prior;
+    internal int MotionSamples { get; }
+    int fractionalFrames, betweenSteps;
+    bool sameStep;
     ReadOnlyMemory<Vertex>? mesh;
     long movedVertices;
     int animatedFrames;
@@ -95,6 +98,7 @@ internal sealed class DirectWindow : IDisposable
     {
         (requested,module,app)=Reconstruct.Parse(args);
         budget=ResolutionBudget.Parse(args);
+        MotionSamples=args.Int("motion-samples",1);
         vendor=requested.Method;
         vendorPreset=requested.Preset;
         sync=args.Get("vsync")!="off";
@@ -337,26 +341,32 @@ internal sealed class DirectWindow : IDisposable
         Invalidate();
     }
 
-    internal bool Prepare(IGame game,UiRect view,uint selected,float angle,float zoom)
+    internal bool Prepare(IGame game,UiRect view,uint selected,float angle,float zoom,int sample)
     {
         Configure(view);
         int priorScale=budget?.Percent ?? 100;
         (sourceWidth,sourceHeight)=budget?.Begin(control) ?? (control.RenderWidth,control.RenderHeight);
         scaleTransition=budget!=null && budget.Percent!=priorScale;
         var shot=game.Info.Camera;
-        var key=(game.Tick,selected,angle,zoom,shot);
+        float fraction=sample/(float)MotionSamples;
+        if (sample!=0) shot=((ISampledScene)game).SampleCamera(shot,fraction);
+        var key=(game.Tick,selected,angle,zoom,shot,sample);
+        sameStep=false;
         moving=dirty || prior!=key;
         if (!moving) return true;
         if (!dirty && (Math.Abs(angle-prior.Angle)>.4f || Math.Abs(zoom-prior.Zoom)>.3f))
             Invalidate();
-        bool geometry=dirty || prior.Tick!=game.Tick || prior.Selected!=selected || prior.Zoom!=zoom || prior.Shot!=shot;
+        sameStep=!dirty && game.Tick==prior.Tick && sample>prior.Sample;
+        bool geometry=dirty || prior.Tick!=game.Tick || prior.Sample!=sample || prior.Selected!=selected || prior.Zoom!=zoom || prior.Shot!=shot;
         float span=shot.Span*Math.Max(1f,(float)view.Width/view.Height/1.82f)/zoom;
         if (geometry)
         {
             int lod=zoom<.82f?1:0;
             if (game is IStreamedScene stream)
             {
-                var scene=stream.BuildFrame(selected,lod,span);
+                var scene=sample==0 ? stream.BuildFrame(selected,lod,span)
+                    : ((ISampledScene)stream).SampleFrame(selected,lod,span,fraction);
+                if (sample!=0) fractionalFrames++;
                 mesh=scene.Buffer.AsMemory(0,scene.Count);
             }
             else mesh=game.Triangles(selected,lod);
@@ -390,6 +400,7 @@ internal sealed class DirectWindow : IDisposable
             {
                 movedVertices+=r.TrackedMovingVertices;
                 animatedFrames++;
+                if (sameStep) betweenSteps++;
             }
         }
         else r.SubmitTracked(sourceWidth,sourceHeight,projection);
@@ -523,6 +534,7 @@ internal sealed class DirectWindow : IDisposable
         backgroundDlss=control.BackgroundDlss, preparingFrames, preparingDlss=control.PreparingDlss,
         renderAhead, queueLimitedFrames, queueWaits, queueEvents, longestPumpMs,
         timings=new { firstConfigureMs, maxReconfigureMs, maxDlssPollMs, firstAppliedMs, gpuRequests, gpuResolved },
+        motionSamples=MotionSamples, fractionalFrames, betweenSteps,
         generationRequested=r.PresentIntermediates,generator,intermediates,scaledPairs,transitionPairs,
         pairIntervals= pacedPairs==0 ? null : new {
             count=pacedPairs,minimumUs=minPair,meanUs=(double)pairMicros/pacedPairs,maximumUs=maxPair

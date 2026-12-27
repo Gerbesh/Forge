@@ -3,7 +3,7 @@ using System.Text.Json;
 
 namespace Coast;
 
-public sealed partial class Service : IGame, IStreamedScene, IProgressTrack
+public sealed partial class Service : IGame, ISampledScene, IProgressTrack
 {
     const int Capacity=32, Deadline=310, Segment=80, Width=24, Districts=64;
     enum Phase { Ready, Boarding, Rolling, Choice, Pier }
@@ -99,7 +99,12 @@ public sealed partial class Service : IGame, IStreamedScene, IProgressTrack
         return s.Riders-12-(first?7:0);
     }
     static int Index(int value)=>(value%Districts+Districts)%Districts;
-    float Fraction {get {float u=s.Stage==Phase.Rolling?s.Progress/(float)Segment:0; return u*u*(3-2*u);}}
+    float Fraction => Travel(0);
+    float Travel(float fraction)
+    {
+        float u=s.Stage==Phase.Rolling?(s.Progress+fraction)/Segment:0;
+        return u*u*(3-2*u);
+    }
     float Distance=>(s.Origin+s.Station+Fraction)*Width;
     public byte[] Save()=>JsonSerializer.SerializeToUtf8Bytes(s);
     public string Hash()=>Wire.Digest(Save());

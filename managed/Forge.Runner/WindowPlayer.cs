@@ -12,10 +12,12 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
     internal static void Validate(Args args)
     {
         args.Expect(1, "project", "session", "branch", "width", "height", "locale", "light", "bloom", "shading", "navigation", "sound", "slow-frames",
-            "method", "preset", "module", "app-id", "slot-wait-us", "vsync", "reflex", "reflex-module", "reflex-limit", "frame-generation", "ray-shadows", "background-dlss", "reflections", "render-ahead", "gpu-budget-ms");
+            "method", "preset", "module", "app-id", "slot-wait-us", "vsync", "reflex", "reflex-module", "reflex-limit", "frame-generation", "ray-shadows", "background-dlss", "reflections", "render-ahead", "gpu-budget-ms", "motion-samples");
         Reconstruct.RayOptions(args);
         DirectWindow.LatencyOptions(args);
         ResolutionBudget.Parse(args);
+        if (args.Int("motion-samples",1) is <1 or >8)
+            throw new ArgumentException("Expected --motion-samples 1..8");
         if (args.Has("method"))
         {
             if (!OperatingSystem.IsWindows()) throw new NotSupportedException("Direct window presentation requires Windows");
@@ -24,7 +26,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
             if (args.Int("slot-wait-us",0) is <0 or >8000)
                 throw new ArgumentException("Expected --slot-wait-us 0..8000");
         }
-        else if (args.Has("preset") || args.Has("module") || args.Has("app-id") || args.Has("slot-wait-us") || args.Has("vsync") || args.Has("render-ahead"))
+        else if (args.Has("preset") || args.Has("module") || args.Has("app-id") || args.Has("slot-wait-us") || args.Has("vsync") || args.Has("render-ahead") || args.Has("motion-samples"))
             throw new ArgumentException("Specify --method for direct window options");
         args.SlowFrameLimit();
         if (args.Get("sound") is not (null or "on" or "off"))
@@ -37,6 +39,9 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
     {
         if (args.Get("branch") is string branch) session.Switch(branch);
         bool useDirect=args.Has("method");
+        int samples=args.Int("motion-samples",1);
+        if (samples>1 && (session.Game is not ISampledScene || session.Hz>240/samples))
+            throw new NotSupportedException("Motion samples require ISampledScene and at most 240 source frames per second");
         if (useDirect && session.Game.Flat) throw new NotSupportedException("Direct presentation requires a 3D project");
         if (useDirect && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WGPU_BACKEND")))
             Environment.SetEnvironmentVariable("WGPU_BACKEND","dx12");
@@ -136,6 +141,9 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
     int windowWidth, windowHeight, width, height, frames, commands;
     float scale, zoom = 1, angle;
     double elapsed;
+    int sample;
+    int Samples => direct?.MotionSamples ?? 1;
+    double NextSample => (sample+1d)/Samples;
     UiRect viewport, panel, header, footer;
     UiLayout order = null!, controls = null!;
     PanelState? previous;
@@ -164,12 +172,12 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
             // Coalesce input against the last presented scene before updating the
             // simulation. Never discard actions or block the window event pump.
             if (direct?.LimitQueue==true && frames>0 &&
-                (redraw || !paused && elapsed+clock.Elapsed.TotalSeconds*session.Hz>=1))
+                (redraw || !paused && elapsed+clock.Elapsed.TotalSeconds*session.Hz>=NextSample))
             {
                 PumpQueue(direct);
                 if (quit) break;
             }
-            if (direct?.Pacing==true && (redraw || !paused && elapsed+clock.Elapsed.TotalSeconds*session.Hz>=1))
+            if (direct?.Pacing==true && (redraw || !paused && elapsed+clock.Elapsed.TotalSeconds*session.Hz>=NextSample))
                 direct.BeforeInput();
             if (!paused)
             {
@@ -185,11 +193,17 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
                     if (!Game.Active && session.Head().GetProperty("pending").GetInt32() == 0)
                     {
                         paused = true;
+                        elapsed = 0;
                         host.Save();
                         break;
                     }
                 }
                 if (Game.Tick != before) sound.Observe(Game, session.Branch, true);
+                // Keep fixed gameplay steps. When rendering is late, sample only
+                // the latest visible pose rather than draining a queue of poses.
+                int target = Math.Min(Samples-1,(int)(elapsed*Samples));
+                if (sample!=target) redraw=true;
+                sample=target;
             }
             if (direct?.Sampled==true) redraw=true;
             trace?.Mark((int)Phase.Simulation);
@@ -197,7 +211,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
             {
                 redraw = false;
                 direct?.BeginRender();
-                bool reused = direct?.Prepare(Game,viewport,selected,angle,zoom)
+                bool reused = direct?.Prepare(Game,viewport,selected,angle,zoom,sample)
                     ?? scene.Prepare(view, viewport, angle, zoom, selected, paused);
                 if (direct==null && !reused) view.Render(Game, viewport.Width, viewport.Height, selected, angle, zoom, depth:false);
                 trace?.Mark((int)Phase.World);
@@ -237,7 +251,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
                     direct.Submit();
                     reused = FrameRenderer.LastSceneReused;
                     trace?.Mark((int)Phase.World);
-                    direct.Present(viewport,paused ? 0u : (uint)Math.Min(32000,500000/session.Hz),
+                    direct.Present(viewport,paused ? 0u : (uint)Math.Min(32000,500000/session.Hz/Samples),
                         trace,(ulong)frames+1);
                     if (paused && direct.Settling) redraw=true;
                 }
@@ -264,7 +278,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
                 trace?.Mark((int)Phase.Checkpoint);
                 trace?.Finish(Game.Tick, reused);
             }
-            int ms = paused ? (redraw ? 1 : 100) : Math.Clamp((int)(1000 * ((1 - elapsed) / session.Hz - clock.Elapsed.TotalSeconds)), 1, 16);
+            int ms = paused ? (redraw ? 1 : 100) : Math.Clamp((int)(1000 * ((NextSample - elapsed) / session.Hz - clock.Elapsed.TotalSeconds)), 1, 16);
             bool gotEvent = direct?.Pacing==true ? direct.WaitInput(ms,dragging,out var ev)
                 : SDL_WaitEventTimeout(out ev, ms) != 0;
             // Keep active pacing in the interval, but start a paused redraw
@@ -454,8 +468,13 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
                 selected = Game.Info.Actor;
                 focused = notice = null;
                 paused = true;
+                elapsed = sample = 0;
                 break;
-            case "toggle": paused = !paused; elapsed = 0; clock.Restart(); break;
+            case "toggle":
+                paused = !paused;
+                if (Samples==1) elapsed = 0;
+                clock.Restart();
+                break;
         }
         host.Save();
         redraw = true;
@@ -478,7 +497,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
         focused = notice = null;
         selected = Game.Info.Actor;
         paused = !Game.Active;
-        elapsed = 0;
+        elapsed = sample = 0;
         host.Save();
         clock.Restart();
         redraw = true;

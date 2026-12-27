@@ -11,6 +11,17 @@ public interface IStreamedScene
     GeometrySlice BuildFrame(uint selected, int lod, float span);
 }
 
+/// <summary>Optional presentation samples between fixed steps. Fraction is the
+/// part of the current tick already elapsed, strictly between zero and one.
+/// The whole-tick view uses IStreamedScene.BuildFrame. Sample only visual
+/// state, never advance simulation or consume gameplay randomness. Keep IDs
+/// consistent with the world at the last completed tick.</summary>
+public interface ISampledScene : IStreamedScene
+{
+    Shot SampleCamera(Shot current, float fraction) => current;
+    GeometrySlice SampleFrame(uint selected, int lod, float span, float fraction);
+}
+
 public readonly record struct GeometrySlice(Vertex[] Buffer, int Count, object Metrics);
 
 /// <summary>Optional segmented progress bar. Progress is normalized over the entire track.</summary>
