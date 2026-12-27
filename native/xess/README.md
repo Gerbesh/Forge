@@ -62,7 +62,9 @@ FrameRenderer.Shutdown();
 
 ### Поток контекста и смена проекции
 
-При быстром переходе между разными проекциями и Native AA в QHD драйвер один раз сообщил о потере устройства. Предыдущий адаптер мог создавать контекст, вызывать обработку кадра и удалять его в разных потоках. В соответствии с [правилами Intel](https://github.com/intel/xess/blob/de0fb9c1c510661c571164e1418ceca8101dab69/doc/xess_sr_developer_guide_english.md#thread-safety) теперь все обращения к XeSS для одной сессии Vulkan выполняет один поток. Компиляция идёт в фоне. На время загрузки весов и освобождения контекста Forge синхронизирует доступ к очереди с рендерером. В тесте `--xess --vulkan` чередуются Native AA, разный масштаб и обратная глубина. Собирайте модуль и библиотеку рендерера вместе. Прежняя версия без синхронизации не подключается.
+При быстром переходе между разными проекциями и Native AA в QHD драйвер один раз сообщил о потере устройства. Предыдущий адаптер мог создавать контекст, вызывать обработку кадра и удалять его в разных потоках. В соответствии с [правилами Intel](https://github.com/intel/xess/blob/de0fb9c1c510661c571164e1418ceca8101dab69/doc/xess_sr_developer_guide_english.md#thread-safety) все обращения к XeSS для каждой сессии Direct3D 12 и Vulkan выполняет один выделенный поток. Вызывающая сторона последовательно обращается к сессии и сохраняет командный буфер до возврата из функции записи. Компиляция идёт в фоне. В Vulkan на время загрузки весов и освобождения контекста Forge синхронизирует доступ к очереди с рендерером. Собирайте модуль Vulkan и библиотеку рендерера вместе. Прежняя версия Vulkan без синхронизации не подключается.
+
+В тестах `--xess --dx12` и `--xess --vulkan` чередуются Native AA, разный масштаб, движущийся слой и обратная глубина. Проверяется и закрытие сразу после запроса нового режима, пока кадр обрабатывается на GPU. Для обновления Direct3D 12 пересоберите `ForgeXess.dll` даже при сохранении прежней версии библиотеки Intel.
 
 ## Проверка
 
@@ -72,6 +74,8 @@ $module = '.work/xess/ForgeXess.dll'
 dotnet run --project tests/Dlss -c Release -- $module .work/xess-fhd 1080 --xess --visual
 dotnet run --project tests/Dlss -c Release -- $module .work/xess-qhd 1440 --xess --visual
 dotnet run --project tests/Dlss -c Release -- $module .work/xe-switch 1080 --xess --lifecycle
+dotnet run --project tests/Dlss -c Release -- $module .work/xe-thread-fhd 1080 --xess --dx12
+dotnet run --project tests/Dlss -c Release -- $module .work/xe-thread-qhd 1440 --xess --dx12
 Copy-Item tests/Dlss/compare.html .work/
 ```
 

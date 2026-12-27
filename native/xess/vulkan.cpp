@@ -6,15 +6,13 @@
 #include <vulkan/vulkan.hpp>
 #include <xess/xess_vk.h>
 #include <algorithm>
-#include <condition_variable>
-#include <mutex>
-#include <thread>
 #include <memory>
 #include <string>
 #include <cstring>
 #include "forge_renderer.h"
 #include "forge_reconstruction.h"
 #include "vulkan_linear.h"
+#include "owner.h"
 
 #define EXPORT extern "C" __declspec(dllexport)
 namespace {
@@ -217,54 +215,9 @@ struct Feature : forge::VulkanConversion {
 };
 
 // The host can prepare, render, resize and dispose on different threads.
-// Keep every XeSS API call on one thread for the entire context lifetime.
-// The caller owns the command buffer and waits until recording is finished.
-// The exchange uses a borrowed stack closure, with no allocation per frame.
-class Owner {
-    std::mutex mutex;
-    std::condition_variable changed;
-    void (*invoke)(void*){};
-    void* argument{};
-    bool done{};
-    std::thread thread;
-    void loop() {
-        std::unique_lock lock(mutex);
-        for (;;) {
-            changed.wait(lock,[this]{ return done || invoke; });
-            if (done) return;
-            invoke(argument);
-            invoke=nullptr;
-            argument=nullptr;
-            changed.notify_one();
-        }
-    }
-public:
-    Owner() : thread([this]{ loop(); }) {}
-    ~Owner() {
-        {
-            std::lock_guard lock(mutex);
-            done=true;
-        }
-        changed.notify_one();
-        thread.join();
-    }
-    template<typename F> bool call(F job) {
-        bool ok=false;
-        auto work=[&]() noexcept {
-            try { ok=job(); } catch (...) { ok=false; }
-        };
-        std::unique_lock lock(mutex);
-        argument=&work;
-        invoke=[](void* p){ (*static_cast<decltype(work)*>(p))(); };
-        changed.notify_one();
-        changed.wait(lock,[this]{ return !invoke; });
-        return ok;
-    }
-};
-
 struct Session {
     Runtime runtime;
-    Owner owner;
+    forge::xess::Owner owner;
     std::unique_ptr<Feature> feature;
     ~Session() { owner.call([&]{ feature.reset(); return true; }); }
     bool configure(Config& cfg) {

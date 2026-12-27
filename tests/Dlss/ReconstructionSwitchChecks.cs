@@ -2,14 +2,15 @@ using Forge;
 using System.Diagnostics;
 using System.Numerics;
 
-// Real NGX or XeSS on a compatible Vulkan device. Keep presenting while the SDK
+// Real NGX or XeSS on a compatible device. Keep presenting while the SDK
 // probes the hardware. A worker that holds the renderer lock fails this test.
-internal static class VulkanChecks
+internal static class ReconstructionSwitchChecks
 {
-    internal static void Run(FrameRenderer renderer, Guid project, string module, int w, int h, bool guided, bool intel)
+    internal static void Run(FrameRenderer renderer, Guid project, string module, int w, int h, bool guided, bool intel, GraphicsBackend api)
     {
-        if (!FrameRenderer.Device.Contains("/ Vulkan /",StringComparison.Ordinal))
-            throw new Exception("Test requires a real Vulkan device");
+        if (FrameRenderer.Backend!=api)
+            throw new Exception($"Test requires a real {api} device");
+        bool vk=api==GraphicsBackend.Vulkan;
         var vendor = intel ? ReconstructionMethod.Xess : ReconstructionMethod.Dlss;
         var modules = intel ? new ReconstructionModules(xess:module) : new ReconstructionModules(module,project);
         var focus = new Vector3(0,1.3f,0);
@@ -32,7 +33,7 @@ internal static class VulkanChecks
                 quads:marked ? [plane] : [],pixelShader:"return a;");
             renderer.Capture(pixels);
             if (pixels[0]!=0 || pixels[1]!=255 || pixels[2]!=0)
-                throw new Exception($"Vulkan HUD at {width}x{height}, step {index}, marked={marked}, " +
+                throw new Exception($"{api} HUD at {width}x{height}, step {index}, marked={marked}, " +
                     $"{renderer.LastNativeStatus}: BGRA {Convert.ToHexString(pixels.AsSpan(0,16))}");
             int mid=(w*(h/2)+w/2)*4;
             if (marked && (pixels[mid]<160 || pixels[mid+1]>45 || pixels[mid+2]<160))
@@ -48,14 +49,14 @@ internal static class VulkanChecks
         {
             Draw(w,h,concurrent++,false);
             if (renderer.LastNativeStatus!=NativePassStatus.Disabled) throw new Exception("Probe leaked");
-            if (timer.Elapsed.TotalSeconds>60) throw new TimeoutException("Vulkan catalog");
+            if (timer.Elapsed.TotalSeconds>60) throw new TimeoutException($"{api} catalog");
         }
         var catalog=probe.GetAwaiter().GetResult();
         var options=catalog.Options.Where(o=>o.Settings.Method==vendor && o.Available).ToArray();
         if (options.Count(o=>!o.Settings.RayReconstruction)!=(intel?7:5) ||
             options.Count(o=>o.Settings.RayReconstruction)!=(guided?5:0) || concurrent<2)
             throw new Exception($"Probed {options.Length} {vendor} presets during {concurrent} built-in frames");
-        Console.WriteLine($"Vulkan catalog: {options.Length} {vendor} modes, {concurrent} concurrent frames, {timer.ElapsedMilliseconds} ms");
+        Console.WriteLine($"{api} catalog: {options.Length} {vendor} modes, {concurrent} concurrent frames, {timer.ElapsedMilliseconds} ms");
         renderer.TemporalReconstruction=false;
         // A camera mode change can flip depth while the previous Native AA
         // frame is still using the same output, then immediately return to SR.
@@ -73,11 +74,11 @@ internal static class VulkanChecks
                 bool off=percent==0;
                 var method=off ? ReconstructionMethod.Off : vendor;
                 int sw=off?w:w*percent/100, sh=off?h:h*percent/100;
-                Console.WriteLine($"Vulkan switch: {method} {sw}x{sh}, reverse Z {reverse}");
+                Console.WriteLine($"{api} switch: {method} {sw}x{sh}, reverse Z {reverse}");
                 timer.Restart();
                 for(int i=0;i<12;)
                 {
-                    if (timer.Elapsed.TotalSeconds>60) throw new TimeoutException("Vulkan settings");
+                    if (timer.Elapsed.TotalSeconds>60) throw new TimeoutException($"{api} settings");
                     var input=scale.Begin(method,w,h,sw,sh,!off && percent!=100);
                     if (input.Width!=sw || input.Height!=sh) throw new Exception($"Unexpected input: {input}");
                     Draw(sw,sh,i,!off && !scale.Preparing && i is >=1 and <=8);
@@ -96,10 +97,10 @@ internal static class VulkanChecks
                 }
             }
         }
-        if (renderer.VulkanEffect.Record!=0 || renderer.TemporalReconstruction || preparing==0 || applied!=12*(switches.Length-1))
+        if (renderer.VulkanEffect.Record!=0 || renderer.Dx12Effect.Record!=0 || renderer.TemporalReconstruction || preparing==0 || applied!=12*(switches.Length-1))
             throw new Exception("Activation or teardown failed");
         // Leave evaluations in flight, request a preset change and immediately
-        // close the host. A retired feature must drain the Vulkan fences, even
+        // close the host. A retired feature must drain the GPU fences, even
         // when there is no subsequent frame to poll PreparationReady.
         using (var c = new ReconstructionController(renderer) { BackgroundDlss=!intel, BackgroundReconstruction=intel })
         {
@@ -112,18 +113,19 @@ internal static class VulkanChecks
                 Draw(w,h,0,false);
                 while (!c.PreparationReady)
                 {
-                    if (timer.Elapsed.TotalSeconds>60) throw new TimeoutException("Vulkan retirement");
+                    if (timer.Elapsed.TotalSeconds>60) throw new TimeoutException($"{api} retirement");
                     Draw(w,h,0,false);
                 }
             }
             renderer.Submit(c.RenderWidth,c.RenderHeight,view*lens);
             renderer.PresentScaled(w,h,0);
-            if (c.LastFrame?.Status!=NativePassStatus.Applied) throw new Exception("No Vulkan evaluation");
+            if (c.LastFrame?.Status!=NativePassStatus.Applied) throw new Exception($"No {api} evaluation");
             modules.Select(c,new(vendor),w,h);
-            if (!c.Preparing) throw new Exception("Vulkan did not retire the old preset");
+            if (!c.Preparing) throw new Exception($"{api} did not retire the old preset");
         }
-        if (renderer.VulkanEffect.Record!=0 || !FrameRenderer.TryDrainVulkan())
-            throw new Exception("Busy Vulkan recorder after controller disposal");
-        Console.WriteLine($"Vulkan scaled: {applied} applied, {preparing} concurrent during switches");
+        if (renderer.VulkanEffect.Record!=0 || renderer.Dx12Effect.Record!=0 ||
+            !(vk ? FrameRenderer.TryDrainVulkan() : FrameRenderer.TryDrainDx12()))
+            throw new Exception($"Busy {api} recorder after controller disposal");
+        Console.WriteLine($"{api} scaled: {applied} applied, {preparing} concurrent during switches");
     }
 }

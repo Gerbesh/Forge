@@ -10,6 +10,7 @@
 #include <cstring>
 #include "../reconstruction/linear_dx12.h"
 #include "../reconstruction/uncover.h"
+#include "owner.h"
 
 #define EXPORT extern "C" __declspec(dllexport)
 namespace {
@@ -147,7 +148,9 @@ struct Feature : forge::Conversion<false> {
 struct Session {
     Runtime runtime;
     ComPtr<ID3D12Device> device;
+    forge::xess::Owner owner;
     std::unique_ptr<Feature> feature;
+    ~Session() { owner.call([&]{ feature.reset(); return true; }); }
     bool configure(Config& cfg) {
         auto next=std::make_unique<Feature>(runtime,device.Get());
         bool active=next->prepare(cfg);
@@ -169,16 +172,18 @@ EXPORT void forge_xess_prepare(void* context, void* device) noexcept {
             return;
         }
         session->device=static_cast<ID3D12Device*>(device);
-        if (session->configure(*cfg)) cfg->session=session.release();
+        if (session->owner.call([&]{ return session->configure(*cfg); })) cfg->session=session.release();
     } catch (...) { cfg->state.stage=10; }
 }
 EXPORT int32_t forge_xess_configure(Config* cfg) noexcept {
     if (!cfg || cfg->size!=sizeof(Config) || cfg->mode>=std::size(modes) || !cfg->session) return 0;
-    try { return static_cast<Session*>(cfg->session)->configure(*cfg); }
+    auto* session=static_cast<Session*>(cfg->session);
+    try { return session->owner.call([&]{ return session->configure(*cfg); }); }
     catch (...) { cfg->state.stage=10; return 0; }
 }
 EXPORT int32_t forge_xess_record(void* context, const ForgeDx12Frame* frame) noexcept {
-    try { return context && frame && static_cast<Session*>(context)->feature->record(*frame); }
+    auto* session=static_cast<Session*>(context);
+    try { return session && frame && session->owner.call([&]{ return session->feature->record(*frame); }); }
     catch (...) { return 0; }
 }
 EXPORT void forge_xess_range(void* context, uint32_t sizes[6]) noexcept {

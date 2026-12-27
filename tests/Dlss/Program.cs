@@ -68,7 +68,7 @@ if (intel && amd) throw new ArgumentException("Choose one module");
 bool visual = args.Contains("--visual");
 args = args.Where(a=>a!="--xess" && a!="--fsr" && a!="--visual").ToArray();
 if (args.Length is not (3 or 4) || !int.TryParse(args[2], out var h) || h is not (1080 or 1440))
-    throw new ArgumentException("Expected module path, fresh output directory, 1080 or 1440, optional mode, --pressure, --vulkan, --switch, --scaled, --dynamic, --lifecycle or --interpolation (FSR only), optional --xess or --fsr, --rays, --ray-pairs, --reflections, --reflection-pairs, --ray-ao, --ambient-pairs, --ray-gi, --indirect-pairs, --night and --visual");
+    throw new ArgumentException("Expected module path, fresh output directory, 1080 or 1440, optional mode, --pressure, --vulkan, --dx12, --switch, --scaled, --dynamic, --lifecycle or --interpolation (FSR only), optional --xess or --fsr, --rays, --ray-pairs, --reflections, --reflection-pairs, --ray-ao, --ambient-pairs, --ray-gi, --indirect-pairs, --night and --visual");
 if(new[]{pairs,mirrorPairs,ambientPairs,indirectPairs}.Count(p=>p)>1 || ((pairs || mirrorPairs || ambientPairs || indirectPairs) && (visual || args.Length!=4 || args[3].StartsWith("--"))))
     throw new ArgumentException("Choose one pair comparison and one reconstruction mode, without --visual");
 var module = Path.GetFullPath(args[0]);
@@ -189,9 +189,10 @@ try
         InterpolationChecks.Run(r,module,output,w,h);
         return;
     }
-    if (args is [_,_,_,"--vulkan"])
+    if (args is [_,_,_,"--vulkan" or "--dx12"] && !amd)
     {
-        VulkanChecks.Run(r,project,module,w,h,guided,intel);
+        ReconstructionSwitchChecks.Run(r,project,module,w,h,guided,intel,
+            args[3]=="--vulkan" ? GraphicsBackend.Vulkan : GraphicsBackend.Dx12);
         return;
     }
     if (args.Length == 4 && args[3] == "--dynamic")
