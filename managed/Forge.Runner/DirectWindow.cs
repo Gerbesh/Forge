@@ -75,6 +75,8 @@ internal sealed class DirectWindow : IDisposable
         longestPumpMs=Math.Max(elapsedMs,longestPumpMs);
     }
 
+    readonly ResolutionBudget? budget;
+    int pendingScale, sourceWidth, sourceHeight;
     ulong pendingTiming;
     (long Tick,uint Selected,float Angle,float Zoom,Shot Shot) prior;
     ReadOnlyMemory<Vertex>? mesh;
@@ -91,6 +93,7 @@ internal sealed class DirectWindow : IDisposable
     internal DirectWindow(nint window,Args args,StudioDesign design)
     {
         (requested,module,app)=Reconstruct.Parse(args);
+        budget=ResolutionBudget.Parse(args);
         vendor=requested.Method;
         vendorPreset=requested.Preset;
         sync=args.Get("vsync")!="off";
@@ -108,6 +111,7 @@ internal sealed class DirectWindow : IDisposable
             Reflectors=useReflections ? coatings : default,
             RayShadows=rays.Shadows,
             PresentIntermediates=args.Get("frame-generation")=="on",
+            DynamicTemporalResolution=budget!=null,
             MotionVectors=true, Grade=Encoding.UTF8.GetString(design.Grade), Bloom=design.Bloom,
             DeferredLighting=design.Overrides.Shading=="deferred",
             Dx12SlotWaitMicros=(uint)args.Int("slot-wait-us",0)
@@ -324,6 +328,8 @@ internal sealed class DirectWindow : IDisposable
         if (changes==0) { firstSelect=start; firstConfigureMs=ms; }
         else maxReconfigureMs=Math.Max(maxReconfigureMs,ms);
         generator=r.PresentIntermediates && r.Dx12Effect.SupportsPairs ? control.InterpolationProvider : null;
+        pendingScale=0;
+        budget?.Configure(control);
         changes++;
         configured=true;
         lastTime=0;
@@ -333,6 +339,7 @@ internal sealed class DirectWindow : IDisposable
     internal bool Prepare(IGame game,UiRect view,uint selected,float angle,float zoom)
     {
         Configure(view);
+        (sourceWidth,sourceHeight)=budget?.Begin(control) ?? (control.RenderWidth,control.RenderHeight);
         var shot=game.Info.Camera;
         var key=(game.Tick,selected,angle,zoom,shot);
         moving=dirty || prior!=key;
@@ -373,7 +380,7 @@ internal sealed class DirectWindow : IDisposable
         if (mesh is { } geometry)
         {
             var shot=prior.Shot;
-            r.SubmitTracked(control.RenderWidth,control.RenderHeight,projection,geometry.Span,
+            r.SubmitTracked(sourceWidth,sourceHeight,projection,geometry.Span,
                 shot.Focus,Math.Min(1,10/shot.Span));
             mesh=null;
             if (r.TrackedMovingVertices>0)
@@ -382,25 +389,28 @@ internal sealed class DirectWindow : IDisposable
                 animatedFrames++;
             }
         }
-        else r.SubmitTracked(control.RenderWidth,control.RenderHeight,projection);
+        else r.SubmitTracked(sourceWidth,sourceHeight,projection);
         reflectionsActive=useReflections && FrameRenderer.ActiveRayReflections;
         activeRays=r.RayShadows==RayShadowMode.Off ? RayShadowMode.Off : FrameRenderer.ActiveRayShadows;
     }
 
     // Only poll completed frames. Never wait for a sample or reuse another frame's result.
-    internal void Collect(FrameTimeline trace)
+    internal void Collect(FrameTimeline? trace)
     {
         if (pendingTiming==0 || !FrameRenderer.TryReadTiming(out ulong ticket,out var timing)) return;
         if (ticket!=pendingTiming) throw new InvalidOperationException("Unexpected GPU timing ticket");
         pendingTiming=0;
         gpuResolved++;
-        trace.AttachGpu(ticket,timing);
+        trace?.AttachGpu(ticket,timing);
+        budget?.Observe(pendingScale,timing);
     }
 
-    void Measure(FrameTimeline trace,ulong ticket)
+    void Measure(FrameTimeline? trace,ulong ticket)
     {
         Collect(trace);
-        if (pendingTiming!=0 || !r.TryRequestTiming(ticket)) return;
+        bool tracking=moving && budget is { Active:true };
+        if (pendingTiming!=0 || (!tracking && trace==null) || !r.TryRequestTiming(ticket)) return;
+        pendingScale=tracking ? budget!.Percent : 0;
         pendingTiming=ticket;
         gpuRequests++;
     }
@@ -430,7 +440,7 @@ internal sealed class DirectWindow : IDisposable
     {
         r.ProfilePresentation=trace!=null || queuePolicy!=null;
         double poll=0;
-        if (trace!=null)
+        if (trace!=null || pendingTiming!=0 || budget is { Active:true })
         {
             long start=Stopwatch.GetTimestamp();
             Measure(trace,ticket);
@@ -460,6 +470,7 @@ internal sealed class DirectWindow : IDisposable
             }
         }
         var result=control.LastFrame!.Value;
+        if (result.Actual!=requested.Method && pendingTiming==ticket) pendingScale=0;
         if (control.PreparingDlss) preparingFrames++;
         else if (result.Actual!=requested.Method) fallback++;
         if (result.Status==NativePassStatus.Busy) busy++;
@@ -479,6 +490,8 @@ internal sealed class DirectWindow : IDisposable
         };
         Title="   /   "+label+(control.PreparingDlss ? " (loading DLSS)" :
             result.Actual==requested.Method?"":" (fallback)");
+        if (budget is { Active:true } && result.Actual==requested.Method)
+            Title+="   /   DRS "+budget.Percent+"%";
         if (r.RayShadows!=RayShadowMode.Off)
             Title+=activeRays==RayShadowMode.Off ? "   /   RT fallback" : "   /   RT "+activeRays;
         if (useReflections)
@@ -511,8 +524,8 @@ internal sealed class DirectWindow : IDisposable
         },
         active=control.Active.ToString(), actual=control.LastFrame?.Actual.ToString(), label=Title.Trim(' ','/'),
         modulePresent=control.ModulePresent,
-        reason=control.Reason, providerVersion=control.ProviderVersion, sourceWidth=control.RenderWidth,
-        sourceHeight=control.RenderHeight, viewportWidth=control.OutputWidth, viewportHeight=control.OutputHeight,
+        reason=control.Reason, providerVersion=control.ProviderVersion, sourceWidth, sourceHeight,
+        resolutionBudget=budget?.Report(), viewportWidth=control.OutputWidth, viewportHeight=control.OutputHeight,
         applied, fallback, busy, changes, picks, hits, animatedFrames, movedVertices, slotWaitMicros=r.Dx12SlotWaitMicros
     };
 

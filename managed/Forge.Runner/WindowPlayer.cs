@@ -12,9 +12,10 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
     internal static void Validate(Args args)
     {
         args.Expect(1, "project", "session", "branch", "width", "height", "locale", "light", "bloom", "shading", "navigation", "sound", "slow-frames",
-            "method", "preset", "module", "app-id", "slot-wait-us", "vsync", "reflex", "reflex-module", "reflex-limit", "frame-generation", "ray-shadows", "background-dlss", "reflections", "render-ahead");
+            "method", "preset", "module", "app-id", "slot-wait-us", "vsync", "reflex", "reflex-module", "reflex-limit", "frame-generation", "ray-shadows", "background-dlss", "reflections", "render-ahead", "gpu-budget-ms");
         Reconstruct.RayOptions(args);
         DirectWindow.LatencyOptions(args);
+        ResolutionBudget.Parse(args);
         if (args.Has("method"))
         {
             if (!OperatingSystem.IsWindows()) throw new NotSupportedException("Direct window presentation requires Windows");
@@ -285,7 +286,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
         // A quit in the same event batch as a pick has no following swap.
         trace?.RestartInterval();
         host.Save();
-        if (trace!=null) direct?.Collect(trace);
+        direct?.Collect(trace);
         return new { project = project.Id, session.Name, session.Branch, tick = Game.Tick, hash = Game.Hash(),
             score = Game.Score, frames, commands, width, height, screenshots, device = View.Device, audio = sound.Report(),
             reconstruction=direct?.Report(), reflex=direct?.LatencyReport(),

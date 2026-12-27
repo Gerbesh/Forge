@@ -53,7 +53,7 @@ def exercise_loading(args,size,height):
             assert direct["actual"]=="Taa" and direct["applied"]==0
 
 
-def exercise(work, size, method, module, app_id, resize, reflex, unavailable, generation, rays, background, render_ahead):
+def exercise(work, size, method, module, app_id, resize, reflex, unavailable, generation, rays, background, render_ahead, budget, require_reduction):
     os.environ["FORGE_QA_RESOLUTION"]=size
     width, height = map(int, size.split("x"))
     project = work / "depot"
@@ -66,6 +66,8 @@ def exercise(work, size, method, module, app_id, resize, reflex, unavailable, ge
     images=project/".forge"/"runner"/cli("doctor")["platform"]/session/"screens"
     args=[*CLI,"play",*options,"--width",str(width),"--height",str(height),"--sound","off",
           "--method",method,"--locale","en","--slow-frames","256"]
+    if budget is not None:
+        args.extend(["--gpu-budget-ms",str(budget)])
     if render_ahead:
         args.extend(["--render-ahead",render_ahead])
     if background:
@@ -209,6 +211,26 @@ def exercise(work, size, method, module, app_id, resize, reflex, unavailable, ge
     assert times["firstConfigureMs"]>=0 and times["maxReconfigureMs"]>=0
     assert 0<=times["gpuResolved"]<=times["gpuRequests"]<=report["frames"]
     assert times["gpuRequests"]-times["gpuResolved"]<=1
+    drs=direct["resolutionBudget"]
+    if budget is None:
+        assert drs is None
+    else:
+        assert drs["targetMs"]==budget and 0<=drs["samples"]<=times["gpuResolved"],direct
+        assert 67<=drs["lowestPercent"]<=drs["percent"]<=100
+        assert 0<=drs["changes"]<=drs["samples"]//5
+        if require_reduction:
+            assert drs["changes"]>0 and drs["lowestPercent"]<100,direct
+        if drs["active"]:
+            if direct["active"]=="Taa":
+                for axis in ("Width","Height"):
+                    assert direct["source"+axis]==direct["viewport"+axis]*drs["percent"]//100
+            else:
+                bounds=drs["limits"]
+                assert direct["active"]=="Dlss" and bounds["canReduce"]
+                for axis in ("Width","Height"):
+                    assert bounds["min"+axis]<=direct["source"+axis]<=bounds["optimal"+axis]
+        else:
+            assert drs["percent"]==100
     rows=report["timeline"]["slowest"]
     for row in rows:
         cost=row["presentationMs"]
@@ -282,6 +304,8 @@ if __name__=="__main__":
     parser.add_argument("--resize",action="store_true")
     parser.add_argument("--render-ahead",choices=["auto","0","adaptive"])
     parser.add_argument("--background-dlss",action="store_true")
+    parser.add_argument("--gpu-budget-ms",type=float)
+    parser.add_argument("--require-reduction",action="store_true")
     parser.add_argument("--ray-shadows",choices=["hard","soft"])
     parser.add_argument("--generation",choices=["on","unavailable"])
     parser.add_argument("--reflex-module",type=Path)
@@ -290,6 +314,8 @@ if __name__=="__main__":
     parser.add_argument("--output",type=Path)
     parser.add_argument("--size",choices=["1920x1080","2560x1440"])
     a=parser.parse_args()
+    if a.require_reduction and a.gpu_budget_ms is None:
+        parser.error("--require-reduction needs --gpu-budget-ms")
     if not __debug__ or os.name!="nt":
         raise RuntimeError("Requires Windows and enabled assertions")
     ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
@@ -298,4 +324,5 @@ if __name__=="__main__":
     with tempfile.TemporaryDirectory(prefix="Forge direct ") as d:
         for size in ([a.size] if a.size else ["1920x1080","2560x1440"]):
             exercise(a.output.resolve() if a.output else Path(d),size,a.method,a.module,a.app_id,a.resize,
-                     a.reflex_module,a.expect_reflex_unavailable,a.generation,a.ray_shadows,a.background_dlss,a.render_ahead)
+                     a.reflex_module,a.expect_reflex_unavailable,a.generation,a.ray_shadows,a.background_dlss,a.render_ahead,
+                     a.gpu_budget_ms,a.require_reduction)

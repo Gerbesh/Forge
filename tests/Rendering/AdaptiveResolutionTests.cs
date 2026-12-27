@@ -56,6 +56,19 @@ internal static class AdaptiveResolutionTests
         Send(10,slow);
         a.Reset();
         Check(a.Percent==100 && a.BudgetMilliseconds==7,"viewport reset");
+        foreach (int floor in Enumerable.Range(67,34))
+        {
+            a=new AdaptiveResolution(6,floor);
+            Send(30,slow);
+            Check(a.Percent==floor,"provider floor");
+            Send(55,fast);
+            Check(a.Percent==100,"provider recovery");
+        }
+        foreach(int invalid in new[]{66,101})
+        {
+            try{_ = new AdaptiveResolution(6,invalid);throw new Exception("Invalid floor accepted");}
+            catch(ArgumentOutOfRangeException){}
+        }
         Console.WriteLine("Adaptive policy: outliers, fixed costs, stale samples, cuts and hysteresis passed");
     }
 

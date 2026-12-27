@@ -5,13 +5,27 @@ namespace Forge;
 /// for a result or adjusts the frame limiter, projection or UI scale.</summary>
 public sealed class AdaptiveResolution
 {
-    static ReadOnlySpan<int> Steps => [100,85,77,67];
+    static readonly int[] defaultSteps = [100,85,77,67];
+    readonly int[] steps = defaultSteps;
     int step, samples, high, low, recovery, settling;
     double budget;
 
     /// <param name="budgetMilliseconds">GPU budget for World + Screen, excluding
     /// optional screen filters, window blit, CPU work and display wait.</param>
     public AdaptiveResolution(double budgetMilliseconds) => BudgetMilliseconds=budgetMilliseconds;
+
+    /// <summary>Fit up to three reductions above a provider's minimum percentage
+    /// of the base input dimensions. Round the actual size to the provider limits.</summary>
+    public AdaptiveResolution(double budgetMilliseconds,int minimumPercent) : this(budgetMilliseconds)
+    {
+        if(minimumPercent is <67 or >100)throw new ArgumentOutOfRangeException(nameof(minimumPercent));
+        if(minimumPercent==67)return;
+        int span=100-minimumPercent;
+        int count=Math.Min(3,(span+9)/10);
+        steps=new int[count+1];
+        steps[0]=100;
+        for(int i=1;i<=count;i++)steps[i]=100-(i*span+count/2)/count;
+    }
 
     /// <summary>Changing the target discards old votes but preserves the current scale.</summary>
     public double BudgetMilliseconds
@@ -27,7 +41,7 @@ public sealed class AdaptiveResolution
         }
     }
 
-    public int Percent => Steps[step];
+    public int Percent => steps[step];
 
     /// <summary>Dimensions of the world relative to the game's chosen base resolution.</summary>
     public (int Width,int Height) SceneSize(int baseWidth,int baseHeight)
@@ -69,7 +83,7 @@ public sealed class AdaptiveResolution
         if(total>budget*1.04 && variable>total*.15)high++;
         if(step>0)
         {
-            double ratio=(double)Steps[step-1]/Percent;
+            double ratio=(double)steps[step-1]/Percent;
             double predicted=total+variable*(ratio*ratio-1);
             if(predicted<budget*.92)low++;
         }
@@ -79,7 +93,7 @@ public sealed class AdaptiveResolution
         // and enough projected headroom at the next higher resolution.
         recovery=low>=4?recovery+1:0;
         int next=step;
-        if(high>=4 && step+1<Steps.Length)next++;
+        if(high>=4 && step+1<steps.Length)next++;
         else if(recovery>=3)next--;
         samples=high=low=0;
         if(next==step)return false;
