@@ -7,7 +7,7 @@ public enum DlssMode { Dlaa, Quality, Balanced, Performance, UltraPerformance }
 /// <summary>Optional NVIDIA DLSS Super Resolution integration. Dispose before shutdown.</summary>
 public sealed class DlssSession : ReconstructionSession
 {
-    DlssSession(FrameRenderer renderer, Binding binding) : base(renderer,binding) { }
+    internal DlssSession(FrameRenderer renderer, Binding binding) : base(renderer,binding) { }
 
     public DlssMode Mode => (DlssMode)ModeId;
 

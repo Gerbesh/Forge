@@ -18,6 +18,14 @@ public sealed class ReconstructionController : IDisposable
     readonly FrameRenderer renderer;
     readonly bool previousTemporal;
     ReconstructionSession? session;
+    ReconstructionSession.DlssLoad? loading;
+
+    /// <summary>Start DLSS initialization on a private device reference. Select returns
+    /// false with native TAA while PreparingDlss. Call Select again between frames
+    /// when DlssReady is true. Dispose waits for any unfinished initialization.</summary>
+    public bool BackgroundDlss { get; init; }
+    public bool PreparingDlss { get; private set; }
+    public bool DlssReady=>PreparingDlss && loading!.Ready;
     Dx12Effect owned;
     string? path;
     Guid project;
@@ -89,6 +97,7 @@ public sealed class ReconstructionController : IDisposable
         bool reuse=session!=null && Requested.Method==method && module==path && projectId==project;
         bool? present=external ? module!=null && File.Exists(module) : null;
         if (!reuse) Release();
+        PreparingDlss=false;
         bool ok=true;
         string reason="";
         if (external && !reuse && present!=true)
@@ -100,6 +109,30 @@ public sealed class ReconstructionController : IDisposable
         {
             var mode=preset==ReconstructionPreset.Native ? DlssMode.Dlaa : Enum.Parse<DlssMode>(preset.ToString());
             if (session is DlssSession nv) ok=nv.TryConfigure(width,height,mode,out reason);
+            else if (BackgroundDlss)
+            {
+                // A resize or quality change can arrive while NGX starts. Reuse
+                // the runtime and apply the latest dimensions on the render thread.
+                if (loading is { Ready:true } && (loading.Library!=module || loading.Project!=projectId))
+                {
+                    loading.Dispose();
+                    loading=null;
+                }
+                loading??=new(module!,projectId,width,height,mode,renderer.ReversedZ);
+                if (loading.Library!=module || loading.Project!=projectId || !loading.Ready)
+                {
+                    PreparingDlss=true;
+                    ok=false;
+                }
+                else
+                {
+                    using var ready=loading;
+                    loading=null;
+                    var dlss=ready.Take(renderer,out reason);
+                    session=dlss;
+                    ok=dlss!=null && dlss.TryConfigure(width,height,mode,out reason);
+                }
+            }
             else
             {
                 ok=DlssSession.TryEnable(renderer,module!,projectId,width,height,mode,out var next,out reason);
@@ -181,6 +214,9 @@ public sealed class ReconstructionController : IDisposable
         if (disposed) return;
         bool restore=renderer.Dx12Effect==owned && renderer.VulkanEffect.Record==0;
         Release();
+        loading?.Dispose();
+        loading=null;
+        PreparingDlss=false;
         if (restore) renderer.TemporalReconstruction=previousTemporal;
         renderer.ReconstructionOwner=null;
         disposed=true;

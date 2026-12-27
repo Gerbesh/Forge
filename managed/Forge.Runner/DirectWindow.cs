@@ -54,6 +54,9 @@ internal sealed class DirectWindow : IDisposable
     int outstanding, fallback, applied, busy, changes, picks, hits;
     bool configured, dirty=true;
     double firstConfigureMs, maxReconfigureMs;
+    long firstSelect;
+    double? firstAppliedMs;
+    int preparingFrames;
     int gpuRequests, gpuResolved;
     ulong pendingTiming;
     (long Tick,uint Selected,float Angle,float Zoom,Shot Shot) prior;
@@ -90,7 +93,7 @@ internal sealed class DirectWindow : IDisposable
             WarmupPipelines.RayShadows | WarmupPipelines.DeferredMotion;
         FrameRenderer.Prepare(WarmupPipelines.Temporal | rays | (r.DeferredLighting ?
             WarmupPipelines.DeferredMotion | WarmupPipelines.Deferred : WarmupPipelines.ForwardMotion),r.Grade);
-        control=new ReconstructionController(r);
+        control=new ReconstructionController(r) { BackgroundDlss=args.Get("background-dlss")=="on" };
         desired=LatencyOptions(args);
         if (desired is { } mode)
         {
@@ -105,6 +108,9 @@ internal sealed class DirectWindow : IDisposable
 
     internal static ReflexMode? LatencyOptions(Args args)
     {
+        if (args.Has("background-dlss") && (args.Get("method") is not ("dlss" or "dlaa") ||
+            args.Get("background-dlss") is not ("off" or "on")))
+            throw new ArgumentException("Expected --method dlss|dlaa --background-dlss on|off");
         if (args.Has("frame-generation") && (args.Get("method")!="fsr" ||
             args.Get("frame-generation") is not ("off" or "on")))
             throw new ArgumentException("Expected --method fsr --frame-generation on|off");
@@ -271,15 +277,17 @@ internal sealed class DirectWindow : IDisposable
         configured=false;
     }
 
+    internal bool DlssReady=>control.DlssReady;
+
     void Configure(UiRect view)
     {
-        if (configured && control.OutputWidth==view.Width && control.OutputHeight==view.Height) return;
+        if (configured && !DlssReady && control.OutputWidth==view.Width && control.OutputHeight==view.Height) return;
         bool external=requested.Method is not (ReconstructionMethod.Off or ReconstructionMethod.Taa);
         if (external) vendorPreset=requested.Preset;
         long start=Stopwatch.GetTimestamp();
         control.Select(requested,view.Width,view.Height,external?module:null,external?app:default);
         double ms=Stopwatch.GetElapsedTime(start).TotalMilliseconds;
-        if (changes==0) firstConfigureMs=ms;
+        if (changes==0) { firstSelect=start; firstConfigureMs=ms; }
         else maxReconfigureMs=Math.Max(maxReconfigureMs,ms);
         generator=r.PresentIntermediates && r.Dx12Effect.SupportsPairs ? control.InterpolationProvider : null;
         changes++;
@@ -405,9 +413,14 @@ internal sealed class DirectWindow : IDisposable
             }
         }
         var result=control.LastFrame!.Value;
-        if (result.Actual!=requested.Method) fallback++;
+        if (control.PreparingDlss) preparingFrames++;
+        else if (result.Actual!=requested.Method) fallback++;
         if (result.Status==NativePassStatus.Busy) busy++;
-        if (result.Status==NativePassStatus.Applied) applied++;
+        if (result.Status==NativePassStatus.Applied)
+        {
+            firstAppliedMs??=Stopwatch.GetElapsedTime(firstSelect).TotalMilliseconds;
+            applied++;
+        }
         if (outstanding>0) outstanding--;
         string label=result.Actual switch {
             ReconstructionMethod.Dlss when requested.Preset==ReconstructionPreset.Native=>"DLAA",
@@ -417,7 +430,8 @@ internal sealed class DirectWindow : IDisposable
             ReconstructionMethod.Taa=>"TAA",
             _=>"Off"
         };
-        Title="   /   "+label+(result.Actual==requested.Method?"":" (fallback)");
+        Title="   /   "+label+(control.PreparingDlss ? " (loading DLSS)" :
+            result.Actual==requested.Method?"":" (fallback)");
         if (r.RayShadows!=RayShadowMode.Off)
             Title+=activeRays==RayShadowMode.Off ? "   /   RT fallback" : "   /   RT "+activeRays;
         if (r.PresentIntermediates && requested.Method==ReconstructionMethod.Fsr)
@@ -437,7 +451,8 @@ internal sealed class DirectWindow : IDisposable
     internal object Report()=>new {
         requested=requested.Method.ToString(), preset=requested.Preset.ToString(), vsyncRequested=sync,
         rayShadowsRequested=r.RayShadows.ToString(), rayShadowsActive=activeRays.ToString(),
-        timings=new { firstConfigureMs, maxReconfigureMs, gpuRequests, gpuResolved },
+        backgroundDlss=control.BackgroundDlss, preparingFrames, preparingDlss=control.PreparingDlss,
+        timings=new { firstConfigureMs, maxReconfigureMs, firstAppliedMs, gpuRequests, gpuResolved },
         generationRequested=r.PresentIntermediates,generator,intermediates,
         pairIntervals= pacedPairs==0 ? null : new {
             count=pacedPairs,minimumUs=minPair,meanUs=(double)pairMicros/pacedPairs,maximumUs=maxPair

@@ -7,7 +7,7 @@ namespace Forge;
 /// <summary>One optional reconstruction owner for a prepared Direct3D 12 renderer.
 /// Enable during loading. Dispose on the render thread before replacing the effect
 /// or shutting down the renderer. Use TryConfigure after resizing or changing depth.</summary>
-public abstract unsafe class ReconstructionSession : IDisposable
+public abstract unsafe partial class ReconstructionSession : IDisposable
 {
     [StructLayout(LayoutKind.Sequential)]
     internal struct State
@@ -83,7 +83,15 @@ public abstract unsafe class ReconstructionSession : IDisposable
         }
     }
 
-    internal readonly record struct Binding(nint Library, Config Config, nint Record, nint Read, nint Close, nint Configure);
+    internal readonly record struct Binding(nint Library, Config Config, nint Record, nint Read, nint Close, nint Configure)
+    {
+        public void CloseUnused()
+        {
+            if (Library == 0) return;
+            ((delegate* unmanaged[Cdecl]<nint,void>)Close)(Config.Session);
+            NativeLibrary.Free(Library);
+        }
+    }
 
     private protected ReconstructionSession(FrameRenderer renderer, Binding binding,bool supportsPairs=false)
     {
@@ -152,6 +160,19 @@ public abstract unsafe class ReconstructionSession : IDisposable
         { reason = "Requires Windows x64"; return false; }
         if (renderer.Dx12Effect.Record != 0 || renderer.VulkanEffect.Record != 0)
         { reason = "A native effect is already installed"; return false; }
+        if (!Load(library,project,prefix,runtime,width,height,Convert.ToInt32(mode),renderer.ReversedZ,0,
+            out var binding,out reason)) return false;
+        try { session = create(renderer,binding); }
+        catch { binding.CloseUnused(); throw; }
+        return true;
+    }
+
+    // The background loader holds its own device reference. No callbacks into the
+    // renderer or changes to its state are allowed on that path.
+    static bool Load(string library, Guid? project, string prefix, string runtime, int width, int height,
+        int mode, bool reversed, nint device, out Binding binding, out string reason)
+    {
+        binding = default;
         string directory = Path.GetDirectoryName(library)!;
         if (!File.Exists(library) || !File.Exists(Path.Combine(directory, runtime)))
         { reason = "Reconstruction module or runtime missing"; return false; }
@@ -171,13 +192,17 @@ public abstract unsafe class ReconstructionSession : IDisposable
             fixed (byte* id = project.HasValue ? Encoding.ASCII.GetBytes(project.Value.ToString("D") + "\0") : null)
             fixed (char* folder = directory, data = cache)
             {
-                cfg = new Config { Size = sizeof(Config), Mode = Convert.ToInt32(mode), Width = width, Height = height,
-                    Reversed = renderer.ReversedZ ? 1 : 0, Project = id, Directory = folder, Cache = data };
-                if (forge_renderer_visit_dx12(visitor, &cfg) != 0)
+                cfg = new Config { Size = sizeof(Config), Mode = mode, Width = width, Height = height,
+                    Reversed = reversed ? 1 : 0, Project = id, Directory = folder, Cache = data };
+                if (device != 0) ((delegate* unmanaged[Cdecl]<Config*,nint,void>)visitor)(&cfg,device);
+                else if (forge_renderer_visit_dx12(visitor, &cfg) != 0)
                 { reason = "Prepare Forge with WGPU_BACKEND=dx12 before enabling reconstruction"; return false; }
             }
             if (cfg.Session == 0) { reason = cfg.State.Describe(); return false; }
-            session = create(renderer, new Binding(module, cfg, record, read, close, configure));
+            cfg.Project = null;
+            cfg.Directory = cfg.Cache = null;
+            binding = new Binding(module, cfg, record, read, close, configure);
+            module = 0;
             reason = "";
             return true;
         }
@@ -186,7 +211,7 @@ public abstract unsafe class ReconstructionSession : IDisposable
         { reason = ex.Message; return false; }
         finally
         {
-            if (session == null && module != 0)
+            if (module != 0)
             {
                 if (cfg.Session != 0) ((delegate* unmanaged[Cdecl]<nint,void>)close)(cfg.Session);
                 NativeLibrary.Free(module);

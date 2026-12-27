@@ -12,7 +12,33 @@ import tempfile
 from window_player_test import CLI, check_png, region, wait, windows
 
 
-def exercise(work, size, method, module, app_id, resize, reflex, unavailable, generation, rays):
+def exercise_loading(args,size,height):
+    # These are separate sessions. Exercise input before completion and teardown
+    # without waiting for the module to reach its first frame.
+    for action in ("resize","close"):
+        launch=list(args)
+        launch[launch.index("--session")+1]=action+str(height)
+        with windows(launch,size) as (send,title,finish):
+            wait(lambda:"/  Forge" in title())
+            starting=title()
+            if action=="resize":
+                new=(2560,1440) if height==1080 else (1920,1080)
+                send(("size",*new))
+                send("F7")
+                wait(lambda:"DLSS Quality" in title())
+            report=finish()
+        direct=report["reconstruction"]
+        print(action,starting,report["frames"],direct["preparingFrames"],flush=True)
+        assert not direct["fallback"] and direct["backgroundDlss"]
+        if action=="resize":
+            assert (report["width"],report["height"])==new
+            assert direct["applied"]>0 and direct["preset"]=="Quality"
+            assert direct["sourceWidth"]<direct["viewportWidth"] and not direct["preparingDlss"]
+        elif direct["preparingDlss"]:
+            assert direct["actual"]=="Taa" and direct["applied"]==0
+
+
+def exercise(work, size, method, module, app_id, resize, reflex, unavailable, generation, rays, background):
     os.environ["FORGE_QA_RESOLUTION"]=size
     width, height = map(int, size.split("x"))
     project = work / "depot"
@@ -25,6 +51,8 @@ def exercise(work, size, method, module, app_id, resize, reflex, unavailable, ge
     images=project/".forge"/"runner"/cli("doctor")["platform"]/session/"screens"
     args=[*CLI,"play",*options,"--width",str(width),"--height",str(height),"--sound","off",
           "--method",method,"--locale","en","--slow-frames","256"]
+    if background:
+        args.extend(["--background-dlss","on"])
     if rays:
         args.extend(["--ray-shadows",rays])
     if module:
@@ -37,6 +65,8 @@ def exercise(work, size, method, module, app_id, resize, reflex, unavailable, ge
         args.extend(["--vsync","off","--reflex","on","--reflex-limit","120"])
         if reflex:
             args.extend(["--reflex-module", str(reflex.resolve())])
+    if background and method=="dlaa" and resize and module:
+        exercise_loading(args,size,height)
     def box(*coords):
         return tuple(round(v*width/1920) for v in coords)
     # region() takes reference coordinates, send() takes physical pixels.
@@ -65,6 +95,9 @@ def exercise(work, size, method, module, app_id, resize, reflex, unavailable, ge
             send(box(x,y))
             wait(lambda:(m:=re.search(r"\[#(\d+)\]",title())) and (not old or int(m[1])>int(old[1])))
         at(0)
+        if background and module:
+            # Even a paused window must wake up and present the ready feature.
+            wait(lambda:"/   DLAA " in title() or "/   DLSS " in title())
         if reflex and not unavailable:
             wait(lambda:"Reflex On" in title())
         print(size,title(),flush=True)
@@ -153,7 +186,15 @@ def exercise(work, size, method, module, app_id, resize, reflex, unavailable, ge
     assert cli("replay",*options)["matchesHead"]
     assert direct["picks"]==(5 if module else 3) and direct["hits"]>=direct["picks"]-1
     assert direct["animatedFrames"]>1 and direct["movedVertices"]>0,direct
-    assert direct["changes"]==(5 if module else 1)+(2 if resize else 0),direct
+    expected=(5 if module else 1)+(2 if resize else 0)
+    assert direct["backgroundDlss"]==background and not direct["preparingDlss"]
+    if background and module:
+        # The two cold starts may finish before the first poll on a fast provider.
+        assert expected<=direct["changes"]<=expected+2,direct
+        assert times["firstAppliedMs"] is not None and times["firstAppliedMs"]>=times["firstConfigureMs"]
+        assert direct["preparingFrames"]+direct["applied"]+direct["fallback"]<=report["frames"]
+    else:
+        assert direct["changes"]==expected and direct["preparingFrames"]==0,direct
     if module:
         assert direct["applied"]>0 and not direct["reason"],direct
         assert direct["actual"].lower()==("dlss" if method=="dlaa" else method),direct
@@ -193,6 +234,7 @@ if __name__=="__main__":
     parser.add_argument("--method",choices=["off","taa","dlss","dlaa","xess","fsr"],default="fsr")
     parser.add_argument("--app-id")
     parser.add_argument("--resize",action="store_true")
+    parser.add_argument("--background-dlss",action="store_true")
     parser.add_argument("--ray-shadows",choices=["hard","soft"])
     parser.add_argument("--generation",choices=["on","unavailable"])
     parser.add_argument("--reflex-module",type=Path)
@@ -209,4 +251,4 @@ if __name__=="__main__":
     with tempfile.TemporaryDirectory(prefix="Forge direct ") as d:
         for size in ([a.size] if a.size else ["1920x1080","2560x1440"]):
             exercise(a.output.resolve() if a.output else Path(d),size,a.method,a.module,a.app_id,a.resize,
-                     a.reflex_module,a.expect_reflex_unavailable,a.generation,a.ray_shadows)
+                     a.reflex_module,a.expect_reflex_unavailable,a.generation,a.ray_shadows,a.background_dlss)
