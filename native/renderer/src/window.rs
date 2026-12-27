@@ -41,7 +41,7 @@ pub struct NativeEffect {
 
 impl NativeEffect {
     fn paired(&self) -> bool {
-        matches!(self.version, 3 | 5)
+        matches!(self.version, 3 | 5 | 7)
     }
 }
 
@@ -63,6 +63,17 @@ struct PairTiming {
 struct PairEffect {
     base: NativeEffect,
     timing: PairTiming,
+}
+
+#[repr(C)]
+struct GuidedPairEffect {
+    guided: RayEffect,
+    timing: PairTiming,
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn forge_renderer_paired_guides() -> u32 {
+    1
 }
 
 const BGRA: TextureFormat = TextureFormat::Bgra8Unorm;
@@ -1546,7 +1557,7 @@ unsafe fn present_native(
     call(|gpu| unsafe {
         clock.split(|m| &mut m.lock);
         let mut camera = None;
-        let (native, timing) = match effect.as_ref() {
+        let (native, mut timing) = match effect.as_ref() {
             None => (None, None),
             Some(e) if e.record.is_none() || (e.version >= 2 && temporal.is_null()) => {
                 return Err("Missing recorder or temporal inputs".into());
@@ -1563,22 +1574,33 @@ unsafe fn present_native(
                     && e.size as usize == size_of::<RayEffect>() =>
             {
                 let ray = &mut *effect.cast::<RayEffect>();
-                if !ray.camera.iter().all(|v| v.is_finite()) {
-                    return Err("Invalid ray reconstruction camera".into());
-                }
                 camera = Some(&ray.camera);
                 (Some(&mut ray.base), None)
             }
-            Some(e) if e.paired() && e.size as usize == size_of::<PairEffect>() => {
+            Some(e)
+                if e.version == 7
+                    && backend == Backend::Dx12
+                    && e.size as usize == size_of::<GuidedPairEffect>() =>
+            {
+                let pair = &mut *effect.cast::<GuidedPairEffect>();
+                camera = Some(&pair.guided.camera);
+                (Some(&mut pair.guided.base), Some(&mut pair.timing))
+            }
+            Some(e) if matches!(e.version, 3 | 5) && e.size as usize == size_of::<PairEffect>() => {
                 let pair = &mut *effect.cast::<PairEffect>();
-                if pair.timing.target_us > 32000 {
-                    return Err("Pair interval exceeds 32000 microseconds".into());
-                }
-                pair.timing.measured_us = 0;
                 (Some(&mut pair.base), Some(&mut pair.timing))
             }
             _ => return Err("Invalid native effect descriptor".into()),
         };
+        if camera.is_some_and(|c| !c.iter().all(|v| v.is_finite())) {
+            return Err("Invalid ray reconstruction camera".into());
+        }
+        if let Some(pair) = &mut timing {
+            if pair.target_us > 32000 {
+                return Err("Pair interval exceeds 32000 microseconds".into());
+            }
+            pair.measured_us = 0;
+        }
         if wait_us > 8000 {
             return Err("Native slot wait exceeds 8000 microseconds".into());
         }

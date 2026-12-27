@@ -208,11 +208,6 @@ public sealed class ScaledReconstruction : IDisposable
         string? path=modules.Library(ReconstructionMethod.Fsr);
         bool desired=CrossVendorGeneration &&
             settings.Method is ReconstructionMethod.Dlss or ReconstructionMethod.Xess;
-        if (desired && settings.RayReconstruction)
-        {
-            GenerationReason="Ray reconstruction requires the unpaired guided pass";
-            desired=false;
-        }
         if (desired && path==null)
         {
             GenerationReason="No FSR generation module configured";
@@ -234,6 +229,11 @@ public sealed class ScaledReconstruction : IDisposable
         GenerationPreparing=!generation.IsCompleted;
         if (GenerationPreparing) return;
         var pair=generation.Result;
+        if (settings.RayReconstruction && !pair.SupportsGuides && pair.Reason.Length==0)
+        {
+            GenerationReason="Ray reconstruction pairs require renderer and FSR module ABI v7";
+            return;
+        }
         if (active && pair.Bind(renderer.Dx12Effect)) renderer.Generator=pair;
         GenerationReason=pair.Reason;
     }

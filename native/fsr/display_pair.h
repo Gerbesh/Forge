@@ -1,6 +1,6 @@
 #pragma once
 // Generate from a completed RGBA8 reconstruction on the same command list.
-// The upstream recorder still receives exactly the v2/v4 contract it knows.
+// The upstream recorder still receives exactly the v2/v4/v6 contract it knows.
 namespace {
 struct DisplayPair : forge::Conversion<true> {
     ComPtr<ID3D12Device> retainedDevice;
@@ -32,7 +32,7 @@ struct DisplayPair : forge::Conversion<true> {
 
     // Only depth and motion require conversion. Retain the actual input
     // extent per fence slot so a scale change never releases a live grid.
-    bool grid(const ForgeDx12Frame& f) {
+    bool grid(const ForgeDx12Frame& f,void* intermediate) {
         auto& current=retained[f.slot];
         if (current.w!=f.width || current.h!=f.height) {
             Inputs next;
@@ -67,10 +67,10 @@ struct DisplayPair : forge::Conversion<true> {
         device->CreateUnorderedAccessView(current.d.Get(),nullptr,&uav,cpu);
 
         const auto& camera=runtime.frame;
-        const auto& pair=reinterpret_cast<const ForgeDx12Pair&>(f);
+        const auto& prior=reinterpret_cast<const ForgeDx12Reconstruction&>(f);
         const bool reset=!generation.previous || generation.previous!=f.previous;
-        float dx=reset?0:f.offset[0]-pair.real.prior_offset[0]*(float(f.width)/float(lastW));
-        float dy=reset?0:f.offset[1]-pair.real.prior_offset[1]*(float(f.height)/float(lastH));
+        float dx=reset?0:f.offset[0]-prior.prior_offset[0]*(float(f.width)/float(lastW));
+        float dy=reset?0:f.offset[1]-prior.prior_offset[1]*(float(f.height)/float(lastH));
         float z0=reversed?camera.farPlane:camera.nearPlane;
         float z1=reversed?camera.nearPlane:camera.farPlane;
         auto* list=static_cast<List*>(f.commands);
@@ -94,7 +94,7 @@ struct DisplayPair : forge::Conversion<true> {
         p.viewSpaceToMetersFactor=camera.meters;
         p.frameTimeDelta=camera.deltaMs;
         p.reset=reset;
-        if (!generation.record(*this,f,p,static_cast<ID3D12Resource*>(pair.intermediate))) return false;
+        if (!generation.record(*this,f,p,static_cast<ID3D12Resource*>(intermediate))) return false;
         for (auto& b:barriers) std::swap(b.Transition.StateBefore,b.Transition.StateAfter);
         list->ResourceBarrier(2,barriers);
         lastW=f.width;
@@ -103,34 +103,55 @@ struct DisplayPair : forge::Conversion<true> {
     }
 
     int32_t record(const ForgeDx12Frame& f) {
-        if (!upstream || f.version<2 || f.version>5 || f.size<sizeof(ForgeDx12Reconstruction) ||
+        if (!upstream || f.version<2 || f.version>7 || f.size<sizeof(ForgeDx12Reconstruction) ||
             f.slot>=FORGE_DX12_SLOTS || f.device!=device || !f.motion || !f.depth ||
             !(f.flags&FORGE_DX12_RECONSTRUCT) || ((f.flags&FORGE_DX12_REVERSED)!=0)!=reversed ||
             !f.width || !f.height || f.width>width || f.height>height ||
             f.output_width!=width || f.output_height!=height) return 0;
-        bool pair=f.version==3 || f.version==5;
-        if (pair && (f.size<sizeof(ForgeDx12Pair) ||
-            !reinterpret_cast<const ForgeDx12Pair&>(f).intermediate)) return 0;
-        auto base=reinterpret_cast<const ForgeDx12Reconstruction&>(f);
-        base.frame.version=pair ? f.version-1 : f.version;
-        base.frame.size=sizeof(base);
-        if (upstream(owner,&base.frame)!=1) {
+        void* middle=nullptr;
+        int32_t upstreamStatus;
+        if (f.version>=6) {
+            if (f.size<sizeof(ForgeDx12Guided)) return 0;
+            if (f.version==7) {
+                if (f.size<sizeof(ForgeDx12GuidedPair)) return 0;
+                middle=reinterpret_cast<const ForgeDx12GuidedPair&>(f).intermediate;
+                if (!middle) return 0;
+            }
+            // Keep the four guide planes and both matrices in the upstream ABI.
+            auto guided=reinterpret_cast<const ForgeDx12Guided&>(f);
+            guided.real.frame.version=6;
+            guided.real.frame.size=sizeof(guided);
+            upstreamStatus=upstream(owner,&guided.real.frame);
+        } else {
+            if (f.version==3 || f.version==5) {
+                if (f.size<sizeof(ForgeDx12Pair)) return 0;
+                middle=reinterpret_cast<const ForgeDx12Pair&>(f).intermediate;
+                if (!middle) return 0;
+            }
+            auto base=reinterpret_cast<const ForgeDx12Reconstruction&>(f);
+            base.frame.version=middle ? f.version-1 : f.version;
+            base.frame.size=sizeof(base);
+            upstreamStatus=upstream(owner,&base.frame);
+        }
+        if (upstreamStatus!=1) {
             generation.previous=0;
             generation.armed=false;
             return 0;
         }
-        if (!pair || !generation.armed || failed) {
+        if (!middle || !generation.armed || failed) {
             generation.previous=0;
             generation.armed=false;
             return 1;
         }
         // A failed post-dispatch invalidates the entire private list. The
         // next frame can still run the original upscaler with fresh history.
-        if (!grid(f)) { failed=true; return 0; }
+        if (!grid(f,middle)) { failed=true; return 0; }
         return generation.paired?2:1;
     }
 };
 }
+
+EXPORT int32_t forge_fsr_display_guided_v7() noexcept { return 1; }
 
 EXPORT void forge_fsr_display_prepare(Config* cfg,ID3D12Device* device) noexcept {
     if (!device || !cfg || cfg->size!=sizeof(Config) || !cfg->directory ||

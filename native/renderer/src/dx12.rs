@@ -81,6 +81,12 @@ struct Guided {
     camera: [f32; 32],
 }
 
+#[repr(C)]
+struct GuidedPair {
+    guided: Guided,
+    intermediate: *mut c_void,
+}
+
 struct Slot {
     allocator: ID3D12CommandAllocator,
     list: ID3D12GraphicsCommandList,
@@ -262,7 +268,9 @@ impl NativePass {
         self.begin().map_err(|e| e.to_string())?;
         let slot = self.slots[self.next].as_mut().unwrap();
         let data = Payload {
-            size: if input.guides.is_some() {
+            size: if input.guides.is_some() && intermediate.is_some() {
+                size_of::<GuidedPair>()
+            } else if input.guides.is_some() {
                 size_of::<Guided>()
             } else if intermediate.is_some() {
                 size_of::<Pair>()
@@ -322,7 +330,15 @@ impl NativePass {
                 ],
                 camera: *camera,
             };
-            unsafe { record(effect.context, (&frame as *const Guided).cast()) }
+            if let Some(middle) = intermediate {
+                let pair = GuidedPair {
+                    guided: frame,
+                    intermediate: raw(&middle.texture)?,
+                };
+                unsafe { record(effect.context, (&pair as *const GuidedPair).cast()) }
+            } else {
+                unsafe { record(effect.context, (&frame as *const Guided).cast()) }
+            }
         } else {
             let pair = Pair {
                 real: payload,

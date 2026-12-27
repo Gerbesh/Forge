@@ -20,6 +20,16 @@ internal sealed unsafe class DisplayPair : IDisposable
     internal string? Provider { get; private set; }
     internal string Reason { get; private set; }="";
     internal bool Used { get; private set; }
+    internal bool SupportsGuides { get; }
+
+    [DllImport("forge_renderer")] static extern uint forge_renderer_paired_guides();
+
+    static bool GuidedPairAvailable(nint module)
+    {
+        if (!NativeLibrary.TryGetExport(module,"forge_fsr_display_guided_v7",out _)) return false;
+        try { return forge_renderer_paired_guides()!=0; }
+        catch (EntryPointNotFoundException) { return false; }
+    }
 
     internal static Task<DisplayPair> Start(string library,Size size)
     {
@@ -43,6 +53,7 @@ internal sealed unsafe class DisplayPair : IDisposable
             bind=(delegate* unmanaged[Cdecl]<nint,nint,nint,State*,nint>)Symbol("bind");
             frame=(delegate* unmanaged[Cdecl]<nint,FsrSession.FrameInfo*,FsrSession.Pose*,void>)Symbol("frame");
             Record=Symbol("record");
+            SupportsGuides=GuidedPairAvailable(module);
             fixed (char* directory=Path.GetDirectoryName(library))
             {
                 Config cfg=new() { Size=sizeof(Config),Width=size.Width,Height=size.Height,
@@ -59,7 +70,8 @@ internal sealed unsafe class DisplayPair : IDisposable
 
     internal bool Bind(Dx12Effect source)
     {
-        if (Reason.Length!=0 || Context==0 || source.Record==0 || source.RayGuides) return false;
+        if (Reason.Length!=0 || Context==0 || source.Record==0 ||
+            source.RayGuides && !SupportsGuides) return false;
         State state=default;
         nint name=bind(Context,source.Record,source.Context,&state);
         if (name==0) { Reason=state.Describe(); Provider=null; return false; }

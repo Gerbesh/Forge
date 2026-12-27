@@ -17,9 +17,11 @@ if (args is ["--pair-layers" or "--pair-fallback",var pairLibrary,var projectPat
 }
 
 if (args is ["--pair-layers" or "--pair-fallback",var generator,var sampleRoot,var crossHeight,
-    var crossOutput,var nvidiaPath,var intelPath])
+    var crossOutput,var nvidiaPath,var intelPath,..] &&
+    (args.Length==7 || args is [..,"--guided" or "--expect-guided-fallback"] && args.Length==8))
 {
-    CrossGeneration.Run(generator,sampleRoot,int.Parse(crossHeight),crossOutput,nvidiaPath,intelPath,args[0]=="--pair-layers");
+    CrossGeneration.Run(generator,sampleRoot,int.Parse(crossHeight),crossOutput,nvidiaPath,intelPath,
+        args[0]=="--pair-layers",args.Length==8,args[^1]=="--expect-guided-fallback");
     return;
 }
 

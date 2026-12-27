@@ -258,7 +258,7 @@ typedef struct {
     float clip[16], origin_scale[4];
     const float *models, *positions;
     uint64_t token;
-    uint32_t debug; /* 0 velocity, 1 inspect, 2 request ray guides for v6. */
+    uint32_t debug; /* 0 velocity, 1 inspect, 2 request ray guides for v6/v7. */
 } ForgeMotion;
 int32_t forge_render_motion(uint32_t width, uint32_t height,
                          const ForgeVertex *vertices, uint32_t vertex_count,
@@ -485,6 +485,11 @@ typedef struct {
     void *diffuse, *specular, *normal_roughness, *hit_distance;
     float world_to_view[16], view_to_clip[16];
 } ForgeDx12Guided;
+/* ABI v7 appends the v3 intermediate contract after all v6 data. */
+typedef struct {
+    ForgeDx12Guided guided;
+    void *intermediate;
+} ForgeDx12GuidedPair;
 typedef int32_t (*ForgeDx12Record)(void *context, const ForgeDx12Frame *frame);
 enum ForgeDx12Status {
     FORGE_DX12_DISABLED, FORGE_DX12_UNSUPPORTED, FORGE_DX12_BUSY,
@@ -506,12 +511,20 @@ typedef struct {
 } ForgeDx12PairEffect;
 
 /* Pass &guided.base with version 6 and size sizeof(ForgeDx12GuidedEffect).
- * Requires a direct draw using ForgeMotion.debug=2 and active reflectors.
+ * Requires a direct draw using ForgeMotion.debug=2 and reflections or indirect rays.
  * Missing guides decline the pass before invoking its recorder. */
 typedef struct {
     ForgeDx12Effect base;
     float world_to_view[16], view_to_clip[16];
 } ForgeDx12GuidedEffect;
+/* v7: pass &pair.guided.base with size=sizeof(ForgeDx12GuidedPairEffect).
+ * Fixed raster as in v6. The v3 timing and return codes apply. Check both
+ * renderer and recorder support before requesting this layout. */
+typedef struct {
+    ForgeDx12GuidedEffect guided;
+    uint32_t target_us, measured_us;
+} ForgeDx12GuidedPairEffect;
+uint32_t forge_renderer_paired_guides(void);
 int32_t forge_renderer_present_dx12(const ForgeWindowFrame *frame,
         uint32_t world_width, uint32_t world_height, uint64_t hud_revision,
         const uint8_t *code, uint32_t length, const uint8_t *foreground, const float params[16],
