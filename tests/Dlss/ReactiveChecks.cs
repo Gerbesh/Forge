@@ -30,7 +30,7 @@ internal static class ReactiveChecks
             string label=$"{method}-{scale}"+(rr?"-rr":"")+(mode switch {1=>"-mask",2=>"-motion",_=>"-plain"});
             var clock=Stopwatch.StartNew();
             int applied=0;
-            double current=0,wake=0;
+            double current=0,wake=0,peak=0;
             for(int i=-1;i<20;)
             {
                 if(clock.Elapsed.TotalSeconds>55)throw new TimeoutException(label);
@@ -60,7 +60,17 @@ internal static class ReactiveChecks
                     {
                         int j=4*(w*y+w/2+x+dx)+1;
                         current+=Math.Abs(pixels[j]-88);
-                        wake+=Math.Abs(pixels[j-4*4]-51);
+                    }
+                    // A clean trailing edge can hide copies from older frames.
+                    // Measure the full swept area, including afterimages at a
+                    // distance of several frame intervals from the edge.
+                    for(int behind=4;behind<36;behind++)
+                    {
+                        double column=0;
+                        for(int y=h/2-64;y<h/2+64;y++)
+                            column+=Math.Abs(pixels[4*(w*y+w/2+dx-behind)+1]-51);
+                        peak=Math.Max(peak,column/128);
+                        wake+=column;
                     }
                     applied++;
                 }
@@ -69,9 +79,9 @@ internal static class ReactiveChecks
             }
             double count=128*2*applied;
             current/=count;
-            wake/=count;
-            Console.WriteLine($"{label} stripe={current:F2} trail={wake:F2}");
-            if(mode==2 && (current>3 || wake>3))
+            wake/=128*32*applied;
+            Console.WriteLine($"{label} stripe={current:F2} trail={wake:F2} peak={peak:F2}");
+            if(mode==2 && (current>3 || wake>3 || peak>8))
                 throw new Exception($"Moving stripe lost contrast or left a trail: {label}");
         }
         foreach(int mode in new[]{0,1,2})
