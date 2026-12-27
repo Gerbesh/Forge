@@ -20,9 +20,10 @@ public sealed class ReconstructionController : IDisposable
     ReconstructionSession? session;
     ReconstructionSession.DlssLoad? loading;
 
-    /// <summary>Start DLSS initialization on a private device reference. Select returns
+    /// <summary>Prepare DLSS and rebuild presets on a worker. Select returns
     /// false with native TAA while PreparingDlss. Call Select again between frames
-    /// when DlssReady is true. Dispose waits for any unfinished initialization.</summary>
+    /// when DlssReady is true. Poll on the render thread only. Dispose waits for
+    /// outstanding GPU work and any unfinished initialization.</summary>
     public bool BackgroundDlss { get; init; }
     public bool PreparingDlss { get; private set; }
     public bool DlssReady=>PreparingDlss && loading!.Ready;
@@ -96,6 +97,13 @@ public sealed class ReconstructionController : IDisposable
 
         bool reuse=session!=null && Requested.Method==method && module==path && projectId==project;
         bool? present=external ? module!=null && File.Exists(module) : null;
+        // A different native recorder must not submit into the DLSS pass
+        // while it is being retired. TAA and Off can present throughout.
+        if (external && method!=ReconstructionMethod.Dlss && loading is { Retiring:true })
+        {
+            loading.Dispose();
+            loading=null;
+        }
         if (!reuse) Release();
         PreparingDlss=false;
         bool ok=true;
@@ -108,18 +116,20 @@ public sealed class ReconstructionController : IDisposable
         else if (method==ReconstructionMethod.Dlss)
         {
             var mode=preset==ReconstructionPreset.Native ? DlssMode.Dlaa : Enum.Parse<DlssMode>(preset.ToString());
-            if (session is DlssSession nv) ok=nv.TryConfigure(width,height,mode,out reason);
+            if (session is DlssSession nv && (!BackgroundDlss || nv.Matches(width,height,mode)))
+                ok=nv.TryConfigure(width,height,mode,out reason);
             else if (BackgroundDlss)
             {
-                // A resize or quality change can arrive while NGX starts. Reuse
-                // the runtime and apply the latest dimensions on the render thread.
+                // Retain the runtime for size, depth and quality changes.
                 if (loading is { Ready:true } && (loading.Library!=module || loading.Project!=projectId))
                 {
                     loading.Dispose();
                     loading=null;
                 }
-                loading??=new(module!,projectId,width,height,mode,renderer.ReversedZ);
-                if (loading.Library!=module || loading.Project!=projectId || !loading.Ready)
+                loading??=new(module!,projectId,width,height,mode,renderer.ReversedZ,session as DlssSession);
+                session=null;
+                if (loading.Library!=module || loading.Project!=projectId ||
+                    !loading.PreparedFor(width,height,mode,renderer.ReversedZ))
                 {
                     PreparingDlss=true;
                     ok=false;
@@ -128,9 +138,8 @@ public sealed class ReconstructionController : IDisposable
                 {
                     using var ready=loading;
                     loading=null;
-                    var dlss=ready.Take(renderer,out reason);
-                    session=dlss;
-                    ok=dlss!=null && dlss.TryConfigure(width,height,mode,out reason);
+                    session=ready.Take(renderer,out reason);
+                    ok=session!=null;
                 }
             }
             else

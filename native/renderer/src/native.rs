@@ -88,6 +88,18 @@ impl NativePass {
             Recorder::Vulkan(p) => p.available(wait_us),
         }
     }
+    #[cfg(windows)]
+    pub(super) fn try_drain_dx12(&mut self) -> Result<bool, String> {
+        let Recorder::Dx12(p) = &self.recorder else {
+            return Ok(true);
+        };
+        if !p.idle()? {
+            return Ok(false);
+        }
+        // Under the rendering lock, no newer submission can race this drain.
+        self.drain()?;
+        Ok(true)
+    }
     pub(super) fn wait(&mut self) -> Result<(), String> {
         match &mut self.recorder {
             #[cfg(windows)]

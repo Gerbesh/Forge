@@ -93,6 +93,17 @@ public sealed partial class FrameRenderer
 
     [DllImport("forge_renderer")] static extern int forge_renderer_wait_native();
 
+    /// <summary>After detaching a recorder, poll between frames. Keep all module
+    /// resources alive until true. A false result leaves the pass untouched.</summary>
+    public static bool TryDrainDx12()
+    {
+        int code=forge_renderer_try_drain_dx12();
+        if (code==2) return false;
+        CheckWindow(code);
+        return true;
+    }
+
+    [DllImport("forge_renderer")] static extern int forge_renderer_try_drain_dx12();
     [DllImport("forge_renderer")] static extern int forge_renderer_drain_dx12();
     [DllImport("forge_renderer")] static extern unsafe int forge_renderer_present_dx12(
         WindowFrame* frame, int width, int height, ulong revision, byte* filter, int length,

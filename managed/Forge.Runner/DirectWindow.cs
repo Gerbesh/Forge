@@ -55,7 +55,7 @@ internal sealed class DirectWindow : IDisposable
     long lastTime;
     int outstanding, fallback, applied, busy, changes, picks, hits;
     bool configured, dirty=true;
-    double firstConfigureMs, maxReconfigureMs;
+    double firstConfigureMs, maxReconfigureMs, maxDlssPollMs;
     long firstSelect;
     double? firstAppliedMs;
     int preparingFrames;
@@ -77,6 +77,7 @@ internal sealed class DirectWindow : IDisposable
     {
         (requested,module,app)=Reconstruct.Parse(args);
         vendor=requested.Method;
+        vendorPreset=requested.Preset;
         sync=args.Get("vsync")!="off";
         WindowInfo info=default;
         SDL_GetVersion(ref info);
@@ -274,17 +275,28 @@ internal sealed class DirectWindow : IDisposable
             ReconstructionPreset.UltraQuality=>ReconstructionPreset.UltraQualityPlus,
             _=>ReconstructionPreset.Native
         };
+        // SDL can deliver several F7 presses before the next Configure.
+        vendorPreset=preset;
         requested=new(vendor,preset);
         configured=false;
     }
 
-    internal bool DlssReady=>control.DlssReady;
+    internal bool DlssReady
+    {
+        get
+        {
+            if (!control.PreparingDlss) return false;
+            long start=Stopwatch.GetTimestamp();
+            bool ready=control.DlssReady;
+            maxDlssPollMs=Math.Max(maxDlssPollMs,Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+            return ready;
+        }
+    }
 
     void Configure(UiRect view)
     {
         if (configured && !DlssReady && control.OutputWidth==view.Width && control.OutputHeight==view.Height) return;
         bool external=requested.Method is not (ReconstructionMethod.Off or ReconstructionMethod.Taa);
-        if (external) vendorPreset=requested.Preset;
         long start=Stopwatch.GetTimestamp();
         control.Select(requested,view.Width,view.Height,external?module:null,external?app:default);
         double ms=Stopwatch.GetElapsedTime(start).TotalMilliseconds;
@@ -458,7 +470,7 @@ internal sealed class DirectWindow : IDisposable
         reflectionsRequested=useReflections, reflectionsActive, reflectorCount=coatings.Length,
         rayShadowsRequested=r.RayShadows.ToString(), rayShadowsActive=activeRays.ToString(),
         backgroundDlss=control.BackgroundDlss, preparingFrames, preparingDlss=control.PreparingDlss,
-        timings=new { firstConfigureMs, maxReconfigureMs, firstAppliedMs, gpuRequests, gpuResolved },
+        timings=new { firstConfigureMs, maxReconfigureMs, maxDlssPollMs, firstAppliedMs, gpuRequests, gpuResolved },
         generationRequested=r.PresentIntermediates,generator,intermediates,
         pairIntervals= pacedPairs==0 ? null : new {
             count=pacedPairs,minimumUs=minPair,meanUs=(double)pairMicros/pacedPairs,maximumUs=maxPair

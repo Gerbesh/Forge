@@ -179,6 +179,13 @@ impl NativePass {
         }
     }
 
+    pub(super) fn idle(&self) -> Result<bool, String> {
+        match unsafe { self.fence.GetCompletedValue() } {
+            u64::MAX => Err("DX12 fence lost its device".to_owned()),
+            done => Ok(done >= self.last),
+        }
+    }
+
     // Only explicit unload or renderer teardown drains the entire queue.
     pub(super) fn wait(&self) -> Result<(), String> {
         if self.last != 0 && unsafe { self.fence.GetCompletedValue() } < self.last {

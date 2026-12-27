@@ -24,17 +24,45 @@ public abstract unsafe partial class ReconstructionSession
         return VisitDevice(&RetainDevice,&device)==0 ? device : 0;
     }
 
+    internal bool Matches(int width,int height,DlssMode mode) =>
+        width==OutputWidth && height==OutputHeight && (int)mode==ModeId && renderer.ReversedZ==reversed;
+
+    // The controller owns this session exclusively. Retire queued work before
+    // handing its module, device and NGX feature to the loader. No renderer
+    // state, callbacks or borrowed strings are accessed by the worker.
+    Binding DetachDlss()
+    {
+        if (this is not DlssSession || module==0 || renderer.Dx12Effect!=effect)
+            throw new InvalidOperationException("DLSS recorder is not active");
+        renderer.Dx12Effect=default;
+        renderer.SetReconstructionJitter(0);
+        Config cfg=new() { Size=sizeof(Config), Session=effect.Context, Mode=ModeId,
+            Width=OutputWidth, Height=OutputHeight, Reversed=reversed ? 1 : 0,
+            State=new() { Width=RenderWidth, Height=RenderHeight } };
+        Binding binding=new(module,cfg,effect.Record,(nint)read,(nint)close,(nint)configure);
+        module=0; // CloseUnused or the next DlssSession now owns it.
+        return binding;
+    }
+
     internal sealed class DlssLoad : IDisposable
     {
-        readonly Task<(Binding Binding,string Reason)> task;
+        Task<(Binding Binding,string Reason)> task;
         internal readonly string Library;
         internal readonly Guid Project;
         bool consumed;
+        internal bool Retiring { get; private set; }
 
-        internal DlssLoad(string library,Guid project,int width,int height,DlssMode mode,bool reversed)
+        internal DlssLoad(string library,Guid project,int width,int height,DlssMode mode,bool reversed,
+            DlssSession? active=null)
         {
             Library=library;
             Project=project;
+            if (active!=null)
+            {
+                task=Task.FromResult((active.DetachDlss(),""));
+                Retiring=true;
+                return;
+            }
             nint device=AcquireDevice();
             if (device==0)
             {
@@ -57,7 +85,43 @@ public abstract unsafe partial class ReconstructionSession
             catch { Marshal.Release(device); throw; }
         }
 
-        internal bool Ready=>task.IsCompleted;
+        // Poll the old native fence between frames. The renderer is free to
+        // draw TAA, but the worker must not replace the old NGX feature yet.
+        internal bool Ready
+        {
+            get
+            {
+                if (Retiring)
+                {
+                    if (!FrameRenderer.TryDrainDx12()) return false;
+                    Retiring=false;
+                }
+                return task.IsCompleted;
+            }
+        }
+
+        // Keep only one configuration in flight. If a resize or another
+        // preset arrived meanwhile, never install the stale dimensions.
+        internal bool PreparedFor(int width,int height,DlssMode mode,bool reversed)
+        {
+            if (!Ready) return false;
+            var binding=task.GetAwaiter().GetResult().Binding;
+            var previous=binding.Config;
+            int depth=reversed ? 1 : 0;
+            if (binding.Library==0 || (previous.Width==width && previous.Height==height &&
+                previous.Mode==(int)mode && previous.Reversed==depth)) return true;
+
+            task=Task.Run(() =>
+            {
+                Config next=new() { Size=sizeof(Config), Session=binding.Config.Session,
+                    Width=width, Height=height, Mode=(int)mode, Reversed=depth };
+                if (((delegate* unmanaged[Cdecl]<Config*,int>)binding.Configure)(&next)!=0)
+                    return (binding with { Config=next },"");
+                binding.CloseUnused();
+                return (default(Binding),next.State.Describe());
+            });
+            return false;
+        }
 
         internal DlssSession? Take(FrameRenderer renderer,out string reason)
         {
@@ -73,6 +137,7 @@ public abstract unsafe partial class ReconstructionSession
         public void Dispose()
         {
             if (consumed) return;
+            if (Retiring) FrameRenderer.DrainDx12();
             consumed=true;
             // Exit may have arrived before the driver returned. Never unload
             // the module or tear down the renderer underneath the worker.

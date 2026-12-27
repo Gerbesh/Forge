@@ -1248,6 +1248,25 @@ pub unsafe extern "C" fn forge_renderer_present_dx12_wait(
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn forge_renderer_try_drain_dx12() -> i32 {
+    #[cfg(windows)]
+    {
+        let mut gpu = crate::GPU.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pass) = gpu.as_mut().and_then(|g| g.native.as_mut()) {
+            match pass.try_drain_dx12() {
+                Ok(true) => {}
+                Ok(false) => return 2,
+                Err(e) => {
+                    crate::ERROR.set(crate::message(&e));
+                    return 1;
+                }
+            }
+        }
+    }
+    0
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn forge_renderer_drain_dx12() -> i32 {
     drain_native(Backend::Dx12)
 }

@@ -15,7 +15,7 @@ from window_player_test import CLI, check_png, region, wait, windows
 def exercise_loading(args,size,height):
     # These are separate sessions. Exercise input before completion and teardown
     # without waiting for the module to reach its first frame.
-    for action in ("resize","close"):
+    for action in ("resize","close","presets"):
         launch=list(args)
         launch[launch.index("--session")+1]=action+str(height)
         with windows(launch,size) as (send,title,finish):
@@ -26,6 +26,16 @@ def exercise_loading(args,size,height):
                 send(("size",*new))
                 send("F7")
                 wait(lambda:"DLSS Quality" in title())
+            elif action=="presets":
+                wait(lambda:"/   DLAA " in title())
+                send("F7")
+                wait(lambda:"loading DLSS" in title() or "DLSS Quality" in title())
+                send("F7")
+                send("F7")
+                wait(lambda:"DLSS Performance" in title())
+                send("F7")
+                send("F7")
+                wait(lambda:"/   DLAA " in title())
             report=finish()
         direct=report["reconstruction"]
         print(action,starting,report["frames"],direct["preparingFrames"],flush=True)
@@ -34,6 +44,11 @@ def exercise_loading(args,size,height):
             assert (report["width"],report["height"])==new
             assert direct["applied"]>0 and direct["preset"]=="Quality"
             assert direct["sourceWidth"]<direct["viewportWidth"] and not direct["preparingDlss"]
+        elif action=="presets":
+            assert direct["applied"]>=3 and direct["preset"]=="Native"
+            assert direct["sourceWidth"]==direct["viewportWidth"] and not direct["preparingDlss"]
+            # Rapid F7 events may arrive together in the same SDL poll.
+            assert direct["preparingFrames"]>=2
         elif direct["preparingDlss"]:
             assert direct["actual"]=="Taa" and direct["applied"]==0
 
@@ -155,8 +170,12 @@ def exercise(work, size, method, module, app_id, resize, reflex, unavailable, ge
             nw,nh=(2560,1440) if height==1080 else (1920,1080)
             send(("size",nw,nh))
             shot("resized",nw,nh)
+            if background and module:
+                wait(lambda:"/   DLSS " in title())
             send(("size",width,height))
             restored=shot("restored")
+            if background and module:
+                wait(lambda:"/   DLSS " in title())
             assert region(delivered,width,panel)==region(restored,width,panel)
             if generation=="on":
                 # A resize invalidates the pair. Settling, taking screenshots,
@@ -189,8 +208,13 @@ def exercise(work, size, method, module, app_id, resize, reflex, unavailable, ge
     expected=(5 if module else 1)+(2 if resize else 0)
     assert direct["backgroundDlss"]==background and not direct["preparingDlss"]
     if background and module:
-        # The two cold starts may finish before the first poll on a fast provider.
-        assert expected<=direct["changes"]<=expected+2,direct
+        # Each active quality or size change first presents TAA. The two cold
+        # starts can finish before the first poll on a fast provider.
+        rebuilds=1+(2 if resize else 0)
+        # A busy GPU can add one fence handoff per rebuild before NGX starts.
+        assert expected+rebuilds<=direct["changes"]<=expected+2*rebuilds+2,direct
+        assert times["maxDlssPollMs"]>=0
+        assert direct["preparingFrames"]>=rebuilds,direct
         assert times["firstAppliedMs"] is not None and times["firstAppliedMs"]>=times["firstConfigureMs"]
         assert direct["preparingFrames"]+direct["applied"]+direct["fallback"]<=report["frames"]
     else:

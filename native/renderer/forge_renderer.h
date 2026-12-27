@@ -452,6 +452,9 @@ int32_t forge_renderer_present_dx12_wait(const ForgeWindowFrame *frame,
    staging resources. Preserves temporal history. Drain before unloading. */
 int32_t forge_renderer_wait_native(void);
 int32_t forge_renderer_drain_dx12(void);
+/* Between frames, after detaching the callback. 0 drained, 2 still on GPU,
+   1 error. Keep plugin resources alive until the drain succeeds. */
+int32_t forge_renderer_try_drain_dx12(void);
 /* Borrow the prepared device to probe capabilities and create resources
    before choosing the scene size. Windows only. The visitor runs once
    under the render lock. No re-entry or exceptions. Acquire a separate
