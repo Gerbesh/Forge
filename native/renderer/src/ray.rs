@@ -1,5 +1,7 @@
 //! Optional inline shadows and reflections. The base shader never requires ray capabilities.
 //! Keep immutable geometry resident, including casters outside the camera frustum.
+#[path = "ray/materials.rs"]
+mod materials;
 #[path = "ray/selection.rs"]
 mod selection;
 use super::*;
@@ -80,6 +82,7 @@ struct Mesh {
     buffer: Buffer,
     indices: Buffer,
     blas: Blas,
+    expansion: Option<materials::Dispatch>,
 }
 
 impl Mesh {
@@ -87,15 +90,14 @@ impl Mesh {
         slot: &mut Option<Self>,
         device: &Device,
         queue: &Queue,
-        points: &[[f32; 3]],
+        batch: &Batch,
         immutable: bool,
     ) {
-        if points.is_empty() {
+        let count = batch.count();
+        if count == 0 {
             *slot = None;
             return;
         }
-        let count = points.len() as u32;
-        let bytes = bytemuck::cast_slice(points);
         if slot.as_ref().is_none_or(|m| m.desc.vertex_count != count) {
             let desc = BlasTriangleGeometrySizeDescriptor {
                 vertex_format: VertexFormat::Float32x3,
@@ -131,17 +133,22 @@ impl Mesh {
             let buffer = buffer(
                 device,
                 "caster positions",
-                bytes.len() as u64,
-                BufferUsages::BLAS_INPUT | BufferUsages::COPY_DST,
+                u64::from(count) * 12,
+                BufferUsages::BLAS_INPUT | BufferUsages::COPY_DST | BufferUsages::STORAGE,
             );
             *slot = Some(Self {
                 desc,
                 buffer,
                 indices,
                 blas,
+                expansion: None,
             });
         }
-        queue.write_buffer(&slot.as_ref().unwrap().buffer, 0, bytes);
+        if !batch.points.is_empty() {
+            let mesh = slot.as_mut().unwrap();
+            mesh.expansion = None;
+            queue.write_buffer(&mesh.buffer, 0, bytemuck::cast_slice(&batch.points));
+        }
     }
 
     fn build(&self) -> BlasBuildEntry<'_> {
@@ -183,18 +190,19 @@ pub(super) const REFLECTIONS: u32 = 2; // ray_status bit, not a draw flag
 #[derive(Default)]
 struct Batch {
     points: Vec<[f32; 3]>,
-    // Three original sRGB floats (including values above one for emitters)
-    // and one packed world normal. 6M vertices fit in a 128 MiB binding.
-    vertices: Vec<[u32; 4]>,
+    // The first word is the hit buffer offset. Each remaining word
+    // addresses a triangle by its first vertex, with bit 31 for streaming.
+    sources: Vec<u32>,
+}
+
+impl Batch {
+    fn count(&self) -> u32 {
+        (self.points.len() + self.sources.len().saturating_sub(1) * 3) as u32
+    }
 }
 
 fn read3(src: &[u8]) -> Vec3 {
     Vec3::from_array(bytemuck::pod_read_unaligned(&src[..12]))
-}
-
-fn pack_normal(n: Vec3) -> u32 {
-    let v = (n.normalize_or_zero() * 127.).round().as_ivec3();
-    u32::from_le_bytes([v.x as u8, v.y as u8, v.z as u8, 0])
 }
 
 fn bin(id: u32, mirrors: bool) -> Option<usize> {
@@ -219,11 +227,11 @@ impl Staging {
         self.mirrors = mirrors;
         for bin in &mut self.bins {
             bin.points.clear();
-            bin.vertices.clear();
+            bin.sources.clear();
         }
     }
 
-    fn append(&mut self, tri: &[u8], transforms: &[u8]) {
+    fn append(&mut self, tri: &[u8], transforms: &[u8], source: u32) {
         let model =
             |v: &[u8]| palette(v, transforms.len() / 80).map(|i| &transforms[i * 80..][..80]);
         let id = if self.flags {
@@ -238,34 +246,20 @@ impl Staging {
             return;
         };
         let batch = &mut self.bins[bin];
-        let visible = self.mirrors && MASKS[bin] & MIRROR != 0;
+        if self.mirrors && MASKS[bin] & MIRROR != 0 {
+            if batch.sources.is_empty() {
+                batch.sources.push(0);
+            }
+            batch.sources.push(source);
+            return;
+        }
+        // Shadow-only queries need no material reads or compute dispatch.
         for v in tri.as_chunks::<STRIDE>().0 {
             let p = read3(v);
-            let rigid = model(v).map(|m| {
-                (
-                    Mat4::from_cols_array(&bytemuck::pod_read_unaligned(&m[..64])),
-                    m,
-                )
+            let world = model(v).map_or(p, |m| {
+                Mat4::from_cols_array(&bytemuck::pod_read_unaligned(&m[..64])).transform_point3(p)
             });
-            let world = rigid.map_or(p, |(matrix, _)| matrix.transform_point3(p));
             batch.points.push(world.to_array());
-            if visible {
-                let mut n = read3(&v[12..]);
-                let mut tint = read3(&v[24..]);
-                if let Some((matrix, m)) = rigid {
-                    n = matrix.transform_vector3(n);
-                    let color = read3(&m[64..]);
-                    if color.x >= 0. {
-                        tint = color;
-                    }
-                }
-                batch.vertices.push([
-                    tint.x.to_bits(),
-                    tint.y.to_bits(),
-                    tint.z.to_bits(),
-                    pack_normal(n),
-                ]);
-            }
         }
     }
 }
@@ -274,6 +268,7 @@ impl Staging {
 struct Casters {
     meshes: [[Option<Mesh>; 3]; 2],
     hits: [Option<Buffer>; 2],
+    expansion: Option<ComputePipeline>,
     selection: selection::Selection,
     stage: Staging,
     dirty: [bool; 2],
@@ -282,9 +277,9 @@ struct Casters {
 
 impl Casters {
     fn update(&mut self, gpu: &Gpu, bank: usize, immutable: bool) {
-        let bins = &self.stage.bins;
-        for (mesh, bin) in self.meshes[bank].iter_mut().zip(bins) {
-            Mesh::upload(mesh, &gpu.device, &gpu.queue, &bin.points, immutable);
+        let bins = &mut self.stage.bins;
+        for (mesh, bin) in self.meshes[bank].iter_mut().zip(bins.iter()) {
+            Mesh::upload(mesh, &gpu.device, &gpu.queue, bin, immutable);
         }
         let storage = &mut self.hits[bank];
         if self.stage.mirrors {
@@ -292,7 +287,7 @@ impl Casters {
             // empty bank needs a valid binding when the other one is visible.
             let bytes = bins
                 .iter()
-                .map(|b| b.vertices.len() as u64 * 16)
+                .map(|b| b.sources.len().saturating_sub(1) as u64 * 48)
                 .sum::<u64>()
                 .max(16);
             if storage.as_ref().is_none_or(|b| b.size() < bytes) {
@@ -304,12 +299,19 @@ impl Casters {
                 ));
             }
             let mut offset = 0;
-            for batch in bins {
-                if !batch.vertices.is_empty() {
-                    let bytes = bytemuck::cast_slice(&batch.vertices);
-                    gpu.queue
-                        .write_buffer(storage.as_ref().unwrap(), offset, bytes);
-                    offset += bytes.len() as u64;
+            for (slot, batch) in self.meshes[bank].iter_mut().zip(bins) {
+                if !batch.sources.is_empty() {
+                    let mesh = slot.as_mut().unwrap();
+                    batch.sources[0] = offset;
+                    materials::Dispatch::prepare(
+                        &mut mesh.expansion,
+                        gpu,
+                        self.expansion.as_ref().unwrap(),
+                        &batch.sources,
+                        &mesh.buffer,
+                        storage.as_ref().unwrap(),
+                    );
+                    offset += mesh.desc.vertex_count;
                 }
             }
         } else {
@@ -327,11 +329,12 @@ impl Casters {
         }
         self.stage.clear(flags, mirrors);
         self.selection.stage(&mut self.stage, &data, true);
-        for tri in data.streamed.as_chunks::<TRIANGLE>().0 {
-            self.stage.append(tri, data.transforms);
+        for (i, tri) in data.streamed.as_chunks::<TRIANGLE>().0.iter().enumerate() {
+            self.stage
+                .append(tri, data.transforms, 0x80000000 | (i as u32 * 3));
         }
         if self.meshes[1].iter().any(Option::is_some)
-            || self.stage.bins.iter().any(|bin| !bin.points.is_empty())
+            || self.stage.bins.iter().any(|bin| bin.count() > 0)
             || self.hits[1].is_some() != mirrors
         {
             self.update(gpu, 1, false);
@@ -345,6 +348,13 @@ impl Casters {
         }
         let [x, y, z, s] = placement;
         let local = [s, 0., 0., -x * s, 0., s, 0., -y * s, 0., 0., s, -z * s];
+        if let Some(pipeline) = &self.expansion {
+            for mesh in self.meshes.iter_mut().flatten().flatten() {
+                if let Some(dispatch) = &mut mesh.expansion {
+                    dispatch.encode(pipeline, encoder, mesh.desc.vertex_count);
+                }
+            }
+        }
         let mut builds = Vec::with_capacity(6);
         for (bank, meshes) in self.meshes.iter().enumerate() {
             let mut first = 0;
@@ -556,6 +566,7 @@ impl Shadows {
 
     pub(super) fn prepare_reflections(&mut self, device: &Device) -> Result<(), String> {
         if self.reflections.is_none() {
+            self.casters.expansion = Some(materials::pipeline(device)?);
             self.reflections = Some(RayPipelines::new(device, true)?);
         }
         Ok(())

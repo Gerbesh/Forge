@@ -742,7 +742,7 @@ impl Gpu {
             &device,
             "mesh",
             1024 * 1024,
-            BufferUsages::VERTEX | BufferUsages::COPY_DST,
+            BufferUsages::VERTEX | BufferUsages::COPY_DST | BufferUsages::STORAGE,
         );
         let shadow_map = Image::new(
             &device,
@@ -1013,7 +1013,7 @@ impl Gpu {
                 &self.device,
                 "mesh",
                 len.next_power_of_two(),
-                BufferUsages::VERTEX | BufferUsages::COPY_DST,
+                BufferUsages::VERTEX | BufferUsages::COPY_DST | BufferUsages::STORAGE,
             );
         }
         let count = (triangles.len() / std::mem::size_of::<crate::Vertex>()) as u32;
@@ -1168,7 +1168,7 @@ impl Gpu {
                         &self.device,
                         "static mesh",
                         needed.next_power_of_two(),
-                        BufferUsages::VERTEX | BufferUsages::COPY_DST,
+                        BufferUsages::VERTEX | BufferUsages::COPY_DST | BufferUsages::STORAGE,
                     ),
                     0,
                     0,

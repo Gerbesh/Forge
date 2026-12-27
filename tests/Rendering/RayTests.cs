@@ -46,6 +46,23 @@ static class RayTests
             throw new Exception("Indirect caster mask or stale geometry");
         var blue=Sample(Wall(Vector3.UnitZ));
         if(blue.Z<open.Z+.025f || blue.X!=open.X) throw new Exception("Stale diffuse material");
+        // The visible wall comes from an immutable mesh with a pose. In the
+        // same moving bank, stream a separate caster before the NoShadow bin.
+        // Vary just the palette so no stale position, normal or tint survives.
+        var local=red.Select(v=>new Vertex(v.Position-center,-v.Normal,Vector3.UnitZ,FrameRenderer.TransformBase)).ToArray();
+        var extra=Quad(center+new Vector3(-7,1,0),1,24);
+        r.SetImmutableSceneParts([floor,local],center,.65f);
+        Vector3 Pose(float x, Vector3 tint, bool flip)
+        {
+            var matrix=Matrix4x4.CreateScale(flip ? -1 : 1,1,1)*Matrix4x4.CreateTranslation(center+Vector3.UnitX*x);
+            r.Transforms=new RigidTransform[]{new(matrix,tint,FrameRenderer.NoShadow|23)};
+            return Sample(extra);
+        }
+        if(Pose(0,Vector3.UnitX,false)!=open || Pose(10.08f,Vector3.UnitX,true)!=lit ||
+           Pose(10.08f,new(-1),true)!=blue || Pose(12,Vector3.UnitX,true)!=open)
+            throw new Exception("Stale ray hit position, normal or tint across palette edits");
+        r.Transforms=default;
+        r.SetScene(floor,center,.65f);
         r.RayIndirect=new(1,.5f);
         if(Math.Abs(Sample(red).X-open.X-gain*.5f)>.002f) throw new Exception("Bounce strength not linear");
         r.RayIndirect=new(.02f);

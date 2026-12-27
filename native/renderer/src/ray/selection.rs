@@ -165,8 +165,8 @@ impl Selection {
         };
         for r in ranges {
             let slice = &input.fixed[r.start as usize * TRIANGLE..r.end as usize * TRIANGLE];
-            for tri in slice.as_chunks::<TRIANGLE>().0 {
-                out.append(tri, transforms);
+            for (i, tri) in slice.as_chunks::<TRIANGLE>().0.iter().enumerate() {
+                out.append(tri, transforms, (r.start + i as u32) * 3);
             }
         }
     }
@@ -293,13 +293,13 @@ mod tests {
                         .0
                         .iter()
                         .any(|v| palette(v, data.transforms.len() / 80).is_some());
-                    reference[moving as usize].append(tri, data.transforms);
+                    reference[moving as usize].append(tri, data.transforms, j);
                 }
             }
             for (a, b) in actual.iter().zip(&reference) {
                 for (left, right) in a.bins.iter().zip(&b.bins) {
                     assert_eq!(left.points, right.points, "frame {frame}");
-                    assert_eq!(left.vertices, right.vertices, "frame {frame}");
+                    assert_eq!(left.sources, right.sources, "frame {frame}");
                 }
             }
         }
