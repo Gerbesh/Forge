@@ -222,6 +222,8 @@ internal static class StreamlineChecks
             finally { dlss?.Dispose(); }
             session.Pause();
             CheckScaled(session,r,w,h,focus,offset,projection,hud,guided);
+            if (!interactive && session.CanSwitchWindow)
+                CheckWindows(session,form,r,mesh,focus,offset,guided);
             if (nativeFrames != 89) throw new Exception("Incomplete Streamline reconstruction");
             Console.WriteLine($"Streamline DLSS/DLAA frames {nativeFrames}");
             File.WriteAllText(Path.Combine(output, $"fg-{h}.json"), JsonSerializer.Serialize(frames));
@@ -237,6 +239,82 @@ internal static class StreamlineChecks
             Console.WriteLine("Verified source UI, viewport, motion reset and mode changes.");
         }
         finally { FrameRenderer.Shutdown(); }
+    }
+
+    // Hand the same HWND to the ordinary DX12 presenter between 3D views,
+    // resume with the same DLSS owner, then resize the real swap chain twice.
+    static void CheckWindows(StreamlineSession session,Form form,FrameRenderer r,
+        GeometrySlice mesh,Vector3 focus,Vector3 offset,bool guided)
+    {
+        var menu=new FrameRenderer();
+        menu.SetScene(mesh.Buffer.AsSpan(0,mesh.Count),focus,.3f);
+        using var scaled=session.CreateScaledReconstruction(r);
+        scaled.RayReconstruction=guided;
+        int original=form.ClientSize.Height;
+        var depth=new float[2560*1440];
+        var motion=new Half[2*depth.Length];
+        var centreView=Matrix4x4.CreateLookAt(focus+offset,focus,Vector3.UnitY);
+        var projection=Matrix4x4.CreatePerspectiveFieldOfView(.7f,16f/9,.1f,150);
+        projection.M33=.1f/149.9f;
+        projection.M43=150*projection.M33;
+        r.ReversedZ=true;
+        for(int i=0;i<12;i++)
+        {
+            int alternate=original==1080 ? 1440 : 1080;
+            int h=i is >=4 and <8 ? alternate : original;
+            var view=centreView*Matrix4x4.CreateTranslation(i%2==1 ? .3f : 0,0,0);
+            int w=h*16/9;
+            if (i==2 || i==10)
+            {
+                var last=session.Last;
+                session.BeginFrame();
+                if (i==10) session.BeginRender();
+                session.CancelFrame();
+                if (session.Last!=last) throw new Exception("Cancelled frame changed presentation report");
+                try { session.CancelFrame(); throw new Exception("Cancelled frame twice"); }
+                catch(InvalidOperationException) { }
+                session.SetWindow(0);
+                try { session.BeginFrame(); throw new Exception("Started without a window"); }
+                catch(InvalidOperationException) { }
+                try
+                {
+                    menu.Submit(w,h,view*Matrix4x4.CreateOrthographic(27,27*9f/16,.1f,150));
+                    menu.Present(form.Handle);
+                }
+                finally { FrameRenderer.DetachWindow(); }
+                session.SetWindow(form.Handle);
+            }
+            if(form.ClientSize.Height!=h) form.ClientSize=new(w,h);
+            Application.DoEvents();
+            if(form.ClientSize!=new Size(w,h)) throw new Exception("Unexpected client size");
+            session.BeginFrame();
+            try { session.SetWindow(0); throw new Exception("Switched window during a frame"); }
+            catch(InvalidOperationException) { }
+            session.BeginRender();
+            var size=scaled.Begin(ReconstructionMethod.Dlss,w,h,w*67/100,h*67/100);
+            r.RayCamera=(view,projection);
+            r.Submit(size.Width,size.Height,view*projection);
+            session.PrepareScene(r,view,.1f,150);
+            bool moving=session.HasInterpolationMotion(r);
+            if (moving!=(i%2==1 || i==6))
+                throw new Exception($"Unexpected motion after handoff or resize at {i}: {moving}");
+            r.PresentScaled(w,h,0);
+            session.Present(r,w,h,view,.1f,150,moving);
+            if (session.Last.Status!=0 || r.LastNativeStatus!=NativePassStatus.Applied ||
+                scaled.LastFrame?.Actual!=ReconstructionMethod.Dlss || size.Settings.RayReconstruction!=guided)
+                throw new Exception($"Display switch {i}: {session.Last}, {scaled.LastFrame}");
+            r.CaptureDisplayGeometry(w,h,depth.AsSpan(0,w*h),motion.AsSpan(0,2*w*h));
+            int centre=(h/2)*w+w/2;
+            float z=depth[centre], x=(float)motion[2*centre], y=(float)motion[2*centre+1];
+            // Reversed perspective gives view distance M43 / (z + M33).
+            // Horizontal translation has no Y component even with jitter.
+            float shift=i%2==1 ? -.3f : i==6 ? .3f : 0;
+            float expected=shift*.5f*projection.M11*(z+projection.M33)/projection.M43;
+            if (!(z>0 && z<.02f && Math.Abs(x-expected)<.00002f && Math.Abs(y)<.00002f))
+                throw new Exception($"Unexpected depth or motion at {i}: {z} {x} {y}, expected X {expected}");
+        }
+        session.SetWindow(0);
+        Console.WriteLine("Verified two display handoffs and two full-window resizes with reversed perspective.");
     }
 
     static void CheckScaled(StreamlineSession session,FrameRenderer r,int w,int h,Vector3 focus,

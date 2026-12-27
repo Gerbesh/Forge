@@ -134,7 +134,8 @@ public sealed unsafe class StreamlineSession : IDisposable
     readonly delegate* unmanaged[Cdecl]<nint,Camera*,void> setCamera;
     readonly delegate* unmanaged[Cdecl]<nint,Stats*,void> report;
     readonly delegate* unmanaged[Cdecl]<nint> error;
-    readonly nint display, scene;
+    readonly nint display, scene, windowSwitch, cancel;
+    nint activeWindow;
     readonly ReconstructionModules modules;
     ScaledReconstruction? scaled;
     FrameRenderer? scaledRenderer;
@@ -178,6 +179,8 @@ public sealed unsafe class StreamlineSession : IDisposable
             error = (delegate* unmanaged[Cdecl]<nint>)Get("error");
             display = Get("present");
             NativeLibrary.TryGetExport(module, "forge_streamline_scene", out scene);
+            NativeLibrary.TryGetExport(module, "forge_streamline_window", out windowSwitch);
+            NativeLibrary.TryGetExport(module, "forge_streamline_cancel", out cancel);
             fixed (char* folder = Path.GetDirectoryName(path))
             fixed (byte* id = System.Text.Encoding.ASCII.GetBytes(project.ToString("D") + "\0"))
                 session = start(folder, id);
@@ -220,6 +223,7 @@ public sealed unsafe class StreamlineSession : IDisposable
             throw new InvalidOperationException("Prepare a DX12 renderer before attaching Streamline.");
         try { Check(attach(session, device, window, minimumIntervalUs)); }
         finally { Marshal.Release(device); }
+        activeWindow = window;
         ReadState();
         phase = Phase.Ready;
     }
@@ -254,9 +258,44 @@ public sealed unsafe class StreamlineSession : IDisposable
         scaledRenderer = null;
     }
 
+    /// <summary>True when the module supports releasing or replacing its HWND
+    /// without shutting down the session.</summary>
+    public bool CanSwitchWindow => windowSwitch != 0 && cancel != 0;
+
+    /// <summary>Abandon a frame if the game drops its view during simulation
+    /// or rendering. Ends the open Reflex interval without a Present. Requires
+    /// CanSwitchWindow. Does not release the HWND or undo submitted GPU work.</summary>
+    public void CancelFrame()
+    {
+        Require(phase);
+        if (phase is not (Phase.Simulating or Phase.Rendering))
+            throw new InvalidOperationException("No Streamline frame to cancel.");
+        if (!CanSwitchWindow) throw new NotSupportedException("Update the Streamline adapter to cancel a frame.");
+        Check(((delegate* unmanaged[Cdecl]<nint,uint,int>)cancel)(session, phase == Phase.Rendering ? 1u : 0u));
+        phase = Phase.Ready;
+        previous = 0;
+        scaledRenderer?.ResetMotionHistory();
+    }
+
+    /// <summary>Between frames, pass zero to release the flip chain for a
+    /// different presenter or before destroying its HWND. Pass a live HWND
+    /// to resume. Keep the same device and thread. The next frame starts
+    /// a new camera history. Pause alone retains the flip chain.</summary>
+    public void SetWindow(nint window)
+    {
+        Require(Phase.Ready);
+        if (!CanSwitchWindow) throw new NotSupportedException("Update the Streamline adapter to switch windows.");
+        if (window == activeWindow) return;
+        Check(((delegate* unmanaged[Cdecl]<nint,nint,int>)windowSwitch)(session, window));
+        activeWindow = window;
+        previous = 0;
+        scaledRenderer?.ResetMotionHistory();
+    }
+
     public void BeginFrame()
     {
         Require(Phase.Ready);
+        if (activeWindow == 0) throw new InvalidOperationException("Set a display window before beginning a frame.");
         Check(begin(session));
         phase = Phase.Simulating;
     }
@@ -291,6 +330,16 @@ public sealed unsafe class StreamlineSession : IDisposable
             Reverse = reverse ? 1u : 0u, Ortho = ortho ? 1u : 0u,
             Reset = reset ? 1u : 0u, Sync = VSync ? 1u : 0
         };
+    }
+
+    /// <summary>Optional generation policy for a temporal view. Call after Submit
+    /// and before offscreen resolve. Requires motion and a matching previously
+    /// displayed frame. Set animated for extra world layers with their own motion.</summary>
+    public bool HasInterpolationMotion(FrameRenderer renderer, bool animated=false)
+    {
+        CheckScaled(renderer);
+        return previous != 0 && renderer.DisplayHistory.Previous == previous &&
+            renderer.InterpolationMotion(animated);
     }
 
     /// <summary>Supply scene-resolution constants for Streamline DLSS, DLAA or Ray Reconstruction

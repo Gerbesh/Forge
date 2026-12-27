@@ -202,6 +202,7 @@ struct Session {
 
     void mark(sl::PCLMarker marker) { check(slPCLSetMarker(marker, *token), "slPCLSetMarker"); }
     void begin() {
+        if (!window) throw std::runtime_error("No display window");
         sceneToken = 0;
         check(slGetNewFrameToken(token, nullptr), "slGetNewFrameToken");
         check(slReflexSleep(*token), "slReflexSleep");
@@ -435,6 +436,32 @@ API int forge_streamline_pause(Session* s) {
     return protect([&] {
         if (s->enabled) s->mode(false);
         s->drain();
+    });
+}
+// A scene change can remove the view during simulation. Close only the
+// interval we opened. No Present or fabricated frame markers on cancellation.
+API int forge_streamline_cancel(Session* s, uint32_t rendering) {
+    return protect([&] {
+        if (!s->token) throw std::runtime_error("No Streamline frame to cancel");
+        s->mark(rendering ? sl::PCLMarker::eRenderSubmitEnd : sl::PCLMarker::eSimulationEnd);
+        s->token = nullptr;
+        s->sceneToken = 0;
+    });
+}
+// A paused flip chain still owns its HWND. Give it back to the host without
+// destroying the device, the DLSS viewport or the Reflex session.
+API int forge_streamline_window(Session* s, HWND hwnd) {
+    return protect([&] {
+        if (!s->device || s->token || (hwnd && !IsWindow(hwnd)))
+            throw std::runtime_error("Switch the display window between frames");
+        if (s->enabled) s->mode(false);
+        s->drain();
+        s->swap.Reset();
+        s->window = hwnd;
+        s->configured = false;
+        s->width = s->height = s->viewWidth = s->viewHeight = 0;
+        s->viewX = s->viewY = 0;
+        s->sceneToken = 0;
     });
 }
 API void forge_streamline_report(Session* s, Report* output) { *output = s->report; }
