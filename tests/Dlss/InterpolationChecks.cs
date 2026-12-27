@@ -126,6 +126,51 @@ internal static class InterpolationChecks
                     Save(Path.Combine(output,$"middle-{h}.png"),w,h,extra);
                 }
             }
+
+            // The plane translates ~30 pixels per step. Repeating it on both
+            // swaps would pin it to the current source, not the midpoint.
+            r.ResetMotionHistory();
+            var right=Vector3.Normalize(Vector3.Cross(Vector3.UnitY,offset));
+            var up=Vector3.Normalize(Vector3.Cross(offset,right));
+            OverlayQuad[] layered=[
+                OverlayQuad.World(0,focus,right*2,-up*2,new(1,0,1,1),depthBias:-1).BeforeReconstruction(),
+                quads[0]
+            ];
+            float Centre(byte[] pixels)
+            {
+                Verify(pixels,false);
+                int n=0;
+                long sum=0;
+                for(int y=h/2-36;y<h/2+36;y++)
+                for(int x=w/4;x<w*3/4;x++)
+                {
+                    int j=(w*y+x)*4;
+                    if(pixels[j]>185 && pixels[j+1]<65 && pixels[j+2]>185) { n++; sum+=x; }
+                }
+                Check(n>4800,"Lost world layer");
+                return (float)sum/n;
+            }
+            float previous=0;
+            for (int i=0;i<7;i++)
+            {
+                var target=focus+right*(i*.4f);
+                var view=Matrix4x4.CreateLookAt(target+offset,target,Vector3.UnitY);
+                fsr.SetInterpolationFrame(camera,view,16,false);
+                if(i>1) r.RequestPairCapture();
+                r.Submit(fsr.RenderWidth,fsr.RenderHeight,view*projection);
+                r.PresentScaled(w,h,form.Handle,true,hud,layered,pixelShader:"return a;");
+                r.Capture(real);
+                float current=Centre(real);
+                if (i>1)
+                {
+                    Check(r.TryCapturePair(extra),"Missing world layer capture");
+                    float middle=Centre(extra);
+                    float ratio=(middle-previous)/(current-previous);
+                    Console.WriteLine($"World plane {previous:F1} -> {middle:F1} -> {current:F1}");
+                    Check(previous-current>20 && ratio>.18f && ratio<.82f,"World plane did not interpolate");
+                }
+                previous=current;
+            }
         }
         finally { FrameRenderer.DetachWindow(); FrameRenderer.Shutdown(); }
     }

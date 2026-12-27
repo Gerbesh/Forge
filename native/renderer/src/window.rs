@@ -122,6 +122,8 @@ pub(super) struct Screen {
     world: RenderPipeline,
     temporal: Option<temporal::Reconstruction>,
     displacement: Buffer,
+    world_layer: Option<(Image, Buffer)>,
+    layered_history: bool,
     offset: [f32; 2],
     decals: RenderPipeline,
     hud: Pass,
@@ -406,6 +408,8 @@ impl Screen {
             effect: None,
             world: programs.world.clone(),
             temporal: None,
+            world_layer: None,
+            layered_history: false,
             displacement: buffer(
                 device,
                 "Overlay raster displacement",
@@ -696,11 +700,13 @@ impl Gpu {
                 BufferUsages::STORAGE | BufferUsages::COPY_DST,
             );
         }
-        if f.count > 0 {
-            self.queue.write_buffer(&screen.quads, 0, unsafe {
-                std::slice::from_raw_parts(f.quads, f.count as usize * RECORD)
-            });
-        }
+        let quads = if f.count > 0 {
+            let bytes = unsafe { std::slice::from_raw_parts(f.quads, f.count as usize * RECORD) };
+            self.queue.write_buffer(&screen.quads, 0, bytes);
+            bytes
+        } else {
+            &[]
+        };
         // A preview or grade reload may have replaced the world target.
         screen.view = s.output.texture.create_view(&TextureViewDescriptor {
             format: Some(BGRA),
@@ -725,8 +731,62 @@ impl Gpu {
         let mut generated: Option<TextureView> = None;
         #[cfg(not(any(windows, target_os = "linux")))]
         let generated: Option<TextureView> = None;
+        // Only a prefix of world planes can move ahead of the UI without
+        // changing painter order. Centre.w identifies world planes, Down.w
+        // is the opt-in flag; existing quads have zero in that slot.
+        let planes = if reconstruct {
+            quads
+                .as_chunks::<RECORD>()
+                .0
+                .iter()
+                .take_while(|q| {
+                    f32::from_ne_bytes(q[12..16].try_into().unwrap()) < 0.
+                        && q[44..48] == (-1f32).to_ne_bytes()
+                })
+                .count() as u32
+        } else {
+            0
+        };
+        let bind_planes = |output: &TextureView, shift: &Buffer| {
+            bind(
+                &self.device,
+                &screen.decals,
+                &[
+                    BindingResource::TextureView(&screen.view),
+                    screen.quads.as_entire_binding(),
+                    BindingResource::TextureView(&screen.atlas.view),
+                    BindingResource::Sampler(&s.filter),
+                    self.uniform.as_entire_binding(),
+                    BindingResource::TextureView(&s.depth.view),
+                    BindingResource::TextureView(output),
+                    shift.as_entire_binding(),
+                ],
+            )
+        };
+        if planes > 0
+            && screen
+                .world_layer
+                .as_ref()
+                .is_none_or(|(img, _)| (img.texture.width(), img.texture.height()) != src)
+        {
+            screen.world_layer = Some((
+                Image::new(
+                    &self.device,
+                    "Reconstruction planes",
+                    src.0,
+                    src.1,
+                    BGRA,
+                    TextureUsages::TEXTURE_BINDING
+                        | TextureUsages::COPY_SRC
+                        | TextureUsages::COPY_DST,
+                ),
+                buffer(&self.device, "Zero raster shift", 16, BufferUsages::UNIFORM),
+            ));
+        }
         let mut native = native;
         clock.split(|m| &mut m.setup);
+        #[cfg(any(windows, target_os = "linux"))]
+        let layered_history = screen.layered_history;
         let mut dispatch = |clock: &mut markers::Clock<'_>,
                             encoder: &mut CommandEncoder,
                             writes: &mut Option<RenderPassTimestampWrites<'_>>,
@@ -769,6 +829,8 @@ impl Gpu {
                     let pass = self.native.as_mut().unwrap();
                     let reversed = self.flags & crate::graph::REVERSED_Z != 0;
                     if reconstruct
+                        && planes == 0
+                        && !layered_history
                         && self.present_timing.graph.is_none()
                         && let Some(view) =
                             pass.retained(effect, temporal.unwrap(), src, dst, reversed)
@@ -786,6 +848,36 @@ impl Gpu {
                                 end_of_pass_write_index: None,
                             })
                         });
+                        // Copy the opaque scene so a declined dispatch can fall
+                        // back to TAA and draw the original overlays exactly once.
+                        // Both layers use the same jittered projection and depth.
+                        let (texture, view) = if planes > 0 {
+                            let (layer, zero) = screen.world_layer.as_ref().unwrap();
+                            encoder.copy_texture_to_texture(
+                                texture.as_image_copy(),
+                                layer.texture.as_image_copy(),
+                                texture.size(),
+                            );
+                            let sprites = bind_planes(&screen.view, zero);
+                            let mut draw = encoder.begin_render_pass(&RenderPassDescriptor {
+                                label: Some("World planes before reconstruction"),
+                                color_attachments: &[Some(RenderPassColorAttachment {
+                                    view: &layer.view,
+                                    resolve_target: None,
+                                    ops: Operations {
+                                        load: LoadOp::Load,
+                                        store: StoreOp::Store,
+                                    },
+                                })],
+                                ..Default::default()
+                            });
+                            draw.set_pipeline(&screen.decals);
+                            draw.set_bind_group(0, &sprites, &[]);
+                            draw.draw(0..4, 0..planes);
+                            (&layer.texture, &layer.view)
+                        } else {
+                            (texture, view)
+                        };
                         pass.run(
                             native::Inputs {
                                 device: &self.device,
@@ -833,6 +925,12 @@ impl Gpu {
             )?
         } else {
             None
+        };
+        let first_overlay = if external.is_some() {
+            screen.layered_history = planes > 0;
+            planes
+        } else {
+            0
         };
         let temporal = temporal.filter(|_| external.is_none());
         let temporal_work = temporal.is_some() || screen.temporal.is_some();
@@ -913,20 +1011,7 @@ impl Gpu {
             world_pipe,
             &inputs[..if full_size { 1 } else { 2 }],
         );
-        let sprites = bind(
-            &self.device,
-            &screen.decals,
-            &[
-                BindingResource::TextureView(&screen.view),
-                screen.quads.as_entire_binding(),
-                BindingResource::TextureView(&screen.atlas.view),
-                BindingResource::Sampler(&s.filter),
-                self.uniform.as_entire_binding(),
-                BindingResource::TextureView(&s.depth.view),
-                BindingResource::TextureView(&screen.hud_image.view),
-                screen.displacement.as_entire_binding(),
-            ],
-        );
+        let sprites = bind_planes(&screen.hud_image.view, &screen.displacement);
         // A pair shares the current overlay inputs. Upload each UI plane once.
         let output = if let Some(ref effect) = filter {
             let pipeline = screen.effect.as_ref().unwrap();
@@ -948,10 +1033,10 @@ impl Gpu {
             pass.set_pipeline(world_pipe);
             pass.set_bind_group(0, world, &[]);
             pass.draw(0..3, 0..1);
-            if f.count > 0 {
+            if f.count > first_overlay {
                 pass.set_pipeline(&screen.decals);
                 pass.set_bind_group(0, &sprites, &[]);
-                pass.draw(0..4, 0..f.count);
+                pass.draw(0..4, first_overlay..f.count);
             }
             if !f.hud.is_null() {
                 pass.set_pipeline(&screen.hud.pipeline);

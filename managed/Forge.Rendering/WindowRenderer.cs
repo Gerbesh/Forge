@@ -24,6 +24,16 @@ public enum WarmupPipelines : uint
 public readonly record struct OverlayQuad(Vector4 Centre, Vector4 Across, Vector4 Down,
     Vector4 A, Vector4 B = default, Vector4 C = default, Vector4 D = default)
 {
+    /// <summary>Include this world plane in the native reconstruction input, e.g.
+    /// glass to be interpolated with the scene. Put marked planes first, before
+    /// any screen overlays. Without a native result they use normal compositing.
+    /// Depth and motion still come from the opaque geometry behind the plane.</summary>
+    public OverlayQuad BeforeReconstruction()
+    {
+        if (!(Centre.W<0)) throw new InvalidOperationException("Expected a world plane");
+        return this with { Down=new(Down.X,Down.Y,Down.Z,-1) };
+    }
+
     /// <summary>World-space plane with full edge vectors. The renderer clips and
     /// interpolates UVs in perspective and tests the opaque scene depth.
     /// Depth bias is a distance in world units. A negative value skips the test.</summary>
