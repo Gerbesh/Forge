@@ -17,6 +17,9 @@ pub(crate) use native::NativePass;
 mod canvas;
 #[path = "markers.rs"]
 mod markers;
+#[cfg(all(test, any(windows, target_os = "linux")))]
+#[path = "plane_tests.rs"]
+mod plane_tests;
 #[path = "temporal.rs"]
 mod temporal;
 #[path = "window_filter.rs"]
@@ -177,6 +180,43 @@ pub struct Frame {
     atlas: *const u8,
     atlas_revision: u64,
     hud: *const u8,
+}
+
+// Only an initial run of world planes may move ahead of the UI without
+// changing painter order. Full poses use an adjacent zero-area record, so
+// fallback compositing and older overlay layouts keep the same stride.
+fn plane_prefix(quads: &[u8]) -> Result<(u32, bool, bool), String> {
+    let records = quads.as_chunks::<RECORD>().0;
+    let field = |q: &[u8; RECORD], i: usize| f32::from_ne_bytes(q[i..i + 4].try_into().unwrap());
+    let mut count = 0;
+    let mut mask = false;
+    let mut motion = false;
+    while let Some(q) = records.get(count) {
+        if field(q, 12) >= 0. {
+            break;
+        }
+        let mode = -field(q, 44);
+        if (1.0..=2.0).contains(&mode) {
+            mask |= mode > 1.;
+        } else if (3.0..=4.0).contains(&mode) {
+            mask |= mode > 3.;
+            motion = true;
+        } else if (5.0..=6.0).contains(&mode) {
+            count += 1;
+            if !records
+                .get(count)
+                .is_some_and(|pose| field(pose, 44) == -7. && pose[..44].iter().all(|&b| b == 0))
+            {
+                return Err("Missing previous world plane pose".into());
+            }
+            mask |= mode > 5.;
+            motion = true;
+        } else {
+            break;
+        }
+        count += 1;
+    }
+    Ok((count as u32, mask, motion))
 }
 
 fn layer(device: &Device, module: &ShaderModule, entry: &str) -> RenderPipeline {
@@ -787,28 +827,13 @@ impl Gpu {
         let mut generated: Option<TextureView> = None;
         #[cfg(not(any(windows, target_os = "linux")))]
         let generated: Option<TextureView> = None;
-        // Only a prefix of world planes can move ahead of the UI without
-        // changing painter order. Down.w is -1 minus reactivity (-3 for
-        // tracked translations). HUD records use zero.
-        let mut planes = 0;
-        let mut masked = false;
-        let mut tracked = false;
-        if reconstruct {
-            for q in quads.as_chunks::<RECORD>().0 {
-                let mode = f32::from_ne_bytes(q[44..48].try_into().unwrap());
-                let moving = (-4.0..=-3.0).contains(&mode);
-                if !((moving || (-2.0..=-1.0).contains(&mode))
-                    && f32::from_ne_bytes(q[12..16].try_into().unwrap()) < 0.)
-                {
-                    break;
-                }
-                planes += 1;
-                masked |= mode < -1.;
-                tracked |= moving;
-            }
-        }
-        masked &= native.as_ref().is_some_and(|(b, ..)| *b == Backend::Dx12);
-        tracked &= masked && self.motion.is_some() && self.motion_token != 0;
+        let (planes, mask_requested, motion_requested) = if reconstruct {
+            plane_prefix(quads)?
+        } else {
+            (0, false, false)
+        };
+        let masked = mask_requested && native.as_ref().is_some_and(|(b, ..)| *b == Backend::Dx12);
+        let tracked = motion_requested && self.motion.is_some() && self.motion_token != 0;
         if tracked
             && screen
                 .plane_motion
@@ -822,7 +847,9 @@ impl Gpu {
                     src.0,
                     src.1,
                     TextureFormat::Rgba16Float,
-                    TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                    TextureUsages::TEXTURE_BINDING
+                        | TextureUsages::COPY_DST
+                        | TextureUsages::COPY_SRC,
                 ),
                 Image::new(
                     &self.device,

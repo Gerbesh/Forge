@@ -44,7 +44,7 @@ public readonly record struct OverlayQuad(Vector4 Centre, Vector4 Across, Vector
     /// Supply the world centre from the last submission, using unchanged edge
     /// vectors. D is reserved for tracking and reads as zero in the pixel shader.
     /// Pixels below the opacity threshold retain the opaque motion behind them.
-    /// At and above the threshold, DX12 reconstruction gets the plane's own
+    /// At and above the threshold, external reconstruction gets the plane's own
     /// depth and motion. Omit on spawn or discontinuity.</summary>
     public OverlayQuad TrackTranslation(Vector3 previousCentre,float opacityThreshold=.5f,float reactivity=0)
     {

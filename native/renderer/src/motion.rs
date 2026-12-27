@@ -42,12 +42,8 @@ fn guided_reflection_reports_primary_material_and_world_hit() {
     ];
     let (w, h) = (1920, 1080);
     let frame = Descriptor {
-        clip: Mat4::IDENTITY.to_cols_array(),
-        origin: [0.; 4],
-        models: std::ptr::null(),
-        positions: std::ptr::null(),
-        token: 1,
         debug: 2,
+        ..Descriptor::camera(1, Mat4::IDENTITY, [0.; 4])
     };
     let draw = |gpu: &mut Gpu, frame: &Descriptor| {
         gpu.render(
@@ -118,6 +114,18 @@ fn guided_reflection_reports_primary_material_and_world_hit() {
 }
 
 impl Descriptor {
+    #[cfg(test)]
+    pub(super) fn camera(token: u64, clip: Mat4, origin: [f32; 4]) -> Self {
+        Self {
+            clip: clip.to_cols_array(),
+            origin,
+            models: std::ptr::null(),
+            positions: std::ptr::null(),
+            token,
+            debug: 0,
+        }
+    }
+
     pub(crate) unsafe fn read(
         &self,
         transforms: u32,

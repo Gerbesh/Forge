@@ -37,6 +37,7 @@ internal static class NativePassTests
     public static void Check(int w,int h,string dxLibrary,string vkLibrary)
     {
         TrackedSceneTests.Check(w,h);
+        WorldPlaneTests.Check(w,h);
         CanvasTests.Check(w,h);
         Exercise(w,h,dxLibrary,false);
         Exercise(w,h,vkLibrary,true);

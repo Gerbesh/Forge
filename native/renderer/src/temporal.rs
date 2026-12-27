@@ -4,7 +4,7 @@ use super::*;
 
 #[repr(C)]
 pub struct Frame {
-    current: u64,
+    pub(super) current: u64,
     pub previous: u64,
     pub offset: [f32; 2],
     pub(super) debug: u32,

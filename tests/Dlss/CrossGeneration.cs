@@ -39,6 +39,23 @@ internal static class CrossGeneration
             Math.Abs(right-travel/2)<=1.5f,$"Pan expected {travel:F1}px, got {full}px via {left}px + {right}px");
     }
 
+    // Fit the orientation and length of a translucent rectangle by colour only.
+    static (double Angle,double Width) Bar(byte[] image,int w,int h)
+    {
+        double n=0,xx=0,xy=0,yy=0;
+        for(int y=h/4;y<3*h/4;y++)
+        for(int x=w/4;x<3*w/4;x++)
+        {
+            int k=4*(y*w+x);
+            if(image[k]<155 || image[k+2]<155 || image[k+1]>85)continue;
+            double dx=x+.5-w*.5,dy=h*.5-y-.5;
+            n++;xx+=dx*dx;xy+=dx*dy;yy+=dy*dy;
+        }
+        Check(n>w*h*.01,"Missing bar or application parameter D");
+        double variance=(xx+yy+Math.Sqrt((xx-yy)*(xx-yy)+4*xy*xy))/(2*n);
+        return (Math.Atan2(2*xy,xx-yy)*90/Math.PI, Math.Sqrt(12*variance)*Span/w);
+    }
+
     internal static void Run(string fsr,string root,int h,string output,string dlss,string xess,
         bool expect,bool testGuides,bool legacy)
     {
@@ -154,6 +171,71 @@ internal static class CrossGeneration
             Test(ReconstructionMethod.Xess,67,true);
             Test(ReconstructionMethod.Xess,100,false);
             Test(ReconstructionMethod.Xess,100,false,false);
+            void Spin(ReconstructionMethod method)
+            {
+                view.CrossVendorGeneration=true;
+                view.RayReconstruction=false;
+                r.RayIndirect=default;
+                r.ReversedZ=false;
+                r.ResetMotionHistory();
+                var batch=new WorldPlaneBatch();
+                var clock=Stopwatch.StartNew();
+                var up=Vector3.Normalize(Vector3.Cross(offset,right));
+                var v=Matrix4x4.CreateLookAt(focus+offset,focus,Vector3.UnitY);
+                var lens=Matrix4x4.CreateOrthographic(Span,Span*h/w,.1f,150);
+                var backdrop=OverlayQuad.World(0,focus+offset*.3f,right*30,-up*20,default,
+                    d:new(.06f,.1f,.14f,1),depthBias:-1).BeforeReconstruction();
+                int paired=0;
+                for(int i=0;i<15;)
+                {
+                    if(clock.Elapsed.TotalSeconds>55)throw new TimeoutException("Rotating "+method);
+                    var size=view.Begin(method,w,h,w*67/100,h*67/100);
+                    bool settled=!view.Preparing && !view.GenerationPreparing;
+                    bool shot=settled && i==9;
+                    if(shot)r.RequestPairCapture();
+                    int step=Math.Clamp(i-8,-4,4);
+                    var (s,c)=MathF.SinCos(step*4*MathF.PI/180);
+                    var bar=OverlayQuad.World(1,focus+offset*.5f,
+                        (right*c+up*s)*(7+.4f*step),(right*s-up*c)*1.6f,default,
+                        d:new(.88f,.09f,.88f,.88f),depthBias:-1);
+                    r.Submit(size.Width,size.Height,v*lens);
+                    batch.Begin(r);
+                    batch.Add(backdrop);
+                    batch.Track(17,bar,.5f,.85f);
+                    bool armed=view.SetWindowFrame(camera,v,16,form.Handle,true,layered:true,animated:batch.Animated);
+                    r.PresentScaled(w,h,form.Handle,true,hud,batch.Quads,pixelShader:"return d;");
+                    if(!settled)continue;
+                    bool moved=i is >=5 and <=12;
+                    Check(batch.Animated==moved && armed==moved,$"Plane history {method} {i} {batch.Animated}/{armed} {view.GenerationReason}");
+                    Check(view.LastFrame==new ReconstructionFrame(method,NativePassStatus.Applied),"Lost reconstruction during rotation");
+                    if(!moved)Check(!r.LastIntermediatePresented,"Generated idle frame");
+                    if(r.LastIntermediatePresented)paired++;
+                    if(i==8)r.Capture(prior);
+                    if(shot)
+                    {
+                        r.Capture(source);
+                        Check(r.TryCapturePair(middle),"No intermediate for rotating plane");
+                        var a=Bar(prior,w,h);var b=Bar(middle,w,h);var z=Bar(source,w,h);
+                        Console.WriteLine($"Spin {method} {h} angle {a.Angle:F2}/{b.Angle:F2}/{z.Angle:F2} width {a.Width:F3}/{b.Width:F3}/{z.Width:F3}");
+                        string id=Path.Combine(output,$"Spin-{method}-{h}");
+                        InterpolationChecks.Save(id+"-first.png",w,h,prior);
+                        InterpolationChecks.Save(id+"-middle.png",w,h,middle);
+                        InterpolationChecks.Save(id+"-last.png",w,h,source);
+                        Check(Math.Abs(a.Angle)<.4 && Math.Abs(z.Angle-4)<.4 &&
+                            Math.Abs(b.Angle-2)<.8 && Math.Abs(a.Width-7)<.08 &&
+                            Math.Abs(b.Width-7.2)<.12 && Math.Abs(z.Width-7.4)<.08,
+                            "Incorrect rotation or scale in reconstructed pair");
+                    }
+                    i++;
+                }
+                Check(paired>=6,"Missing rotating frames");
+            }
+            if(expect && !legacy)
+            {
+                Spin(ReconstructionMethod.Dlss);
+                Spin(ReconstructionMethod.Xess);
+                Spin(ReconstructionMethod.Fsr);
+            }
         }
         finally { FrameRenderer.DetachWindow(); FrameRenderer.Shutdown(); }
     }

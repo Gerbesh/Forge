@@ -76,7 +76,7 @@ fn shade_plane(input: Corner) -> vec4f {
                 if(distance(a.xyz/a.w,b.xyz/b.w)>q.across.w*view.origin_scale.w) {discard;}
             }
         }
-        let d=select(q.d,vec4f(0.),q.down.w<=-3.);
+        let d=select(q.d,vec4f(0.),q.down.w<=-3. && q.down.w>=-4.);
         return pixel(u32(-q.centre.w-1.),input.uv,q.a,q.b,q.c,d,sheet,linear_sampler);
     }
     let depth=textureLoad(world_color,coord,0).a;
@@ -93,7 +93,8 @@ struct MaskedPlane {
 fn masked_plane(input: Corner) -> MaskedPlane {
     let c=shade_plane(input);
     let mode=instances[input.index].down.w;
-    let scale=saturate(-mode-select(1.,3.,mode<=-3.));
+    let base=select(select(1.,3.,mode<=-3.),5.,mode<=-5.);
+    let scale=saturate(-mode-base);
     return MaskedPlane(c,saturate(c.a)*scale);
 }
 @fragment fn reactive_plane(input: Corner) -> MaskedPlane {
@@ -111,9 +112,19 @@ struct OldCamera {
     let q=instances[input.index];
     if(q.down.w > -3.) {discard;}
     let c=shade_plane(input);
-    if(!(c.a>0. && c.a>=q.d.w)) {discard;}
+    var old=q.d;
+    var right=q.across.xyz;
+    var down=q.down.xyz;
+    if(q.down.w<=-5.) {
+        let pose=instances[input.index+1u];
+        old=pose.a;
+        right=pose.b.xyz;
+        down=pose.c.xyz;
+    }
+    if(!(c.a>0. && c.a>=old.w)) {discard;}
     let prev=prior.origin_scale;
-    let p=q.d.xyz+(input.uv.x-.5)*q.across.xyz+(input.uv.y-.5)*q.down.xyz;
+    // UV has already been perspective-corrected by the current camera.
+    let p=old.xyz+(input.uv.x-.5)*right+(input.uv.y-.5)*down;
     let h=prior.clip*vec4f((p-prev.xyz)*prev.w,1.);
     if(prev.w>0. && h.w>0. && abs(h.x)<=h.w && abs(h.y)<=h.w && h.z>=0. && h.z<=h.w) {
         let uv=h.xy/h.w*vec2f(.5,-.5)+.5;
