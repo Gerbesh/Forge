@@ -696,6 +696,9 @@ impl Gpu {
         #[cfg(windows)]
         let adapter = ray::dxr_adapter(&instance, &adapter).unwrap_or(adapter);
         let mut features = adapter.features() & Features::TIMESTAMP_QUERY;
+        if !features.is_empty() {
+            features |= adapter.features() & Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
+        }
         if adapter.features().contains(ray::FEATURES) {
             features |= ray::FEATURES;
         }
@@ -742,14 +745,13 @@ impl Gpu {
                 query: device.create_query_set(&QuerySetDescriptor {
                     label: Some("GPU ticks"),
                     ty: QueryType::Timestamp,
-                    // World passes plus two independently timed compositions
-                    // when presenting a generated frame before the real one.
-                    count: ((PASS_COUNT + 2) * 2) as u32,
+                    // Allow detailed timestamps for both views of a pair.
+                    count: present_timing::QUERY_CAPACITY,
                 }),
                 resolve: buffer(
                     &device,
                     "GPU ticks",
-                    256,
+                    u64::from(present_timing::QUERY_CAPACITY) * 8,
                     BufferUsages::QUERY_RESOLVE | BufferUsages::COPY_SRC,
                 ),
             });

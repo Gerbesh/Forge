@@ -46,6 +46,7 @@ internal static class CanvasTests
                 try { r.PresentCanvas(w,h,background,w-vw+1,y,vw,vh,0); throw new Exception("Invalid viewport accepted"); }
                 catch (ArgumentException) {}
             }
+            bool timed=i==1 && r.TryRequestTiming(44);
             r.ProfilePresentation=i<2;
             if (i==0) r.NextPresentationObserver=new(observer,789,0x100000001);
             r.PresentCanvas(w,h,background,x,y,vw,vh,0,revision:i<5?851u:852u,hud:hud);
@@ -74,6 +75,16 @@ internal static class CanvasTests
             _=FrameRenderer.PollQueueIdle();
             r.CaptureCanvas(actual);
             r.Capture(world);
+            if(timed)
+            {
+                Require(FrameRenderer.TryReadScreenTiming(out var ticket,out var direct,out var parts) &&
+                    ticket==44 && direct.Screen>0,"missing canvas GPU sample");
+                if(parts.Available)
+                    Require(parts.Planes==0 && parts.Postprocess>0 &&
+                        Math.Abs(direct.Screen-parts.Reconstruction-parts.Composition)<.00001,
+                        $"canvas GPU intervals {parts} vs {direct.Screen}");
+                Require(!FrameRenderer.TryReadTiming(out _,out _),"consumed screen sample twice");
+            }
             Require(FrameRenderer.PollQueueIdle(),"pending submissions after synchronous readback");
             Require(world[marker]==255 && world[marker+1]==0 && world[marker+2]==255,"HUD was resampled");
             Require(r.TryPickPresented(vw/2,vh/2,out var id) && id==23,"centre pick failed");

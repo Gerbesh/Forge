@@ -223,6 +223,19 @@ fn plane_prefix(quads: &[u8]) -> Result<(u32, bool, bool), String> {
     Ok((count as u32, mask, motion))
 }
 
+// Only the first submitted stage owns the opening timestamp. Later stages
+// may share the same query pair, including a declined external dispatch.
+fn take_start<'a>(
+    writes: &mut Option<RenderPassTimestampWrites<'a>>,
+) -> Option<RenderPassTimestampWrites<'a>> {
+    let w = writes.as_mut()?;
+    Some(RenderPassTimestampWrites {
+        query_set: w.query_set,
+        beginning_of_pass_write_index: Some(w.beginning_of_pass_write_index.take()?),
+        end_of_pass_write_index: None,
+    })
+}
+
 fn layer(device: &Device, module: &ShaderModule, entry: &str) -> RenderPipeline {
     let quad = entry != "overlay";
     let max = BlendComponent {
@@ -836,7 +849,7 @@ impl Gpu {
             ..Default::default()
         });
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        let mut writes = self.present_timing.writes(self.timing.as_ref(), false);
+        let mut writes = self.present_timing.writes(self.timing.as_ref(), 0);
         let offset = temporal.map_or([0.; 2], |t| t.offset);
         if offset != screen.offset {
             let [x, y] = offset;
@@ -953,78 +966,100 @@ impl Gpu {
         }
         // A separate input keeps the opaque graph immutable, even when a
         // native pass declines. Built-in and external TAA share one draw.
-        let draw_planes = |encoder: &mut CommandEncoder| {
-            let (layer, zero) = screen.world_layer.as_ref().unwrap();
-            encoder.copy_texture_to_texture(
-                s.output.texture.as_image_copy(),
-                layer.texture.as_image_copy(),
-                s.output.texture.size(),
-            );
-            if let Some((motion, depth)) = velocities {
-                let pipe = &screen.tracked_decals;
-                let group = bind_planes(pipe, &screen.view, zero, true);
-                for (from, to) in [
-                    (&self.motion.as_ref().unwrap().image, motion),
-                    (&s.depth, depth),
-                ] {
-                    encoder.copy_texture_to_texture(
-                        from.texture.as_image_copy(),
-                        to.texture.as_image_copy(),
-                        from.texture.size(),
+        let encoder_timing = writes.is_some()
+            && self
+                .device
+                .features()
+                .contains(Features::TIMESTAMP_QUERY_INSIDE_ENCODERS);
+        let timed_planes = std::cell::Cell::new(false);
+        let draw_planes =
+            |encoder: &mut CommandEncoder, stamps: &mut Option<RenderPassTimestampWrites<'_>>| {
+                // Include the scene, depth and motion copies when the device can
+                // timestamp transfers. Otherwise begin at the first plane draw.
+                if encoder_timing && let Some(start) = take_start(stamps) {
+                    encoder.write_timestamp(
+                        start.query_set,
+                        start.beginning_of_pass_write_index.unwrap(),
                     );
                 }
-                let mut draw = encoder.begin_render_pass(&RenderPassDescriptor {
-                    label: Some("Tracked world plane motion and depth"),
-                    color_attachments: &[Some(RenderPassColorAttachment {
-                        view: &motion.view,
+                let (layer, zero) = screen.world_layer.as_ref().unwrap();
+                encoder.copy_texture_to_texture(
+                    s.output.texture.as_image_copy(),
+                    layer.texture.as_image_copy(),
+                    s.output.texture.size(),
+                );
+                if let Some((motion, depth)) = velocities {
+                    let pipe = &screen.tracked_decals;
+                    let group = bind_planes(pipe, &screen.view, zero, true);
+                    for (from, to) in [
+                        (&self.motion.as_ref().unwrap().image, motion),
+                        (&s.depth, depth),
+                    ] {
+                        encoder.copy_texture_to_texture(
+                            from.texture.as_image_copy(),
+                            to.texture.as_image_copy(),
+                            from.texture.size(),
+                        );
+                    }
+                    let mut draw = encoder.begin_render_pass(&RenderPassDescriptor {
+                        label: Some("Tracked world plane motion and depth"),
+                        timestamp_writes: take_start(stamps),
+                        color_attachments: &[Some(RenderPassColorAttachment {
+                            view: &motion.view,
+                            resolve_target: None,
+                            ops: Operations {
+                                load: LoadOp::Load,
+                                store: StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                            view: &depth.view,
+                            depth_ops: Some(Operations {
+                                load: LoadOp::Load,
+                                store: StoreOp::Store,
+                            }),
+                            stencil_ops: None,
+                        }),
+                        ..Default::default()
+                    });
+                    draw.set_pipeline(pipe);
+                    draw.set_bind_group(0, &group, &[]);
+                    draw.draw(0..4, 0..planes);
+                }
+                let pipe = if masked {
+                    &screen.reactive_decals
+                } else {
+                    &screen.decals
+                };
+                let sprites = bind_planes(pipe, &screen.view, zero, false);
+                let targets = [
+                    Some(RenderPassColorAttachment {
+                        view: &layer.view,
                         resolve_target: None,
                         ops: Operations {
                             load: LoadOp::Load,
                             store: StoreOp::Store,
                         },
-                    })],
-                    depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
-                        view: &depth.view,
-                        depth_ops: Some(Operations {
-                            load: LoadOp::Load,
-                            store: StoreOp::Store,
-                        }),
-                        stencil_ops: None,
                     }),
+                    mask.and_then(|m| m.attachment(Color::TRANSPARENT)),
+                ];
+                let mut draw = encoder.begin_render_pass(&RenderPassDescriptor {
+                    label: Some("World planes before reconstruction"),
+                    timestamp_writes: take_start(stamps),
+                    color_attachments: &targets[..if masked { 2 } else { 1 }],
                     ..Default::default()
                 });
                 draw.set_pipeline(pipe);
-                draw.set_bind_group(0, &group, &[]);
+                draw.set_bind_group(0, &sprites, &[]);
                 draw.draw(0..4, 0..planes);
-            }
-            let pipe = if masked {
-                &screen.reactive_decals
-            } else {
-                &screen.decals
+                drop(draw);
+                if encoder_timing && let Some(s) = stamps {
+                    encoder.write_timestamp(s.query_set, s.end_of_pass_write_index.unwrap() + 3);
+                    timed_planes.set(true);
+                }
             };
-            let sprites = bind_planes(pipe, &screen.view, zero, false);
-            let targets = [
-                Some(RenderPassColorAttachment {
-                    view: &layer.view,
-                    resolve_target: None,
-                    ops: Operations {
-                        load: LoadOp::Load,
-                        store: StoreOp::Store,
-                    },
-                }),
-                mask.and_then(|m| m.attachment(Color::TRANSPARENT)),
-            ];
-            let mut draw = encoder.begin_render_pass(&RenderPassDescriptor {
-                label: Some("World planes before reconstruction"),
-                color_attachments: &targets[..if masked { 2 } else { 1 }],
-                ..Default::default()
-            });
-            draw.set_pipeline(pipe);
-            draw.set_bind_group(0, &sprites, &[]);
-            draw.draw(0..4, 0..planes);
-        };
         if builtin && planes > 0 && (reconstruct || !reuse_taa) {
-            draw_planes(&mut encoder);
+            draw_planes(&mut encoder, &mut writes);
         }
         let mut native = native;
         clock.split(|m| &mut m.setup);
@@ -1081,19 +1116,9 @@ impl Gpu {
                         effect.status = 4;
                         Some(view)
                     } else if pass.available(wait_us, clock)? {
-                        // A non-retained TAA pass may already have consumed the
-                        // first timestamp. Do not send an empty query descriptor.
-                        let start = writes.as_mut().and_then(|w| {
-                            let index = w.beginning_of_pass_write_index.take()?;
-                            Some(RenderPassTimestampWrites {
-                                query_set: w.query_set,
-                                beginning_of_pass_write_index: Some(index),
-                                end_of_pass_write_index: None,
-                            })
-                        });
                         let (texture, view) = if reconstruct && planes > 0 {
                             if !builtin {
-                                draw_planes(encoder);
+                                draw_planes(encoder, writes);
                             }
                             let (layer, _) = screen.world_layer.as_ref().unwrap();
                             (&layer.texture, &layer.view)
@@ -1121,7 +1146,7 @@ impl Gpu {
                                 reversed,
                                 temporal,
                                 token: self.motion_token,
-                                start,
+                                start: take_start(writes),
                             },
                             effect,
                             &mut generated,
@@ -1178,15 +1203,7 @@ impl Gpu {
                 Some(history.retained(t))
             } else {
                 // Screen timing includes reconstruction, history copies and UI.
-                let start = writes.as_mut().and_then(|w| {
-                    Some(RenderPassTimestampWrites {
-                        query_set: w.query_set,
-                        beginning_of_pass_write_index: Some(
-                            w.beginning_of_pass_write_index.take()?,
-                        ),
-                        end_of_pass_write_index: None,
-                    })
-                });
+                let start = take_start(&mut writes);
                 Some(history.resolve(temporal::Inputs {
                     device: &self.device,
                     queue: &self.queue,
@@ -1254,9 +1271,27 @@ impl Gpu {
         } else {
             &screen.result
         };
+        let layout = super::present_timing::ScreenLayout {
+            detailed: encoder_timing,
+            planes: timed_planes.get(),
+            paired: generated.is_some(),
+        };
         let compose = |encoder: &mut CommandEncoder,
                        world: &BindGroup,
-                       stamps: Option<RenderPassTimestampWrites<'_>>| {
+                       mut stamps: Option<RenderPassTimestampWrites<'_>>,
+                       first: bool| {
+            // Retain the original Screen endpoint. Time postprocessing
+            // separately, excluding readback and the gap between presents.
+            let post = stamps.as_mut().filter(|_| encoder_timing).map(|s| {
+                let end = s.end_of_pass_write_index.unwrap();
+                if first {
+                    if let Some(begin) = s.beginning_of_pass_write_index.take() {
+                        encoder.write_timestamp(s.query_set, begin);
+                    }
+                    encoder.write_timestamp(s.query_set, end + 1);
+                }
+                (s.query_set, end + if first { 2 } else { 1 })
+            });
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some("Screen composite"),
                 color_attachments: &[output.attachment(Color::BLACK)],
@@ -1286,6 +1321,9 @@ impl Gpu {
                     .resolve(encoder, &screen.result);
             }
             screen.composite_canvas(encoder);
+            if let Some((set, index)) = post {
+                encoder.write_timestamp(set, index);
+            }
         };
         let mut snapshot = None;
         let mut intermediate_start = None;
@@ -1295,8 +1333,10 @@ impl Gpu {
                 world_pipe,
                 &[BindingResource::TextureView(&view)],
             );
-            compose(&mut encoder, &target, writes.take());
-            writes = self.present_timing.writes(self.timing.as_ref(), true);
+            compose(&mut encoder, &target, writes.take(), true);
+            writes = self
+                .present_timing
+                .writes(self.timing.as_ref(), layout.first());
             if capture_pair {
                 let src = &screen.display().texture;
                 let image = Image::new(
@@ -1331,7 +1371,7 @@ impl Gpu {
             clock.split(|m| &mut m.present);
             encoder = self.device.create_command_encoder(&Default::default());
         }
-        compose(&mut encoder, &world, writes);
+        compose(&mut encoder, &world, writes, !layout.paired);
         screen.captured_pair = snapshot;
         clock.split(|m| &mut m.compose);
         let swap = match screen.acquire(&mut encoder) {
@@ -1344,12 +1384,9 @@ impl Gpu {
         if swap.is_some() {
             clock.split(|m| &mut m.acquire);
         }
-        let sample = self.present_timing.resolve(
-            &self.device,
-            self.timing.as_ref(),
-            &mut encoder,
-            intermediate_start.is_some(),
-        );
+        let sample =
+            self.present_timing
+                .resolve(&self.device, self.timing.as_ref(), &mut encoder, layout);
         clock.split(|m| &mut m.compose);
         self.queue.submit([encoder.finish()]);
         clock.split(|m| &mut m.submit);
@@ -1377,7 +1414,7 @@ impl Gpu {
             self.native.as_mut().unwrap().commit(self.motion_token);
         }
         if let Some(data) = sample {
-            self.present_timing.map(data);
+            self.present_timing.map(data, layout);
         }
         clock.split(|m| &mut m.compose);
         if let Some(image) = swap {

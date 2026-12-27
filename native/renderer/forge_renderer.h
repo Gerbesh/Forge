@@ -752,6 +752,11 @@ int32_t forge_renderer_poll_timing_v2(uint64_t *ticket, double times[10], double
 /* Optional particle_ms receives two more doubles: update, draw. */
 int32_t forge_renderer_poll_timing_v3(uint64_t *ticket, double times[10], double *cull_ms,
                                      double particle_ms[2]);
+/* Optional screen_ms receives four doubles: pre-reconstruction planes,
+   reconstruction, composition and postprocessing. All -1 if unavailable.
+   The first three sum to times[9]. The fourth excludes the swap wait. */
+int32_t forge_renderer_poll_timing_v4(uint64_t *ticket, double times[10], double *cull_ms,
+                                     double particle_ms[2], double screen_ms[4]);
 void forge_renderer_shutdown(void);
 #ifdef __cplusplus
 }

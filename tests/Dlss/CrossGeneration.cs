@@ -202,6 +202,7 @@ internal static class CrossGeneration
                     batch.Begin(r);
                     batch.Add(backdrop);
                     batch.Track(17,bar,.5f,.85f);
+                    bool timed=shot && r.TryRequestTiming(155);
                     bool armed=view.SetWindowFrame(camera,v,16,form.Handle,true,layered:true,animated:batch.Animated);
                     r.PresentScaled(w,h,form.Handle,true,hud,batch.Quads,pixelShader:"return d;");
                     if(!settled)continue;
@@ -215,6 +216,17 @@ internal static class CrossGeneration
                     {
                         r.Capture(source);
                         Check(r.TryCapturePair(middle),"No intermediate for rotating plane");
+                        if(timed)
+                        {
+                            Check(FrameRenderer.TryReadScreenTiming(out var ticket,out var times,out var phases) &&
+                                ticket==155 && times.Screen>0,"Pair timing missing");
+                            if(phases.Available)
+                                Check(phases.Planes>0 && phases.Reconstruction>0 && phases.Composition>0 &&
+                                    phases.Postprocess>=0 &&
+                                    Math.Abs(times.Screen-phases.Planes-phases.Reconstruction-phases.Composition)<.00001,
+                                    $"Pair timing {phases} disagrees with {times.Screen}");
+                            Console.WriteLine($"Paired {method} {h} {phases}");
+                        }
                         var a=Bar(prior,w,h);var b=Bar(middle,w,h);var z=Bar(source,w,h);
                         Console.WriteLine($"Spin {method} {h} angle {a.Angle:F2}/{b.Angle:F2}/{z.Angle:F2} width {a.Width:F3}/{b.Width:F3}/{z.Width:F3}");
                         string id=Path.Combine(output,$"Spin-{method}-{h}");

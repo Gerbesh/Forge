@@ -27,8 +27,19 @@ internal static class TemporalPlaneTests
         void Draw(int scale, params OverlayQuad[] quads)
         {
             r.Submit(w*scale/100,h*scale/100,camera);
+            bool timed = r.TryRequestTiming(154);
             r.PresentScaled(w,h,0,quads:quads);
             r.Capture(pixels);
+            if(timed)
+            {
+                Require(FrameRenderer.TryReadScreenTiming(out var ticket,out var times,out var detail) &&
+                    ticket==154 && times.Screen>0 && times.Screen<1000,"missing layered screen interval");
+                if(detail.Available)
+                    Require(Math.Abs(detail.Planes+detail.Reconstruction+detail.Composition-times.Screen)<.00001
+                        && detail.Postprocess>=0 && (quads.Length!=0 || detail.Planes==0),
+                        $"invalid screen phases {detail} total {times.Screen}");
+                else Require(detail==new ScreenTiming(-1,-1,-1,-1),"partial timing data");
+            }
         }
         void Accepted(int x, bool expected, string stage)
         {

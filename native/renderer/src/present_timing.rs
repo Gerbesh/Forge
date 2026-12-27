@@ -11,6 +11,7 @@ pub(super) struct Recorder {
 }
 
 struct Sample {
+    layout: ScreenLayout,
     graph: Option<FrameGraph>,
     ticket: u64,
     data: Buffer,
@@ -30,12 +31,12 @@ impl Recorder {
     pub fn writes<'a>(
         &self,
         timing: Option<&'a Timing>,
-        second: bool,
+        offset: u32,
     ) -> Option<RenderPassTimestampWrites<'a>> {
         if self.ticket == 0 {
             return None;
         }
-        let index = 2 * (self.pass_count() + u32::from(second));
+        let index = 2 * self.pass_count() + offset;
         Some(RenderPassTimestampWrites {
             query_set: &timing?.query,
             beginning_of_pass_write_index: Some(index),
@@ -48,13 +49,13 @@ impl Recorder {
         device: &Device,
         timing: Option<&Timing>,
         encoder: &mut CommandEncoder,
-        paired: bool,
+        layout: ScreenLayout,
     ) -> Option<Buffer> {
         if self.ticket == 0 {
             return None;
         }
         let t = timing?;
-        let count = 2 * (self.pass_count() + 1 + u32::from(paired));
+        let count = 2 * self.pass_count() + layout.count();
         let size = u64::from(count) * 8;
         let data = buffer(
             device,
@@ -67,12 +68,13 @@ impl Recorder {
         Some(data)
     }
 
-    pub fn map(&mut self, data: Buffer) {
+    pub fn map(&mut self, data: Buffer, layout: ScreenLayout) {
         let (tx, completion) = mpsc::channel();
         data.slice(..).map_async(MapMode::Read, move |r| {
             let _ = tx.send(r);
         });
         self.pending = Some(Sample {
+            layout,
             graph: self.graph.take(),
             ticket: std::mem::take(&mut self.ticket),
             data,
@@ -81,28 +83,83 @@ impl Recorder {
     }
 }
 
-// Each composition has a separate interval. Between them the queue may be
-// idle waiting for the first swap and acquisition of the second surface.
-fn screen_ms(bytes: &[u8], period: f32) -> f64 {
-    debug_assert!(matches!(bytes.len(), 16 | 32));
-    bytes
-        .as_chunks::<16>()
-        .0
-        .iter()
-        .map(|pair| {
-            let start = u64::from_ne_bytes(pair[..8].try_into().unwrap());
-            let end = u64::from_ne_bytes(pair[8..].try_into().unwrap());
-            end.saturating_sub(start) as f64 * period as f64 / 1e6
-        })
-        .sum()
+// The first two ticks in each interval always measure the cost up to
+// and including HUD. Encoder timestamps optionally split the first
+// interval and measure postprocessing for both views of a pair.
+pub(super) const QUERY_CAPACITY: u32 = 2 * PASS_COUNT as u32 + 8;
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct ScreenLayout {
+    pub detailed: bool,
+    pub planes: bool,
+    pub paired: bool,
+}
+
+impl ScreenLayout {
+    pub fn first(self) -> u32 {
+        if self.detailed {
+            4 + u32::from(self.planes)
+        } else {
+            2
+        }
+    }
+    fn count(self) -> u32 {
+        self.first()
+            + if self.paired {
+                2 + u32::from(self.detailed)
+            } else {
+                0
+            }
+    }
+
+    fn durations(self, bytes: &[u8], period: f32) -> (f64, [f64; 4]) {
+        debug_assert_eq!(bytes.len(), self.count() as usize * 8);
+        let tick = |i: usize| u64::from_ne_bytes(bytes[i * 8..i * 8 + 8].try_into().unwrap());
+        let delta = |a, b| tick(b).saturating_sub(tick(a)) as f64 * period as f64 / 1e6;
+        let next = self.first() as usize;
+        let second = if self.paired {
+            delta(next, next + 1)
+        } else {
+            0.
+        };
+        let screen = delta(0, 1) + second;
+        if !self.detailed {
+            return (screen, [-1.; 4]);
+        }
+        let planes = if self.planes { delta(0, 4) } else { 0. };
+        let resolve = delta(if self.planes { 4 } else { 0 }, 2);
+        let composite = delta(2, 1) + second;
+        let post = delta(1, 3)
+            + if self.paired {
+                delta(next + 1, next + 2)
+            } else {
+                0.
+            };
+        (screen, [planes, resolve, composite, post])
+    }
 }
 
 #[test]
 fn paired_timing_excludes_the_swap_gap() {
     let ticks = [1_000u64, 3_000, 30_003_000, 30_004_000];
     let bytes = bytemuck::cast_slice(&ticks);
-    assert_eq!(screen_ms(&bytes[..16], 500.), 1.);
-    assert_eq!(screen_ms(bytes, 500.), 1.5);
+    let mut layout = ScreenLayout::default();
+    assert_eq!(layout.durations(&bytes[..16], 500.), (1., [-1.; 4]));
+    layout.paired = true;
+    assert_eq!(layout.durations(bytes, 500.), (1.5, [-1.; 4]));
+    // Plane, reconstruction, two HUD passes, two filters. Neither filter
+    // nor the gap before the second swap contributes to legacy Screen.
+    let ticks = [0u64, 6000, 3000, 6400, 1000, 90000, 91000, 91100];
+    let bytes = bytemuck::cast_slice(&ticks);
+    layout.detailed = true;
+    layout.planes = true;
+    assert_eq!(layout.durations(bytes, 1000.), (7., [1., 2., 4., 0.5]));
+    layout.paired = false;
+    layout.planes = false;
+    assert_eq!(
+        layout.durations(&bytes[..32], 1000.),
+        (6., [0., 3., 3., 0.4])
+    );
 }
 
 /// # Safety
@@ -152,6 +209,21 @@ pub unsafe extern "C" fn forge_renderer_poll_timing_v3(
     cull_ms: *mut f64,
     particle_ms: *mut f64,
 ) -> i32 {
+    unsafe {
+        forge_renderer_poll_timing_v4(ticket, times, cull_ms, particle_ms, std::ptr::null_mut())
+    }
+}
+
+/// # Safety
+/// Same outputs as v3. Optional screen_ms points to four more disjoint doubles.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn forge_renderer_poll_timing_v4(
+    ticket: *mut u64,
+    times: *mut f64,
+    cull_ms: *mut f64,
+    particle_ms: *mut f64,
+    screen_ms: *mut f64,
+) -> i32 {
     call(|g| {
         if ticket.is_null() || times.is_null() {
             return Err("Missing GPU timing output".into());
@@ -188,7 +260,11 @@ pub unsafe extern "C" fn forge_renderer_poll_timing_v3(
                 *particle_ms = world[1 + Stage::ParticleUpdate as usize];
                 *particle_ms.add(1) = world[1 + Stage::ParticleDraw as usize];
             }
-            *times.add(9) = screen_ms(&bytes[offset..], period);
+            let (total, detail) = sample.layout.durations(&bytes[offset..], period);
+            *times.add(9) = total;
+            if !screen_ms.is_null() {
+                std::ptr::copy_nonoverlapping(detail.as_ptr(), screen_ms, 4);
+            }
             *ticket = sample.ticket;
         }
         drop(bytes);

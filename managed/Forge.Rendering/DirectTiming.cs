@@ -11,6 +11,17 @@ public readonly record struct DirectTiming(
     double World, double Shadow, double Geometry, double Composite, double BloomExtract,
     double BloomHorizontal, double BloomVertical, double Focus, double Lighting, double Screen);
 
+/// <summary>Detailed GPU times in milliseconds. Planes, Reconstruction and
+/// Composition sum to DirectTiming.Screen. Postprocess measures the optional
+/// screen filter and canvas separately. A pair includes both compositions
+/// without the gap between presents. All fields are -1 when unavailable.</summary>
+[StructLayout(LayoutKind.Sequential)]
+public readonly record struct ScreenTiming(
+    double Planes, double Reconstruction, double Composition, double Postprocess)
+{
+    public bool Available => Planes>=0;
+}
+
 public sealed partial class FrameRenderer
 {
     [DllImport("forge_renderer")] static extern int forge_renderer_request_timing(ulong ticket, out uint accepted);
@@ -18,6 +29,17 @@ public sealed partial class FrameRenderer
 
     [DllImport("forge_renderer")] static extern int forge_renderer_poll_timing_v2(out ulong ticket,
         out DirectTiming times, out double cullMilliseconds);
+
+    [DllImport("forge_renderer")] static extern int forge_renderer_poll_timing_v4(out ulong ticket,
+        out DirectTiming times, nint cull, nint particles, out ScreenTiming screen);
+
+    /// <summary>Consume a timing ticket once. If only pass-level queries are
+    /// available, the aggregate is still returned and screen.Available is false.</summary>
+    public static bool TryReadScreenTiming(out ulong ticket, out DirectTiming timing, out ScreenTiming screen)
+    {
+        CheckWindow(forge_renderer_poll_timing_v4(out ticket, out timing, 0, 0, out screen));
+        return ticket != 0;
+    }
 
     /// <summary>As for TryReadTiming, with separate culling time, -1 if skipped.</summary>
     public static bool TryReadTiming(out ulong ticket, out DirectTiming timing, out double cullMilliseconds)
