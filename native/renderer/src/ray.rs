@@ -1,5 +1,7 @@
 //! Optional inline shadows and reflections. The base shader never requires ray capabilities.
 //! Keep immutable geometry resident, including casters outside the camera frustum.
+#[path = "ray/selection.rs"]
+mod selection;
 use super::*;
 use crate::graph::{NO_DIRECTIONAL_SHADOWS, RAY_POINTS, RAYS, SHADOW_FLAGS};
 
@@ -194,6 +196,15 @@ fn pack_normal(n: Vec3) -> u32 {
     u32::from_le_bytes([v.x as u8, v.y as u8, v.z as u8, 0])
 }
 
+fn bin(id: u32, mirrors: bool) -> Option<usize> {
+    match id >> 30 {
+        0 => Some(0),
+        1 if mirrors => Some(1),
+        2 => Some(2),
+        _ => None,
+    }
+}
+
 #[derive(Default)]
 struct Staging {
     bins: [Batch; 3],
@@ -222,11 +233,8 @@ impl Staging {
         } else {
             0
         };
-        let bin = match id >> 30 {
-            0 => 0,
-            1 if self.mirrors => 1,
-            2 => 2,
-            _ => return,
+        let Some(bin) = bin(id, self.mirrors) else {
+            return;
         };
         let batch = &mut self.bins[bin];
         let visible = self.mirrors && MASKS[bin] & MIRROR != 0;
@@ -265,42 +273,13 @@ impl Staging {
 struct Casters {
     meshes: [[Option<Mesh>; 3]; 2],
     hits: [Option<Buffer>; 2],
-    key: (u64, usize, usize, bool, bool),
-    ranges: Vec<[u32; 2]>,
-    moving: Vec<usize>,
+    selection: selection::Selection,
     stage: Staging,
     dirty: [bool; 2],
     placement: [f32; 4],
 }
 
 impl Casters {
-    fn fixed(&mut self, data: &Input<'_>) {
-        self.moving.clear();
-        let count = data.transforms.len() / 80;
-        let mut add = |start: usize, len: usize| {
-            for offset in (start..start + len).step_by(TRIANGLE) {
-                let t = &data.fixed[offset..][..TRIANGLE];
-                if count != 0
-                    && t.as_chunks::<STRIDE>()
-                        .0
-                        .iter()
-                        .any(|v| palette(v, count).is_some())
-                {
-                    self.moving.push(offset);
-                } else {
-                    self.stage.append(t, &[]);
-                }
-            }
-        };
-        if data.ranges.is_empty() {
-            add(0, data.fixed.len());
-        } else {
-            for &[first, len] in data.ranges {
-                add(first as usize * STRIDE, len as usize * STRIDE);
-            }
-        }
-    }
-
     fn update(&mut self, gpu: &Gpu, bank: usize, immutable: bool) {
         let bins = &self.stage.bins;
         for (mesh, bin) in self.meshes[bank].iter_mut().zip(bins) {
@@ -340,29 +319,13 @@ impl Casters {
 
     fn upload(&mut self, gpu: &Gpu, data: Input<'_>, mirrors: bool) -> bool {
         let flags = gpu.flags & SHADOW_FLAGS != 0;
-        let key = (
-            data.revision,
-            data.fixed.len(),
-            data.transforms.len(),
-            flags,
-            mirrors,
-        );
-        if key != self.key
-            || self.ranges != data.ranges
-            || (data.revision == 0 && !data.fixed.is_empty())
-        {
+        if self.selection.update(&data, flags, mirrors) {
             self.stage.clear(flags, mirrors);
-            self.fixed(&data);
+            self.selection.stage(&mut self.stage, &data, false);
             self.update(gpu, 0, data.revision != 0);
-            self.key = key;
-            self.ranges.clear();
-            self.ranges.extend_from_slice(data.ranges);
         }
         self.stage.clear(flags, mirrors);
-        for &offset in &self.moving {
-            self.stage
-                .append(&data.fixed[offset..][..TRIANGLE], data.transforms);
-        }
+        self.selection.stage(&mut self.stage, &data, true);
         for tri in data.streamed.as_chunks::<TRIANGLE>().0 {
             self.stage.append(tri, data.transforms);
         }

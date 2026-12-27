@@ -198,6 +198,21 @@ static class RayTests
         Require(Visibility(-2)<.01f && Visibility(0)>.99f,"Moving palette");
         Move(-1,FrameRenderer.NoShadow|90);
         Require(Visibility(-2)>.99f && r.Ids.Contains(90u),"Resolved NoShadow ID");
+        // A cutaway actor is visible to the ray pass but absent in color. Only
+        // change its selected range and pose. The floor must stay resident.
+        r.RayAmbient=new(.85f);
+        Move(1,FrameRenderer.ShadowOnly|90);
+        var withActor=r.Pixels.ToArray();
+        r.SetImmutableSceneParts([floor],center,.65f);
+        Draw();
+        Require(Visibility(0)>.99f && !withActor.AsSpan().SequenceEqual(r.Pixels),"Unselected actor still casts");
+        r.SetImmutableSceneParts([floor,palette],center,.65f);
+        Move(1,FrameRenderer.ShadowOnly|90);
+        Require(withActor.AsSpan().SequenceEqual(r.Pixels),"Reactivated caster changed the image");
+        r.SetSceneParts([floor,palette],center,.65f);
+        Draw();
+        Require(withActor.AsSpan().SequenceEqual(r.Pixels),"Cached casters differ from a fresh build");
+        r.RayAmbient=default;
         r.SetRenderSpace(center-Vector3.UnitX,.9f);
         r.GpuCulling=true;
         r.ReversedZ=true;
