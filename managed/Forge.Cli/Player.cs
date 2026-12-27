@@ -109,6 +109,9 @@ internal sealed partial class Player : Form
         {
             clock.Dispose();
             orderPanel.Dispose();
+#if PLAYER
+            ReleaseGraphics();
+#endif
             audio.Dispose();
 #if !PLAYER
             channel?.Dispose();
@@ -146,11 +149,19 @@ internal sealed partial class Player : Form
         if (measuring || sketch != null || sourcePane != null) return;
 #endif
         ReadControllers();
+#if PLAYER
+        if (output!=null && (output.PollGraphics(SceneRect) || output.ReconstructionReady))
+            Invalidate();
+        if (paused) UpdateSamples();
+#endif
         if (paused) return;
         elapsed += Math.Min(.25, seconds) * speed * session.Hz;
         int n = (int)elapsed;
-        if (n == 0) return;
         elapsed -= n;
+#if PLAYER
+        UpdateSamples();
+#endif
+        if (n == 0) return;
         if (seek is long tick)
         {
             if (tick + n >= session.Game.Tick) { ToLive(); paused = true; }
@@ -239,6 +250,14 @@ internal sealed partial class Player : Form
     PointF Local(Point pos) => new((pos.X - ox) / scale, (pos.Y - oy) / scale);
     void ClickAt(Point point)
     {
+#if PLAYER
+        if (GraphicsOpen)
+        {
+            if (graphicsHeader.Contains(Local(point))) ToggleGraphics();
+            else GraphicsAction(output!.Menu!.Layout?.Hit(point.X-graphicsPanel.X,point.Y-graphicsPanel.Y));
+            return;
+        }
+#endif
         if (OrderActionAt(point) is string action)
         {
             if (World.CanApply(action)) Act(new(action));
@@ -252,7 +271,15 @@ internal sealed partial class Player : Form
         }
         if (elements.Any(b => new Rectangle(b.X, b.Y, b.Width, b.Height).Contains(point))) return;
         if (!viewport.Contains(point)) return;
-        uint id = view.Pick(point.X - viewport.Left, point.Y - viewport.Top);
+        uint id;
+#if PLAYER
+        if (output!=null)
+        {
+            if (!output.Pick(point.X-viewport.Left,point.Y-viewport.Top,out id)) return;
+        }
+        else
+#endif
+        id = view.Pick(point.X - viewport.Left, point.Y - viewport.Top);
         if (World.PickAction(id) is Input immediate) { Act(immediate); return; }
         if (id == 0) { selected = World.Info.Actor; Changed(); return; }
         if (selected == World.Info.Cargo && World.PickCell(id) is Cell cell)
@@ -278,6 +305,9 @@ internal sealed partial class Player : Form
             if (e.Button==MouseButtons.Left) BeginRegion(e.Location);
             return;
         }
+#endif
+#if PLAYER
+        if (GraphicsOpen && e.Button!=MouseButtons.Left) return;
 #endif
         if (!World.Flat && e.Button == MouseButtons.Right) { dragging = true; lastMouse = e.Location; Capture = true; }
         if (e.Button == MouseButtons.Left) Guard(() => ClickAt(e.Location));
@@ -327,6 +357,9 @@ internal sealed partial class Player : Form
         if (sourcePane!=null) { SourceWheel(e); return; }
         if (measuring || sketch != null) return;
 #endif
+#if PLAYER
+        if (GraphicsOpen) return;
+#endif
         Wheel(Math.Sign(e.Delta));
         base.OnMouseWheel(e);
     }
@@ -339,6 +372,8 @@ internal sealed partial class Player : Form
             UseDevice(Device.Keyboard);
 #if !PLAYER
             if (SourceKey(e) || RouteKey(e) || RegionKey(e)) return;
+#else
+            if (GraphicsKey(e)) { e.SuppressKeyPress=true; return; }
 #endif
             switch (e.KeyCode)
             {
@@ -386,6 +421,13 @@ internal sealed partial class Player : Form
     protected override void OnPaint(PaintEventArgs e)
     {
         if (ClientSize.Width < 32 || ClientSize.Height < 32) return;
+#if PLAYER
+        if (output!=null)
+        {
+            PaintGraphics();
+            return;
+        }
+#endif
         PaintBoard(e.Graphics, ClientSize.Width, ClientSize.Height);
 #if !PLAYER
         DrawRegion(e.Graphics);

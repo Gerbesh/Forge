@@ -20,6 +20,9 @@ internal sealed partial class Player
 
     void Navigate(UiButtons button)
     {
+#if PLAYER
+        if (GraphicsOpen) { NavigateGraphics(button); return; }
+#endif
         switch (button)
         {
             case UiButtons.Back:
@@ -53,6 +56,9 @@ internal sealed partial class Player
 
     string? OrderActionAt(Point point)
     {
+#if PLAYER
+        if (GraphicsOpen) return null;
+#endif
         if (Design.Panel==null || orderPanel.Layout==null) return null;
         return orderPanel.Layout.Hit(point.X-orderOrigin.X,point.Y-orderOrigin.Y);
     }
@@ -64,6 +70,9 @@ internal sealed partial class Player
         if (sketch is { Dragging:true }) CloseTools();
 #endif
         contact.Cancel();
+#if PLAYER
+        resumeAfterGraphics=false;
+#endif
         controllers.Reset();
         base.OnDeactivate(e);
     }

@@ -23,7 +23,13 @@ internal sealed class GraphicsMenu : IDisposable
     readonly CancellationTokenSource stop=new();
     Task<ReconstructionCatalog>? pending;
     ReconstructionCatalog? catalog;
-    readonly bool ru, hasReflectors, fixedResolution, inspectGuides;
+    readonly bool hasReflectors, fixedResolution, inspectGuides;
+    bool ru;
+    internal void Language(string language)
+    {
+        ru=language=="ru";
+        Layout=null;
+    }
     readonly bool rays=FrameRenderer.SupportsRayShadows;
     bool lightingTab, editing;
     internal GraphicsProfileSlot? Profile { get; }

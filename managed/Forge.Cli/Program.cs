@@ -46,7 +46,7 @@ internal sealed class Args
 #if WINDOWS
 internal static class Program
 {
-    internal static readonly string[] Commands = ["doctor", Reconstruct.Usage, "create NAME [--2d|--3d] [--sample depot|cleanup|orbit|line]", "validate", "run", "actions", "inspect world", "inspect entity ID", "command ACTION [--x X --z Z | --via JSON] [--expected REV] [--id KEY] [--at TICK]", "simulate --ticks N | --days N", "capture [--ui]", "inspect pixel X Y --frame ID", "inspect region X Y WIDTH HEIGHT --frame ID [--limit N]", "snapshot NAME", "fork NAME [--point POINT | --tick N]", "switch NAME", "branches", "replay", "context ID [--code N]", "profile --duration N [--slow-frames N]", "benchmark --render --frames N [--slow-frames N]", "mcp", "build windows --release | --dev"];
+    internal static readonly string[] Commands = ["doctor", Reconstruct.Usage, "create NAME [--2d|--3d] [--sample depot|cleanup|orbit|line]", "validate", "run", "actions", "inspect world", "inspect entity ID", "command ACTION [--x X --z Z | --via JSON] [--expected REV] [--id KEY] [--at TICK]", "simulate --ticks N | --days N", "capture [--ui]", "inspect pixel X Y --frame ID", "inspect region X Y WIDTH HEIGHT --frame ID [--limit N]", "snapshot NAME", "fork NAME [--point POINT | --tick N]", "switch NAME", "branches", "replay", "context ID [--code N]", "profile --duration N [--slow-frames N]", "benchmark --render --frames N [--slow-frames N]", "mcp", "build windows --release [--graphics-menu on --dlss-module DLL --app-id GUID --fsr-module DLL --xess-module DLL --dxc-dir PATH --motion-samples N] | --dev"];
     [STAThread]
     static int Main(string[] args)
     {
@@ -87,6 +87,7 @@ internal static class Program
                 }
                 ApplicationConfiguration.Initialize();
                 using var player = new Player(s, null, p, metrics: collector);
+                if (WindowsGraphics.Open(p,save) is { } graphics) player.EnableGraphics(graphics);
                 Application.Run(player);
                 if (save != null) s.Save(save);
                 metrics?.Save(collector!);
@@ -139,7 +140,7 @@ internal static class Program
                 if (cfg[1] != "windows") throw new NotSupportedException("Only windows-x64 available");
                 if (Directory.Exists(Path.Combine(root, "entities"))) ProjectGraph.Validate(root);
                 p.Design.Validate(p.Create());
-                return Print(p.Package(cfg.Has("dev")));
+                return Print(p.Package(cfg.Has("dev"),WindowsGraphics.Select(p,cfg)));
             }
             Directory.CreateDirectory(state);
             using var writer = new FileStream(Path.Combine(state, "writer.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);

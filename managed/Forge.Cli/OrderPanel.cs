@@ -11,6 +11,7 @@ internal sealed partial class OrderPanel : IDisposable
 {
     readonly UiRenderer renderer=new();
     Bitmap? layer;
+    internal Bitmap Image=>layer ?? throw new InvalidOperationException("Missing panel surface");
     ActionSpec[] previousActions=[];
     (StudioDesign Design,PanelState State,float Scale,string? Focus)? key;
     internal UiLayout Layout { get; private set; } = null!;
@@ -88,6 +89,14 @@ internal sealed partial class OrderPanel : IDisposable
     {
         if (!strict && layer!=null && key==(design,state,scale,focus) && previousActions.SequenceEqual(actions)) return layer;
         var layout=Bind(design,state,scale,actions,design.Text);
+        var result=PaintLayout(layout,focus,strict,layout.Paint("warning"));
+        previousActions=actions.ToArray();
+        key=(design,state,scale,focus);
+        return result;
+    }
+
+    internal unsafe Bitmap PaintLayout(UiLayout layout,string? focus,bool strict=false,int focusColor=0xffb05d)
+    {
         using var glyphs=new Bitmap(layout.Width,layout.Height,PixelFormat.Format32bppArgb);
         using (var g=Graphics.FromImage(glyphs))
         {
@@ -114,14 +123,13 @@ internal sealed partial class OrderPanel : IDisposable
             {
                 if (dst.Stride!=4*layout.Width) throw new InvalidOperationException("Unexpected order panel pitch");
                 renderer.Render(layout,coverage,new Span<byte>((void*)dst.Scan0,layout.Height*dst.Stride),
-                    focus,layout.Paint("warning"));
+                    focus,focusColor);
             }
             finally { next.UnlockBits(dst); }
         }
         catch { next.Dispose(); throw; }
         layer?.Dispose();
-        previousActions=actions.ToArray();
-        key=(design,state,scale,focus);
+        key=null;
         Layout=layout;
         return layer=next;
     }

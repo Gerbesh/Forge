@@ -185,12 +185,12 @@ internal sealed class Project : IDisposable
         }
         return result;
     }
-    public object Package(bool development)
+    public object Package(bool development,Func<string,object>? graphics=null)
     {
         string from = development ? Home : Path.GetFullPath(Path.Combine(Home, "..", "player"));
         string exe = development ? "forge.exe" : "ForgePlayer.exe";
         if (!File.Exists(Path.Combine(from, exe))) throw new FileNotFoundException("Build the player using python tools/build.py --player");
-        return PackageAt(from, exe, development, null);
+        return PackageAt(from, exe, development, null, graphics);
     }
 
     internal object PackageLinux()
@@ -224,7 +224,7 @@ internal sealed class Project : IDisposable
         return PackageAt(from, "ForgePlay", false, files.Keys);
     }
 
-    object PackageAt(string from, string exe, bool development, IEnumerable<string>? linuxFiles)
+    object PackageAt(string from, string exe, bool development, IEnumerable<string>? linuxFiles, Func<string,object>? stageGraphics=null)
     {
         var notices = ReadNotices(from, exe, linuxFiles != null);
         string parent = Path.Combine(Root, "dist", linuxFiles != null ? "linux-x64" : development ? "dev" : "windows-x64");
@@ -250,8 +250,11 @@ internal sealed class Project : IDisposable
             File.WriteAllBytes(Path.Combine(dest, "notices", name), data);
         string noticesSha256 = Wire.Digest(notices["components.json"]);
         if (development) File.WriteAllText(Path.Combine(dest, "Play.cmd"), "@echo off\r\n\"%~dp0forge.exe\" run --project \"%~dp0.\"\r\n");
+        var graphics=stageGraphics?.Invoke(dest);
         var files = Directory.EnumerateFiles(dest, "*", SearchOption.AllDirectories).Count() + 1;
-        var report = new { project = Id, development, contract = Contract, exe, files, noticesSha256 };
+        object report = graphics==null
+            ? new { project = Id, development, contract = Contract, exe, files, noticesSha256 }
+            : new { project = Id, development, contract = Contract, exe, files, noticesSha256, graphics };
         Wire.Atomic(Path.Combine(dest, "build.json"), JsonSerializer.SerializeToUtf8Bytes(report, Wire.Json));
         return new { project = Id, development, contract = Contract, exe = Path.Combine(dest, exe), files };
     }

@@ -43,6 +43,16 @@ internal sealed partial class Player
         scale = Math.Min(w / 1440f, h / 810f); ox = (w - 1440 * scale) / 2; oy = (h - 810 * scale) / 2;
         RectangleF canvas = new(0, 79, 1076, 641);
         var dest = new Rectangle((int)ox, (int)(oy + canvas.Y * scale), (int)(canvas.Width * scale), (int)(canvas.Height * scale));
+#if PLAYER
+        if (output!=null)
+        {
+            viewport=dest;
+            g.CompositingMode=CompositingMode.SourceCopy;
+            g.FillRectangle(Brushes.Transparent,dest);
+            g.CompositingMode=CompositingMode.SourceOver;
+        }
+        else
+#endif
         if (refresh || dest != viewport || readDepth)
         {
             viewport = dest;
@@ -55,7 +65,10 @@ internal sealed partial class Player
 #endif
             refresh = false;
         }
-        view.Draw(g, dest);
+#if PLAYER
+        if (output==null)
+#endif
+            view.Draw(g, dest);
         if (dev && showRoute
 #if !PLAYER
             && sketch==null
@@ -104,6 +117,11 @@ internal sealed partial class Player
         }
         TextAt("FORGE", 69, 18, 21, Ink, true); Panel(166, 22, 1, 25, Line, 0);
         TextAt(World.Info.Name, 190, 17, 20, Ink, true, 160);
+#if PLAYER
+        if (output!=null)
+            Button(Design.Locale=="ru" ? "Графика   F3" : "Graphics   F3",
+                graphicsHeader.X,graphicsHeader.Y,graphicsHeader.Width,graphicsHeader.Height,ToggleGraphics,Slate,Ink,14);
+#endif
         Button(Design.Locale == "ru" ? "EN" : "RU", 1009, 16, 56, 36, CycleLocale);
         Button(T("sound") + "  M", 884, 16, 114, 36, ToggleSound, audio.Enabled ? Slate : Line, audio.Enabled ? Ink : Quiet, 14);
         if (World is IProgressTrack track && (!dev || !showComparison))
@@ -157,6 +175,10 @@ internal sealed partial class Player
             catch (ArgumentException) { }
             return "";
         }
+#if PLAYER
+        if (GraphicsOpen) DrawGraphicsMenu(g);
+        else
+#endif
         if (Design.Panel != null)
             DrawOrder(g,dev,actor,readDepth);
         else
@@ -273,7 +295,17 @@ internal sealed partial class Player
         {
             Panel(120, 126, 830, 46, Deep, 10); TextAt(note, 133, 130, 16, Sun, true, 804, 38, true);
         }
-        else if (!dev) TextAt(T("camera"), 155, 87, 14, Quiet, false, 780, 26);
+        else if (!dev)
+        {
+#if PLAYER
+            if (output!=null)
+            {
+                Panel(145,83,540,35,Deep,8);
+                BoundsOf("camera-hint",145,83,540,35);
+            }
+#endif
+            TextAt(T("camera"), 155, 87, 14, Quiet, false, 780, 26);
+        }
         Panel(19, 720, 1403, 73, Deep, 14);
         Button(paused ? T("play") : T("pause"), 34, 734, 93, 45, Toggle, accent, Deep, 16);
         Button(speed + "×", 136, 734, 57, 45, () => { speed = speed == 1 ? 2 : speed == 2 ? 4 : 1; Invalidate(); });

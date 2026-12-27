@@ -37,6 +37,9 @@ internal sealed partial class Player
             report = next.Design.Report;
         }
         view.Design = Design;
+#if PLAYER
+        output?.ChangeDesign(Design);
+#endif
         focused = null;
         contact.Cancel();
         ToLive();

@@ -17,6 +17,9 @@
     <OutputType>WinExe</OutputType>
     <DefineConstants>$(DefineConstants);PLAYER</DefineConstants>
   </PropertyGroup>
+  <ItemGroup Condition="'$(PlayerOnly)'=='true'">
+    <Compile Include="../Forge.Runner/DirectWindow.cs;../Forge.Runner/GraphicsMenu.cs;../Forge.Runner/GraphicsProfileSlot.cs;../Forge.Runner/ResolutionBudget.cs;../Forge.Runner/StreamlineOutput.cs" Link="Graphics/%(Filename)%(Extension)" />
+  </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="../../samples/depot/localization/*.json;../../samples/depot/ui/order.json;../../samples/depot/materials/lighting.json">
       <LogicalName>Forge.Default.%(Filename)%(Extension)</LogicalName>

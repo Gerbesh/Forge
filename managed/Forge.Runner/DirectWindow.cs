@@ -495,8 +495,9 @@ internal sealed partial class DirectWindow : IDisposable
             confirmed=latency.Report().DriverEnabled==(presentedMode!=ReflexMode.Off);
     }
 
+    internal string MenuKey { get; init; }="F2";
     internal string Title { get; private set; }="";
-    internal void Present(UiRect view,uint gapMicros,FrameTimeline? trace,ulong ticket)
+    internal void Present(UiRect view,uint gapMicros,FrameTimeline? trace,ulong ticket,ReadOnlySpan<byte> hud=default)
     {
         r.ProfilePresentation=trace!=null || queuePolicy!=null;
         double poll=0;
@@ -509,7 +510,7 @@ internal sealed partial class DirectWindow : IDisposable
         r.PairIntervalMicros=gapMicros;
         bool external=stream?.Live!=null;
         r.PresentCanvas(width,height,background,view.X,view.Y,view.Width,view.Height,external ? 0 : handle,
-            sync:!external && sync,revision:revision);
+            sync:!external && sync,revision:revision,hud:hud);
         stream?.Present(r,width,height,viewMatrix,gapMicros!=0);
         trace?.RecordPresentation(r,poll);
         if (LimitQueue) queueLimitedFrames++;
@@ -580,7 +581,7 @@ internal sealed partial class DirectWindow : IDisposable
             Title+=reflectionsActive ? "   /   RT reflections" :
                 coatings.Length==0 ? "   /   No reflective materials" : "   /   Reflections unavailable";
         if (Menu!=null)
-            Title+=Menu.Checking ? "   /   Checking GPU" : Menu.Visible ? "   /   Graphics" : "   /   F2";
+            Title+=Menu.Checking ? "   /   Checking GPU" : Menu.Visible ? "   /   Graphics" : "   /   "+MenuKey;
         if (stream!=null) Title+="   /   "+stream.Title;
         if (r.PresentIntermediates && requested.Method==ReconstructionMethod.Fsr)
             Title+=generator==null ? "   /   FG unavailable" : "   /   FG "+intermediates;
