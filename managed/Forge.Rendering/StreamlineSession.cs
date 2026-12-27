@@ -134,6 +134,9 @@ public sealed unsafe class StreamlineSession : IDisposable
     readonly delegate* unmanaged[Cdecl]<nint,Stats*,void> report;
     readonly delegate* unmanaged[Cdecl]<nint> error;
     readonly nint display, scene;
+    readonly ReconstructionModules modules;
+    ScaledReconstruction? scaled;
+    FrameRenderer? scaledRenderer;
     readonly int thread = Environment.CurrentManagedThreadId;
     nint module, session;
     enum Phase { Started, Ready, Simulating, Rendering, Failed }
@@ -156,6 +159,7 @@ public sealed unsafe class StreamlineSession : IDisposable
             throw new PlatformNotSupportedException("Streamline requires Windows x64.");
         if (project == Guid.Empty) throw new ArgumentException("Missing project ID.", nameof(project));
         path = Path.GetFullPath(path);
+        modules = new(path,project);
         module = NativeLibrary.Load(path);
         try
         {
@@ -219,6 +223,36 @@ public sealed unsafe class StreamlineSession : IDisposable
         phase = Phase.Ready;
     }
 
+    /// <summary>Create one host-scaled view on this attached session. It uses
+    /// the same Streamline module, project and thread as display. Call Begin
+    /// after BeginRender, then PrepareScene after submitting a DLSS frame.
+    /// Disposing the session also closes its view before unloading the module.</summary>
+    public ScaledReconstruction CreateScaledReconstruction(FrameRenderer renderer)
+    {
+        Require(Phase.Ready);
+        ArgumentNullException.ThrowIfNull(renderer);
+        if (scene == 0) throw new NotSupportedException("This Streamline build lacks scene reconstruction.");
+        if (scaled != null) throw new InvalidOperationException("Dispose the previous scaled view first.");
+        scaled = new(renderer, modules, this);
+        scaledRenderer = renderer;
+        return scaled;
+    }
+
+    internal void CheckScaled(FrameRenderer renderer)
+    {
+        Require(Phase.Rendering);
+        if (scaledRenderer != null && renderer != scaledRenderer)
+            throw new InvalidOperationException("Use the renderer bound to this Streamline session.");
+    }
+
+    internal void ReleaseScaled(ScaledReconstruction view)
+    {
+        Require(phase);
+        if (scaled != view) throw new InvalidOperationException("Unexpected scaled view.");
+        scaled = null;
+        scaledRenderer = null;
+    }
+
     public void BeginFrame()
     {
         Require(Phase.Ready);
@@ -263,7 +297,7 @@ public sealed unsafe class StreamlineSession : IDisposable
     /// pass uses its own grid and the same frame token.</summary>
     public void PrepareScene(FrameRenderer renderer, Matrix4x4 view, float near, float far)
     {
-        Require(Phase.Rendering);
+        CheckScaled(renderer);
         if (scene == 0) throw new NotSupportedException("This Streamline build lacks scene reconstruction.");
         var token = renderer.DisplayHistory.Token;
         if (token == 0 || !renderer.TemporalReconstruction)
@@ -278,7 +312,7 @@ public sealed unsafe class StreamlineSession : IDisposable
     public void Present(FrameRenderer renderer, int width, int height, Matrix4x4 view,
         float near, float far, bool enabled, ReadOnlySpan<byte> overlay = default)
     {
-        Require(Phase.Rendering);
+        CheckScaled(renderer);
         if (enabled && (GeneratedFrames == 0 || GeneratedFrames > Last.MaximumGenerated))
             throw new ArgumentOutOfRangeException(nameof(GeneratedFrames));
         if (enabled && VSync && !Last.SupportsVSync)
@@ -312,6 +346,7 @@ public sealed unsafe class StreamlineSession : IDisposable
     {
         if (module == 0) return;
         Require(phase);
+        scaled?.Dispose();
         stop(session);
         NativeLibrary.Free(module);
         module = session = 0;

@@ -66,6 +66,28 @@ output.Present(renderer, width, height, view, near, far, enabled, cursor);
 
 ## DLAA и DLSS Super Resolution в одной сессии с генератором
 
+### Когда игрой задан масштаб
+
+После `output.Attach` создайте один объект `using var scaled = output.CreateScaledReconstruction(renderer)`. Он использует модуль и GUID этой же сессии. Управление разрешением, переключение режима и освобождение выполняются на потоке окна. В этом режиме доступны DLSS, DLAA при ручных 100 %, встроенное TAA и выключение сглаживания. За вывод отвечает Streamline. Оставьте `PresentIntermediates` и `CrossVendorGeneration` выключенными.
+
+```csharp
+output.BeginFrame();
+// Ввод и симуляция
+output.BeginRender();
+var input = scaled.Begin(ReconstructionMethod.Dlss, w, h, renderW, renderH, adaptive);
+renderer.RayCamera = (view, projection);
+renderer.Submit(input.Width, input.Height, view * projection);
+if (input.Settings.Method == ReconstructionMethod.Dlss)
+    output.PrepareScene(renderer, view, near, far);
+renderer.NextDisplayUiQuads = 0;
+renderer.PresentScaled(w, h, 0, hud: panels);
+output.Present(renderer, w, h, view, near, far, enabled);
+```
+
+При наличии трассируемых отражений или непрямого освещения можно задать `scaled.RayReconstruction = true` перед `Begin`. Фактический результат доступен в `scaled.LastFrame`. Проверьте `output.Last.Presented` отдельно для генерации кадров. При закрытии сессии связанный объект масштаба освобождается до выгрузки модуля.
+
+### Явное управление пресетами
+
 После `output.Attach` передайте абсолютный путь к тому же `ForgeStreamline.dll` и тот же GUID в `DlssSession.TryEnable` либо `ReconstructionController.Select`. Загрузку выполняйте на потоке показа, с выключенным `BackgroundDlss`. В этом режиме обе функции используют одну сессию Streamline. Не загружайте дополнительно отдельную библиотеку `ForgeDlss.dll`. Закройте реконструктор перед освобождением сессии вывода.
 
 ```csharp

@@ -201,6 +201,7 @@ internal static class StreamlineChecks
             }
             finally { dlss?.Dispose(); }
             session.Pause();
+            CheckScaled(session,r,w,h,focus,offset,projection,hud,guided);
             if (nativeFrames != 89) throw new Exception("Incomplete Streamline reconstruction");
             Console.WriteLine($"Streamline DLSS/DLAA frames {nativeFrames}");
             File.WriteAllText(Path.Combine(output, $"fg-{h}.json"), JsonSerializer.Serialize(frames));
@@ -216,5 +217,56 @@ internal static class StreamlineChecks
             Console.WriteLine("Verified source UI, viewport, motion reset and mode changes.");
         }
         finally { FrameRenderer.Shutdown(); }
+    }
+
+    static void CheckScaled(StreamlineSession session,FrameRenderer r,int w,int h,Vector3 focus,
+        Vector3 offset,Matrix4x4 projection,byte[] hud,bool guided)
+    {
+        static void Reject(Action call)
+        {
+            try { call(); }
+            catch(InvalidOperationException) { return; }
+            throw new Exception("Invalid Streamline ownership accepted");
+        }
+        using(var scaled=session.CreateScaledReconstruction(r))
+        {
+            Reject(()=>session.CreateScaledReconstruction(new FrameRenderer()));
+            Reject(()=>scaled.Begin(ReconstructionMethod.Dlss,w,h,w,h));
+            Reject(()=>Task.Run(()=>scaled.Dispose()).GetAwaiter().GetResult());
+            scaled.RayReconstruction=guided;
+            r.ResetMotionHistory();
+            for(int i=0;i<16;i++)
+            {
+                session.BeginFrame();
+                Application.DoEvents();
+                session.BeginRender();
+                if(i==0)
+                {
+                    scaled.CrossVendorGeneration=true;
+                    Reject(()=>scaled.Begin(ReconstructionMethod.Dlss,w,h,w,h));
+                    scaled.CrossVendorGeneration=false;
+                }
+                var method=i is 8 or 9 ? ReconstructionMethod.Taa : ReconstructionMethod.Dlss;
+                int percent=i switch { <4=>100, <6=>67, <8=>80, <12=>67, _=>100 };
+                var size=scaled.Begin(method,w,h,w*percent/100,h*percent/100,adaptive:i is >=4 and <8);
+                if (scaled.Preparing || size.Settings.Method!=method ||
+                    (method==ReconstructionMethod.Dlss && (size.Settings.RayReconstruction!=guided ||
+                    (size.Settings.Preset==ReconstructionPreset.Native)!=(percent==100))))
+                    throw new Exception($"Scaled selection failed {i}: {size}, {scaled.Reason}, {scaled.RayFallbackReason}");
+                var view=Matrix4x4.CreateLookAt(focus+offset,focus,Vector3.UnitY);
+                if(guided) r.RayCamera=(view,projection);
+                r.Submit(size.Width,size.Height,view*projection);
+                if(method==ReconstructionMethod.Dlss) session.PrepareScene(r,view,.1f,150);
+                r.NextDisplayUiQuads=0;
+                r.PresentScaled(w,h,0,hud:hud,hudRevision:762);
+                session.Present(r,w,h,view,.1f,150,true);
+                if (session.Last.Status!=0 || scaled.LastFrame?.Actual!=method ||
+                    method==ReconstructionMethod.Dlss && r.LastNativeStatus!=NativePassStatus.Applied)
+                    throw new Exception($"Scaled frame {i}: {session.Last}, {scaled.LastFrame}");
+            }
+            session.Pause();
+        }
+        using var again=session.CreateScaledReconstruction(r);
+        Console.WriteLine($"Scaled {w}x{h}: 16 frames including DLAA, DRS and TAA, guided={guided}");
     }
 }

@@ -6,12 +6,14 @@ public readonly record struct ReconstructionSize(ReconstructionSettings Settings
 /// <summary>One view whose host controls the input resolution. Call Begin between
 /// frames after device preparation. Keep the output aspect for the projection,
 /// Submit at the returned size and PresentScaled at the output size. The host
-/// owns its settings, UI and timing policy. Standalone adapters only.</summary>
+/// owns its settings, UI and timing policy. For Streamline use
+/// StreamlineSession.CreateScaledReconstruction after attaching the window.</summary>
 public sealed class ScaledReconstruction : IDisposable
 {
     readonly FrameRenderer renderer;
     readonly ReconstructionModules modules;
     readonly ReconstructionController controller;
+    readonly StreamlineSession? stream;
     readonly bool previousDynamic;
     bool reversed;
     bool configured, disposed;
@@ -34,9 +36,13 @@ public sealed class ScaledReconstruction : IDisposable
     public string RayFallbackReason { get; private set; }="";
 
     public ScaledReconstruction(FrameRenderer renderer, ReconstructionModules modules)
+        : this(renderer,modules,null) { }
+
+    internal ScaledReconstruction(FrameRenderer renderer, ReconstructionModules modules, StreamlineSession? stream)
     {
         ArgumentNullException.ThrowIfNull(modules);
-        controller=new(renderer) { BackgroundReconstruction=true };
+        this.stream=stream;
+        controller=new(renderer) { BackgroundReconstruction=stream==null };
         this.renderer=renderer;
         this.modules=modules;
         previousDynamic=renderer.DynamicTemporalResolution;
@@ -134,6 +140,14 @@ public sealed class ScaledReconstruction : IDisposable
         int width,int height,bool adaptive=false,ReconstructionCatalog? catalog=null)
     {
         ObjectDisposedException.ThrowIf(disposed,this);
+        if (stream!=null)
+        {
+            stream.CheckScaled(renderer);
+            if (CrossVendorGeneration || renderer.PresentIntermediates)
+                throw new InvalidOperationException("Streamline owns the display chain. Disable paired presentation.");
+            if (method is not (ReconstructionMethod.Off or ReconstructionMethod.Taa or ReconstructionMethod.Dlss))
+                throw new ArgumentException("Expected DLSS, TAA or Off for this Streamline view.",nameof(method));
+        }
         Validate(method,outputWidth,outputHeight,width,height);
         bool depth=renderer.ReversedZ;
         bool resize=controller.OutputWidth!=outputWidth || controller.OutputHeight!=outputHeight || reversed!=depth;
@@ -270,6 +284,7 @@ public sealed class ScaledReconstruction : IDisposable
     public void Dispose()
     {
         if (disposed) return;
+        stream?.ReleaseScaled(this);
         disposed=true;
         renderer.Generator=null;
         controller.Dispose();
