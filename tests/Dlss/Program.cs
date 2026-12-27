@@ -16,6 +16,13 @@ if (args is ["--pair-layers" or "--pair-fallback",var pairLibrary,var projectPat
     return;
 }
 
+if (args is ["--pair-layers" or "--pair-fallback",var generator,var sampleRoot,var crossHeight,
+    var crossOutput,var nvidiaPath,var intelPath])
+{
+    CrossGeneration.Run(generator,sampleRoot,int.Parse(crossHeight),crossOutput,nvidiaPath,intelPath,args[0]=="--pair-layers");
+    return;
+}
+
 if (args is ["--policy"])
 {
     ReconstructionPolicy.Check();

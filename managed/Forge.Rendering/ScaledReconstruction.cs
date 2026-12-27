@@ -17,6 +17,15 @@ public sealed class ScaledReconstruction : IDisposable
     bool configured, disposed;
     ReconstructionSettings? unavailable;
     string guideError="";
+    Task<DisplayPair>? generation;
+    DisplayPair.Size generationSize;
+
+    /// <summary>Load the optional FSR generator alongside standalone DLSS,
+    /// DLAA or XeSS. The integrated FSR path does not need this switch.
+    /// Also set renderer.PresentIntermediates to allow additional swaps.</summary>
+    public bool CrossVendorGeneration { get; set; }
+    public bool GenerationPreparing { get; private set; }
+    public string GenerationReason { get; private set; }="";
 
     /// <summary>Prefer DLSS Ray Reconstruction for fixed scales when Reflectors or RayIndirect
     /// is enabled. Set the unjittered RayCamera before Submit. If the guided feature is
@@ -170,7 +179,10 @@ public sealed class ScaledReconstruction : IDisposable
         Preparing=controller.Preparing;
         Reason=settings.Method!=method ? "No matching preset on this device" : controller.Reason;
         if (controller.Active!=settings.Method)
+        {
+            UpdateGeneration(settings,outputWidth,outputHeight,false);
             return Current=new(new(ReconstructionMethod.Taa),width,height);
+        }
         if (controller.InputRange is { } range)
         {
             var size=Fit(range,width,height);
@@ -179,6 +191,7 @@ public sealed class ScaledReconstruction : IDisposable
             width=controller.RenderWidth;
             height=controller.RenderHeight;
         }
+        UpdateGeneration(settings,outputWidth,outputHeight,true);
         return Current=new(settings,width,height);
     }
 
@@ -186,8 +199,47 @@ public sealed class ScaledReconstruction : IDisposable
     public void SetFrame(FsrCamera camera,float elapsedMilliseconds,float sharpness=0)=>
         controller.SetFrame(camera,elapsedMilliseconds,sharpness);
 
+    void UpdateGeneration(ReconstructionSettings settings,int width,int height,bool active)
+    {
+        renderer.Generator=null;
+        GenerationReason="";
+        GenerationPreparing=false;
+        var size=new DisplayPair.Size(width,height,renderer.ReversedZ);
+        string? path=modules.Library(ReconstructionMethod.Fsr);
+        bool desired=CrossVendorGeneration &&
+            settings.Method is ReconstructionMethod.Dlss or ReconstructionMethod.Xess;
+        if (desired && settings.RayReconstruction)
+        {
+            GenerationReason="Ray reconstruction requires the unpaired guided pass";
+            desired=false;
+        }
+        if (desired && path==null)
+        {
+            GenerationReason="No FSR generation module configured";
+            desired=false;
+        }
+        if (generation!=null && (!desired || size!=generationSize))
+        {
+            // Poll after detaching. Never unload descriptors still in flight.
+            if (!generation.IsCompleted || generation.Result.Used && !FrameRenderer.TryDrainDx12())
+            {
+                GenerationPreparing=desired;
+                return;
+            }
+            generation.Result.Dispose();
+            generation=null;
+        }
+        if (!desired) return;
+        generation??=DisplayPair.Start(path!,generationSize=size);
+        GenerationPreparing=!generation.IsCompleted;
+        if (GenerationPreparing) return;
+        var pair=generation.Result;
+        if (active && pair.Bind(renderer.Dx12Effect)) renderer.Generator=pair;
+        GenerationReason=pair.Reason;
+    }
+
     /// <summary>Available FSR generator for the active configuration.</summary>
-    public string? InterpolationProvider=>controller.InterpolationProvider;
+    public string? InterpolationProvider=>renderer.Generator?.Provider ?? controller.InterpolationProvider;
 
     /// <summary>Call once after Submit and before PresentScaled instead of SetFrame.
     /// Pass the actual window, sync mode and a right-handed view without projection.
@@ -198,10 +250,11 @@ public sealed class ScaledReconstruction : IDisposable
     public bool SetWindowFrame(FsrCamera camera,System.Numerics.Matrix4x4 view,float elapsedMilliseconds,
         nint window,bool sync,bool layered=false,bool animated=false,float sharpness=0)
     {
-        if (Current.Settings.Method==ReconstructionMethod.Fsr &&
+        if ((Current.Settings.Method==ReconstructionMethod.Fsr || renderer.Chained) &&
             renderer.CanPresentPair(window,sync,!layered) && renderer.InterpolationMotion(animated))
         {
-            controller.SetWindowFrame(camera,view,elapsedMilliseconds,sharpness);
+            if (renderer.Chained) renderer.Generator!.Arm(camera,view,elapsedMilliseconds);
+            else controller.SetWindowFrame(camera,view,elapsedMilliseconds,sharpness);
             return true;
         }
         controller.SetFrame(camera,elapsedMilliseconds,sharpness);
@@ -212,7 +265,14 @@ public sealed class ScaledReconstruction : IDisposable
     {
         if (disposed) return;
         disposed=true;
+        renderer.Generator=null;
         controller.Dispose();
+        if (generation!=null)
+        {
+            var pair=generation.GetAwaiter().GetResult();
+            if (pair.Used) FrameRenderer.DrainDx12();
+            pair.Dispose();
+        }
         renderer.DynamicTemporalResolution=previousDynamic;
     }
 }

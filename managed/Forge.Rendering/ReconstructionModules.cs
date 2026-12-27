@@ -68,7 +68,7 @@ public sealed class ReconstructionModules
         this.fsr=fsr;
     }
 
-    string? Library(ReconstructionMethod method)=>method switch {
+    internal string? Library(ReconstructionMethod method)=>method switch {
         ReconstructionMethod.Dlss=>dlss,
         ReconstructionMethod.Fsr=>fsr,
         ReconstructionMethod.Xess=>xess,

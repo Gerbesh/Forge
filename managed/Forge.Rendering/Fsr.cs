@@ -39,7 +39,7 @@ public readonly record struct FsrCamera
 public sealed unsafe partial class FsrSession : ReconstructionSession
 {
     [StructLayout(LayoutKind.Sequential)]
-    struct FrameInfo
+    internal struct FrameInfo
     {
         public float Near, Far, Fov, Meters, DeltaMs, Sharpening;
         public uint Orthographic;
@@ -93,15 +93,20 @@ public sealed unsafe partial class FsrSession : ReconstructionSession
     /// changed. Reset motion history on a camera cut.</summary>
     public void SetFrame(FsrCamera camera,float elapsedMilliseconds,float sharpness = 0)
     {
+        var data=Parameters(camera,elapsedMilliseconds,sharpness);
+        requested=false;
+        frame(Context,&data);
+    }
+
+    internal static FrameInfo Parameters(FsrCamera camera,float elapsedMilliseconds,float sharpness)
+    {
         if (camera.Near <= 0) throw new ArgumentException("Uninitialized camera",nameof(camera));
         if (!(elapsedMilliseconds > 0 && float.IsFinite(elapsedMilliseconds)))
             throw new ArgumentOutOfRangeException(nameof(elapsedMilliseconds));
         if (!(sharpness >= 0 && sharpness <= 1)) throw new ArgumentOutOfRangeException(nameof(sharpness));
-        FrameInfo data = new() {
+        return new() {
             Near=camera.Near, Far=camera.Far, Fov=camera.Fov, Meters=camera.Meters,
             DeltaMs=elapsedMilliseconds, Sharpening=sharpness, Orthographic=camera.Ortho?1u:0u
         };
-        requested=false;
-        frame(Context,&data);
     }
 }

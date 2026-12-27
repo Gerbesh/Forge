@@ -25,7 +25,7 @@ struct Interpolation {
     explicit Interpolation(ffxFunctions& f) : api(f) {}
     ~Interpolation() { if (context) api.DestroyContext(&context,nullptr); }
 
-    bool init(forge::Conversion<true>& source) {
+    bool init(forge::Conversion<true>& source, bool displaySpace=false) {
         backend.header.type=FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_DX12;
         backend.device=source.device;
         version.header.type=FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION_VERSION;
@@ -35,7 +35,8 @@ struct Interpolation {
         desc.header.pNext=&backend.header;
         desc.displaySize={source.width,source.height};
         desc.maxRenderSize={source.maxW,source.maxH};
-        desc.backBufferFormat=FFX_API_SURFACE_FORMAT_R16G16B16A16_FLOAT;
+        desc.backBufferFormat=displaySpace ? FFX_API_SURFACE_FORMAT_R8G8B8A8_UNORM :
+            FFX_API_SURFACE_FORMAT_R16G16B16A16_FLOAT;
         if (source.reversed) desc.flags|=FFX_FRAMEGENERATION_ENABLE_DEPTH_INVERTED;
         auto& state=source.state;
         state.stage=12;
@@ -46,6 +47,7 @@ struct Interpolation {
         state.result=api.Query(&context,&active.header);
         if (state.result!=FFX_API_RETURN_OK || !active.versionName) return false;
         provider=active.versionName;
+        if (displaySpace) return true; // Output goes straight to the paired UAV.
         D3D12_DESCRIPTOR_HEAP_DESC heap{};
         heap.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
         heap.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
@@ -96,7 +98,7 @@ struct Interpolation {
     // Consume a pose only for one source frame. A camera cut, skipped frame,
     // resize or incompatible submission starts a new pair.
     bool record(forge::Conversion<true>& source, const ForgeDx12Frame& frame,
-                const ffxDispatchDescUpscale& input) {
+                const ffxDispatchDescUpscale& input, ID3D12Resource* displayTarget=nullptr) {
         ready=paired=false;
         if (!armed) { previous=0; return true; }
         armed=false;
@@ -145,23 +147,36 @@ struct Interpolation {
             b.Transition={resource,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,before,after};
             list->ResourceBarrier(1,&b);
         };
-        transition(source.result.Get(),forge::write,forge::read);
+        // A separate recorder has already written a display-space RGBA8
+        // source. In the integrated upscaler the two targets are linear FP16.
+        auto* real=displayTarget ? static_cast<ID3D12Resource*>(frame.output) : source.result.Get();
+        auto* generated=displayTarget ? displayTarget : middle.Get();
+        const auto initial=displayTarget ? D3D12_RESOURCE_STATE_RENDER_TARGET : forge::write;
+        transition(real,initial,forge::read);
+        if (displayTarget) transition(generated,initial,forge::write);
         ffxDispatchDescFrameGeneration gen{};
         gen.header.type=FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATION;
         gen.commandList=list;
         gen.frameID=frameId;
         gen.reset=reset;
-        gen.presentColor=ffxApiGetResourceDX12(source.result.Get());
+        gen.presentColor=ffxApiGetResourceDX12(real);
         gen.numGeneratedFrames=1;
-        gen.outputs[0]=ffxApiGetResourceDX12(middle.Get(),FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
+        gen.outputs[0]=ffxApiGetResourceDX12(generated,FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
         gen.generationRect=cfg.generationRect;
-        // The upscaler outputs linear FP16 with reference white at 1.
-        gen.backbufferTransferFunction=FFX_API_BACKBUFFER_TRANSFER_FUNCTION_SCRGB;
+        gen.backbufferTransferFunction=displayTarget ? FFX_API_BACKBUFFER_TRANSFER_FUNCTION_SRGB :
+            FFX_API_BACKBUFFER_TRANSFER_FUNCTION_SCRGB;
         gen.minMaxLuminance[1]=80.f;
         state.stage=15;
         state.result=api.Dispatch(&context,&gen.header);
         if (state.result!=FFX_API_RETURN_OK || gen.numGeneratedFrames>1) return false;
-        transition(source.result.Get(),forge::read,forge::write);
+        transition(real,forge::read,initial);
+        if (displayTarget) {
+            transition(generated,forge::write,initial);
+            paired=!reset && gen.numGeneratedFrames==1;
+            previous=frame.current;
+            state.stage=8;
+            return true;
+        }
         if (pose.capture && !reset && gen.numGeneratedFrames==1) {
             transition(middle.Get(),forge::write,D3D12_RESOURCE_STATE_COPY_SOURCE);
             D3D12_TEXTURE_COPY_LOCATION src{},dst{};

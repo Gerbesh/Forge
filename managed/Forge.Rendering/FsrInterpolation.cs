@@ -6,7 +6,7 @@ namespace Forge;
 public sealed unsafe partial class FsrSession
 {
     [StructLayout(LayoutKind.Sequential)]
-    struct Pose
+    internal struct Pose
     {
         public Vector3 Position, Up, Right, Forward;
         public uint Capture;
@@ -53,17 +53,22 @@ public sealed unsafe partial class FsrSession
     {
         nint context=Context;
         if (!available) throw new NotSupportedException("FSR interpolation unavailable for this configuration");
+        var pose=CameraPose(view,captureIntermediate);
+        SetFrame(camera,elapsedMilliseconds,sharpness);
+        if (setPose(context,&pose)==0) throw new InvalidOperationException("Could not reserve GPU capture");
+        requested=captureIntermediate;
+    }
+
+    internal static Pose CameraPose(Matrix4x4 view,bool captureIntermediate)
+    {
         ValidateView(view);
         if (!Matrix4x4.Invert(view,out var world) || !float.IsFinite(world.Translation.LengthSquared()))
             throw new ArgumentException("Invalid camera transform",nameof(view));
-        Pose pose=new() {
+        return new() {
             Position=world.Translation,Up=new(world.M21,world.M22,world.M23),
             Right=new(world.M11,world.M12,world.M13),Forward=new(-world.M31,-world.M32,-world.M33),
             Capture=captureIntermediate ? 1u : 0u
         };
-        SetFrame(camera,elapsedMilliseconds,sharpness);
-        if (setPose(context,&pose)==0) throw new InvalidOperationException("Could not reserve GPU capture");
-        requested=captureIntermediate;
     }
 
     /// <summary>Blocking capture for tools. Linear RGBA16F at output resolution without UI.

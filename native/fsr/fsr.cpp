@@ -12,6 +12,7 @@
 #include <upscalers/include/ffx_upscale.h>
 #ifdef FORGE_INTERPOLATION
 #include <framegeneration/include/ffx_framegeneration.h>
+#include "flow.h"
 #endif
 #include "../reconstruction/linear_dx12.h"
 
@@ -44,7 +45,7 @@ struct Runtime {
     ffxFunctions api{};
     FrameInfo frame{};
 
-    bool load(const wchar_t* directory) {
+    bool load(const wchar_t* directory, bool upscale=true) {
         const auto open = [&](const wchar_t* name) {
             std::wstring path = std::wstring(directory) + L"\\" + name;
             return LoadLibraryExW(path.c_str(),nullptr,
@@ -52,8 +53,10 @@ struct Runtime {
         };
         // Load AMD DLLs from beside this adapter. The AMD loader reuses
         // an already loaded provider before searching the executable directory.
-        upscaler = open(L"amd_fidelityfx_upscaler_dx12.dll");
-        if (!upscaler) return false;
+        if (upscale) {
+            upscaler = open(L"amd_fidelityfx_upscaler_dx12.dll");
+            if (!upscaler) return false;
+        }
 #ifdef FORGE_INTERPOLATION
         generator = open(L"amd_fidelityfx_framegeneration_dx12.dll");
         // Output interpolation is optional even in a combined distribution.
@@ -274,6 +277,8 @@ EXPORT void forge_fsr_frame(void* context, const FrameInfo* frame) noexcept {
 #endif
 }
 #ifdef FORGE_INTERPOLATION
+#include "display_pair.h"
+
 // Capability marker for hosts that understand the paired presentation ABI.
 EXPORT int32_t forge_fsr_present_pair_v3() noexcept { return 1; }
 EXPORT int32_t forge_fsr_present_pair_v5() noexcept { return 1; }

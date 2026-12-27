@@ -33,6 +33,10 @@ try {
     if ($LASTEXITCODE) { throw 'Input conversion shader failed.' }
     & dxc.exe -T cs_6_0 -E main -O3 -WX -Ges -Qstrip_debug -Qstrip_reflect -Fh resolve.h -Vn kResolve $shader
     if ($LASTEXITCODE) { throw 'Output conversion shader failed.' }
+    if ($Interpolation) {
+        & dxc.exe -T cs_6_0 -E main -D INPUT_PASS -D DEPTH_PASS -D MOTION_ONLY -O3 -WX -Ges -Qstrip_debug -Qstrip_reflect -Fh flow.h -Vn kFlow $shader
+        if ($LASTEXITCODE) { throw 'Motion conversion shader failed.' }
+    }
     & cl.exe /nologo @defines /std:c++17 /O2 /W4 /WX /EHsc /MT /LD "/I$headers" /I. "/external:I$root" /external:W0 (Join-Path $PSScriptRoot 'fsr.cpp') /link /INCREMENTAL:NO /OUT:ForgeFsr.dll
     if ($LASTEXITCODE) { throw 'FSR module build failed.' }
     foreach ($name in $modules) {

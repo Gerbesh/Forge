@@ -104,9 +104,19 @@ public sealed partial class FrameRenderer
         public Extra Data;
     }
 
+    // Keep ownership, statistics and reconfiguration on the original
+    // reconstruction session. Only the submitted callback gains a second stage.
+    internal DisplayPair? Generator;
+    internal bool Chained => Generator!=null && Generator.Upstream==Dx12Effect;
+
     unsafe NativePair Descriptor(NativePass pass)
     {
         LastPairIntervalMicros=0;
+        if (Chained && pass.Version is >=2 and <=5)
+        {
+            pass.Record=Generator!.Record;
+            pass.Context=Generator.Context;
+        }
         if (pass.Version is 3 or 5)
         {
             if (PairIntervalMicros>32000) throw new ArgumentOutOfRangeException(nameof(PairIntervalMicros));
@@ -124,9 +134,9 @@ public sealed partial class FrameRenderer
     public bool LastIntermediatePresented { get; private set; }
 
     internal bool CanPresentPair(nint window,bool sync,bool simple) =>
-        PresentIntermediates && Dx12Effect.SupportsPairs && window!=0 && sync &&
-        (simple || RepeatPairOverlays) && NextPresentationObserver==default &&
-        (!Dx12Effect.DynamicInput || Dx12Effect.SupportsDynamicPairs);
+        PresentIntermediates && window!=0 && sync && (simple || RepeatPairOverlays) &&
+        NextPresentationObserver==default && (Chained || Dx12Effect.SupportsPairs &&
+            (!Dx12Effect.DynamicInput || Dx12Effect.SupportsDynamicPairs));
 
     uint PassVersion(bool reconstruct,nint window,bool sync,bool simple=true)
     {
