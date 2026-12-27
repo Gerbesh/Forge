@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.InteropServices;
 
@@ -82,6 +83,33 @@ public sealed partial class FrameRenderer
     /// 0..32000 microseconds. A nonzero request may delay the real frame.</summary>
     public uint PairIntervalMicros { get; set; }
     public uint LastPairIntervalMicros { get; private set; }
+    /// <summary>Interval requested after deadline adjustment. Zero if no extra swap occurred.</summary>
+    public uint LastPairTargetMicros { get; private set; }
+
+    [DllImport("forge_renderer")]
+    static extern uint forge_renderer_pair_budget();
+    bool? budgetSupported;
+    (long Start,TimeSpan Remaining,uint Minimum)? nextBudget;
+
+    /// <summary>Use the remaining frame time to shorten the next pair gap, down to
+    /// minimumMicros. Call just before Present. Consumed even on a single swap.
+    /// Nonpositive time requests the minimum. Older renderers return false and
+    /// keep the fixed PairIntervalMicros. Does not control display scan-out.</summary>
+    public bool SetNextPairBudget(TimeSpan remaining,uint minimumMicros)
+    {
+        if (minimumMicros>PairIntervalMicros || minimumMicros>32000)
+            throw new ArgumentOutOfRangeException(nameof(minimumMicros));
+        if (remaining>TimeSpan.FromSeconds(1))
+            throw new ArgumentOutOfRangeException(nameof(remaining));
+        if (!budgetSupported.HasValue)
+        {
+            try { budgetSupported=forge_renderer_pair_budget()!=0; }
+            catch (EntryPointNotFoundException) { budgetSupported=false; }
+        }
+        if (!budgetSupported.Value) return false;
+        nextBudget=(Stopwatch.GetTimestamp(),remaining>TimeSpan.Zero?remaining:TimeSpan.Zero,minimumMicros);
+        return true;
+    }
 
     /// <summary>Unjittered world-to-view and view-to-clip for a guided DX12 pass.
     /// Set before Submit. Their product must be the submitted world-space matrix.</summary>
@@ -93,10 +121,14 @@ public sealed partial class FrameRenderer
     {
         [FieldOffset(0)] public uint Target;
         [FieldOffset(4)] public uint Measured;
+        [FieldOffset(8)] public uint Remaining;
+        [FieldOffset(12)] public uint Minimum;
         [FieldOffset(0)] public Matrix4x4 View;
         [FieldOffset(64)] public Matrix4x4 Projection;
         [FieldOffset(128)] public uint GuidedTarget;
         [FieldOffset(132)] public uint GuidedMeasured;
+        [FieldOffset(136)] public uint GuidedRemaining;
+        [FieldOffset(140)] public uint GuidedMinimum;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -113,7 +145,9 @@ public sealed partial class FrameRenderer
 
     unsafe NativePair Descriptor(NativePass pass)
     {
-        LastPairIntervalMicros=0;
+        LastPairIntervalMicros=LastPairTargetMicros=0;
+        var budget=nextBudget;
+        nextBudget=null;
         if (Chained && pass.Version is >=2 and <=7 or 9 or 10)
         {
             pass.Record=Generator!.Record;
@@ -121,14 +155,28 @@ public sealed partial class FrameRenderer
         }
         if (pass.Version is 3 or 5 or 7 or 10 && PairIntervalMicros>32000)
             throw new ArgumentOutOfRangeException(nameof(PairIntervalMicros));
-        if (pass.Version is 3 or 5) pass.Size=(uint)sizeof(NativePass)+8;
+        var descriptor=new NativePair { Pass=pass };
         if (pass.Version is 6 or 7 or 9 or 10)
         {
-            pass.Size=pass.Version is 6 or 9 ? (uint)sizeof(NativePass)+128 : (uint)sizeof(NativePair);
-            return new(){Pass=pass,Data=new(){View=submittedRayCamera.View,
-                Projection=submittedRayCamera.Projection,GuidedTarget=PairIntervalMicros}};
+            descriptor.Pass.Size+=128;
+            descriptor.Data.View=submittedRayCamera.View;
+            descriptor.Data.Projection=submittedRayCamera.Projection;
         }
-        return new(){Pass=pass,Data=new(){Target=PairIntervalMicros}};
+        if (pass.Version is not (3 or 5 or 7 or 10)) return descriptor;
+        bool guided=pass.Version is 7 or 10;
+        descriptor.Pass.Size+=8;
+        if (guided) descriptor.Data.GuidedTarget=PairIntervalMicros;
+        else descriptor.Data.Target=PairIntervalMicros;
+        if (budget is { } b)
+        {
+            if (b.Minimum>PairIntervalMicros)
+                throw new InvalidOperationException("Pair interval changed below the pending minimum.");
+            uint left=(uint)Math.Max(0,(b.Remaining-Stopwatch.GetElapsedTime(b.Start)).TotalMicroseconds);
+            descriptor.Pass.Size+=8;
+            if (guided) (descriptor.Data.GuidedRemaining,descriptor.Data.GuidedMinimum)=(left,b.Minimum);
+            else (descriptor.Data.Remaining,descriptor.Data.Minimum)=(left,b.Minimum);
+        }
+        return descriptor;
     }
 
     /// <summary>True only after an extra swap succeeded for the latest source frame.</summary>
@@ -166,6 +214,8 @@ public sealed partial class FrameRenderer
             _ => 0
         };
         LastIntermediatePresented=!vk && pass.Version is 3 or 5 or 7 or 10 && (uint)pass.Status==5;
+        if (LastIntermediatePresented)
+            LastPairTargetMicros=pass.Version is 7 or 10 ? descriptor.Data.GuidedTarget : descriptor.Data.Target;
         var status=LastIntermediatePresented ? Dx12Status.Applied : pass.Status;
         LastNativeStatus=(NativePassStatus)status;
         if (!vk) LastDx12Status=status;

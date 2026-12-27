@@ -570,6 +570,16 @@ typedef struct {
     uint32_t target_us, measured_us;
 } ForgeDx12GuidedPairEffect;
 uint32_t forge_renderer_paired_guides(void);
+/* Optional presentation deadline for v3/v5/v7/v10. Check support first.
+   Append this suffix to the host pair descriptor and include it in base.size.
+   remaining_us counts from entry to the native presentation call. minimum_us
+   must not exceed target_us. With the suffix only, target_us is in/out and
+   receives the chosen gap after setup if the intermediate was presented.
+   measured_us still reports the actual interval between calls. */
+typedef struct {
+    uint32_t remaining_us, minimum_us;
+} ForgeDx12PairBudget;
+uint32_t forge_renderer_pair_budget(void);
 /* Query before using v9 or v10. The recorder must also opt in. */
 uint32_t forge_renderer_dynamic_guides(void);
 int32_t forge_renderer_present_dx12(const ForgeWindowFrame *frame,

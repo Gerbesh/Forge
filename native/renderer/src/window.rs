@@ -54,6 +54,56 @@ struct RayEffect {
     camera: [f32; 32],
 }
 
+// Only the host descriptor has this optional suffix. The vendor receives
+// the same versioned GPU resources with or without a frame deadline.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct PairBudget {
+    remaining_us: u32,
+    minimum_us: u32,
+}
+
+impl PairBudget {
+    fn interval(self, target: u32, elapsed: std::time::Duration) -> u32 {
+        std::time::Duration::from_micros(self.remaining_us.into())
+            .saturating_sub(elapsed)
+            .as_micros()
+            .clamp(self.minimum_us.into(), target.into()) as u32
+    }
+}
+
+#[test]
+fn pair_budget_accounts_for_setup_without_squeezing_late_presents() {
+    use std::time::Duration;
+    let budget = PairBudget {
+        remaining_us: 10_000,
+        minimum_us: 4_000,
+    };
+    let schedule = |elapsed| budget.interval(8_000, Duration::from_micros(elapsed));
+    assert_eq!(schedule(100), 8_000);
+    assert_eq!(schedule(3_300), 6_700);
+    assert_eq!(schedule(9_000), 4_000);
+    assert_eq!(schedule(1_000_000), 4_000);
+    assert_eq!(
+        PairBudget {
+            remaining_us: 0,
+            minimum_us: 0
+        }
+        .interval(0, Duration::ZERO),
+        0
+    );
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn forge_renderer_pair_budget() -> u32 {
+    1
+}
+
+struct PairSchedule<'a> {
+    timing: &'a mut PairTiming,
+    budget: Option<(PairBudget, std::time::Instant)>,
+}
+
 type NativeRequest<'a> = (Backend, u32, &'a mut NativeEffect, Option<&'a [f32; 32]>);
 
 #[repr(C)]
@@ -689,7 +739,7 @@ impl Gpu {
         source_size: Option<(u32, u32)>,
         temporal: Option<&temporal::Frame>,
         native: Option<NativeRequest<'_>>,
-        timing: Option<&mut PairTiming>,
+        timing: Option<PairSchedule<'_>>,
         canvas: Option<&canvas::CanvasFrame>,
         observer: Option<&markers::Observer>,
         mut clock: markers::Clock<'_>,
@@ -1431,7 +1481,11 @@ impl Gpu {
         }
         clock.split(|m| &mut m.compose);
         if let Some(image) = swap {
-            if let (Some(start), Some(pair)) = (intermediate_start, timing) {
+            if let (Some(start), Some(schedule)) = (intermediate_start, timing) {
+                let pair = schedule.timing;
+                if let Some((budget, entered)) = schedule.budget {
+                    pair.target_us = budget.interval(pair.target_us, start.duration_since(entered));
+                }
                 // Both command buffers have already gone to the GPU. Account for
                 // time spent in the first Present and acquiring the next image.
                 let gap = std::time::Duration::from_micros(pair.target_us.into());
@@ -1840,6 +1894,31 @@ unsafe fn present_native(
     observer: Option<&markers::Observer>,
     mut clock: markers::Clock<'_>,
 ) -> i32 {
+    let mut budget = None;
+    if let Some(e) = unsafe { effect.as_ref() }.filter(|e| e.paired()) {
+        let base_len = if matches!(e.version, 7 | 10) {
+            size_of::<GuidedPairEffect>()
+        } else {
+            size_of::<PairEffect>()
+        };
+        if e.size as usize == base_len + size_of::<PairBudget>() {
+            // SAFETY: the C caller provided a complete descriptor of this
+            // size. Copy the suffix before borrowing its prefix exclusively.
+            let extra = unsafe {
+                effect
+                    .cast::<u8>()
+                    .add(base_len)
+                    .cast::<PairBudget>()
+                    .read()
+            };
+            budget = Some((extra, std::time::Instant::now()));
+        }
+    }
+    let tail = if budget.is_some() {
+        size_of::<PairBudget>()
+    } else {
+        0
+    };
     call(|gpu| unsafe {
         clock.split(|m| &mut m.lock);
         let mut camera = None;
@@ -1868,13 +1947,16 @@ unsafe fn present_native(
             Some(e)
                 if matches!(e.version, 7 | 10)
                     && backend == Backend::Dx12
-                    && e.size as usize == size_of::<GuidedPairEffect>() =>
+                    && e.size as usize == size_of::<GuidedPairEffect>() + tail =>
             {
                 let pair = &mut *effect.cast::<GuidedPairEffect>();
                 camera = Some(&pair.guided.camera);
                 (Some(&mut pair.guided.base), Some(&mut pair.timing))
             }
-            Some(e) if matches!(e.version, 3 | 5) && e.size as usize == size_of::<PairEffect>() => {
+            Some(e)
+                if matches!(e.version, 3 | 5)
+                    && e.size as usize == size_of::<PairEffect>() + tail =>
+            {
                 let pair = &mut *effect.cast::<PairEffect>();
                 (Some(&mut pair.base), Some(&mut pair.timing))
             }
@@ -1887,8 +1969,12 @@ unsafe fn present_native(
             if pair.target_us > 32000 {
                 return Err("Pair interval exceeds 32000 microseconds".into());
             }
+            if budget.is_some_and(|(b, _)| b.minimum_us > pair.target_us) {
+                return Err("Pair minimum exceeds requested interval".into());
+            }
             pair.measured_us = 0;
         }
+        let timing = timing.map(|timing| PairSchedule { timing, budget });
         if wait_us > 8000 {
             return Err("Native slot wait exceeds 8000 microseconds".into());
         }

@@ -85,7 +85,10 @@ internal static class CrossGeneration
                 view.CrossVendorGeneration=enabled;
                 view.RayReconstruction=guided;
                 r.RayIndirect=guided ? new(2.4f) : default;
-                r.PairIntervalMicros=guided ? 1500u : 0;
+                r.PairIntervalMicros=1500;
+                try { r.SetNextPairBudget(TimeSpan.Zero,1501); throw new Exception("Invalid minimum"); }
+                catch (ArgumentOutOfRangeException) { }
+                int late=0;
                 bool available=expect && enabled && !(guided && (legacy || fixedOnly && dynamic));
                 var clock=Stopwatch.StartNew();
                 int pairs=0,accepted=0;
@@ -131,6 +134,12 @@ internal static class CrossGeneration
                     OverlayQuad[] planes=i is >=4 and <=6 or 10 ?
                         [OverlayQuad.World(0,spot,right,-Vector3.UnitY,new(.4f,.12f,0,.4f),depthBias:-1)
                             .TrackTranslation(spot,.3f,1)] : [];
+                    // A missed deadline must consume only this presentation's budget,
+                    // including a camera cut and an unsynchronized single swap.
+                    bool expired=i is 3 or 5 or 8 or 9 or 11;
+                    bool scheduled=(expired || i==6) && r.SetNextPairBudget(
+                        expired ? TimeSpan.Zero : TimeSpan.FromSeconds(1),450);
+                    if (available && expired && !fixedOnly && !legacy) Check(scheduled,"No pair budget support");
                     r.PresentScaled(w,h,form.Handle,sync,hud,planes,pixelShader:"return a;");
                     if(!settled)continue;
                     Check(view.LastFrame==new ReconstructionFrame(method,NativePassStatus.Applied),
@@ -140,9 +149,11 @@ internal static class CrossGeneration
                     if(r.LastIntermediatePresented)
                     {
                         pairs++;
-                        Check(r.LastPairIntervalMicros>=r.PairIntervalMicros,"Missing pair timing");
+                        uint requested=scheduled && expired ? 450u : r.PairIntervalMicros;
+                        if(requested==450) late++;
+                        Check(r.LastPairTargetMicros==requested && r.LastPairIntervalMicros>=requested,"Incorrect pair timing");
                     }
-                    else Check(r.LastPairIntervalMicros==0,"Stale pair timing");
+                    else Check(r.LastPairIntervalMicros==0 && r.LastPairTargetMicros==0,"Stale pair timing");
                     if(!available || i is 8 or 9)
                         Check(!armed && !r.LastIntermediatePresented,"Unexpected swap");
                     if(i==5 && available)r.Capture(prior);
@@ -167,6 +178,8 @@ internal static class CrossGeneration
                     i++;
                 }
                 Check(available ? pairs>=7 : pairs==0,$"Expected pairs for {method}, got {pairs}");
+                if(available && !fixedOnly && !legacy)Check(late>=2,"Missing late frame coverage");
+                r.PairIntervalMicros=0;
                 Console.WriteLine($"{method} {percent}%, reverse={r.ReversedZ} guided={guided} real={accepted} pairs={pairs} {view.InterpolationProvider} {view.GenerationReason}");
             }
             Test(ReconstructionMethod.Dlss,67,true);
