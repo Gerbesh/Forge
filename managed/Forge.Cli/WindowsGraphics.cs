@@ -12,6 +12,7 @@ internal static class WindowsGraphics
     sealed record Provider(string Name,string[] Files,string? Optional=null);
     static readonly Provider[] providers=[
         new("dlss",["ForgeDlss.dll","nvngx_dlss.dll"],"nvngx_dlssd.dll"),
+        new("vulkan-dlss",["ForgeDlssVulkan.dll","nvngx_dlss.dll"],"nvngx_dlssd.dll"),
         new("fsr",["ForgeFsr.dll","amd_fidelityfx_loader_dx12.dll","amd_fidelityfx_upscaler_dx12.dll"],
             "amd_fidelityfx_framegeneration_dx12.dll"),
         new("xess",["ForgeXess.dll","libxess.dll"]),
@@ -19,6 +20,9 @@ internal static class WindowsGraphics
     ];
 
     static string DirectoryFor(string root,Provider p)=>Path.Combine(root,"runtimes","graphics",p.Name);
+    // Both NVIDIA bridges ship identically named companions. Preserve the
+    // original manifest keys for existing DX12 packages.
+    static string Key(Provider p,string file)=>p.Name=="vulkan-dlss" ? p.Name+"/"+file : file;
     static string Digest(string file)
     {
         using var stream=File.OpenRead(file);
@@ -31,9 +35,10 @@ internal static class WindowsGraphics
         if (args.Get("graphics-menu") is not (null or "on" or "off"))
             throw new ArgumentException("Expected --graphics-menu on|off");
         bool enabled=args.Get("graphics-menu")=="on";
+        bool nvidia=args.Has("dlss-module") || args.Has("vulkan-dlss-module");
         if (!enabled)
         {
-            if (args.Has("dlss-module") || args.Has("app-id") || args.Has("xess-module") ||
+            if (nvidia || args.Has("app-id") || args.Has("xess-module") ||
                 args.Has("fsr-module") || args.Has("dxc-dir") || args.Has("motion-samples"))
                 throw new ArgumentException("Enable --graphics-menu on to package graphics modules");
             return null;
@@ -45,9 +50,9 @@ internal static class WindowsGraphics
         if (samples is <1 or >8 || samples>1 && game is not ISampledScene)
             throw new ArgumentException("Expected 1..8 motion samples and ISampledScene for intermediate poses");
         Guid app=default;
-        if (args.Has("app-id")!=args.Has("dlss-module") ||
-            args.Has("dlss-module") && (!Guid.TryParse(args.Get("app-id"),out app) || app==Guid.Empty))
-            throw new ArgumentException("Expected --dlss-module and a stable --app-id GUID together");
+        if (args.Has("app-id")!=nvidia ||
+            nvidia && (!Guid.TryParse(args.Get("app-id"),out app) || app==Guid.Empty))
+            throw new ArgumentException("Specify a stable --app-id GUID with --dlss-module or --vulkan-dlss-module");
         var plan=new List<(Provider Provider,string File,string Source)>();
         foreach (var p in providers)
         {
@@ -75,7 +80,7 @@ internal static class WindowsGraphics
                 Directory.CreateDirectory(dir);
                 string dest=Path.Combine(dir,file);
                 File.Copy(source,dest);
-                files.Add(file,Digest(dest));
+                files.Add(Key(provider,file),Digest(dest));
             }
             return new Package(app,samples,files);
         };
@@ -89,8 +94,9 @@ internal static class WindowsGraphics
             foreach (string name in provider.Files.Append(provider.Optional).OfType<string>())
             {
                 string file=Path.Combine(dir,name);
-                if (name==provider.Optional && !package.Files.ContainsKey(name) && !File.Exists(file)) continue;
-                if (!package.Files.TryGetValue(name,out var expected) ||
+                string key=Key(provider,name);
+                if (name==provider.Optional && !package.Files.ContainsKey(key) && !File.Exists(file)) continue;
+                if (!package.Files.TryGetValue(key,out var expected) ||
                     (File.GetAttributes(file) & FileAttributes.ReparsePoint)!=0 || Digest(file)!=expected)
                     return false;
             }
@@ -99,7 +105,8 @@ internal static class WindowsGraphics
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
 
-    internal sealed record Options(Args Args,bool PreferDx12);
+    internal sealed record Options(Args Args,string? PreferredBackend,
+        Func<GraphicsBackend,ReconstructionModules> Modules);
 
     internal static Options? Open(Project project,string? save)
     {
@@ -121,7 +128,8 @@ internal static class WindowsGraphics
         string data=save!=null ? Path.GetDirectoryName(save)! :
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Forge","games",Check.Id(project.Id));
         options.AddRange(["--graphics-profile",Path.Combine(data,"graphics")]);
-        bool dx12=false;
+        var modules=new Dictionary<string,string>();
+        bool compiler=false;
         foreach (var p in providers)
         {
             if (!Complete(p,package)) continue;
@@ -133,19 +141,29 @@ internal static class WindowsGraphics
                     NativeLibrary.TryLoad(Path.Combine(dir,"dxcompiler.dll"),out _))
                 {
                     Environment.SetEnvironmentVariable("WGPU_DX12_COMPILER","dxc");
-                    dx12=true;
+                    compiler=true;
                 }
                 continue;
             }
-            if (p.Name=="dlss")
-            {
-                if (package.AppId==Guid.Empty) continue;
-                options.AddRange(["--app-id",package.AppId.ToString()]);
-            }
-            options.AddRange(["--"+p.Name+"-module",Path.Combine(dir,p.Files[0])]);
-            dx12=true;
+            if (package.AppId==Guid.Empty && p.Name is "dlss" or "vulkan-dlss") continue;
+            modules.Add(p.Name,Path.Combine(dir,p.Files[0]));
         }
-        return new(new Args(options.ToArray()),dx12 && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WGPU_BACKEND")));
+
+        // Bind only after wgpu has chosen a device, including a fallback.
+        ReconstructionModules Resolve(GraphicsBackend backend)=>backend switch {
+            GraphicsBackend.Vulkan=>new(modules.GetValueOrDefault("vulkan-dlss"),package.AppId),
+            GraphicsBackend.Dx12=>new(modules.GetValueOrDefault("dlss"),package.AppId,
+                modules.GetValueOrDefault("xess"),modules.GetValueOrDefault("fsr")),
+            _=>new()
+        };
+        string? preferred=null;
+        if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WGPU_BACKEND")))
+        {
+            if (modules.Keys.Any(name=>name!="vulkan-dlss")) preferred="dx12";
+            else if (modules.ContainsKey("vulkan-dlss")) preferred="vulkan";
+            else if (compiler) preferred="dx12";
+        }
+        return new(new Args(options.ToArray()),preferred,Resolve);
     }
 #endif
 }

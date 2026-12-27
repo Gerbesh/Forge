@@ -14,7 +14,7 @@ from isolated_player import Desktop, require
 from window_player_test import ROOT, check_png, wait
 
 
-def package(work, guided, modules, dxc):
+def package(work, guided, modules, dxc, vulkan):
     cli = ROOT / "out/cli/forge.exe"
     project = work / "canal"
     flags = ["--project", project, "--release", "--graphics-menu", "on"]
@@ -27,9 +27,17 @@ def package(work, guided, modules, dxc):
     run("create", project, "--sample", "line")
     run("build", "windows", *flags, "--motion-samples", "9", reject=True)
     flags += ["--motion-samples", "3"]
+    app_id = "2585d5c9-cccb-4c8d-81ab-6e6871ad544a"
+    if vulkan:
+        run("build", "windows", *flags, "--vulkan-dlss-module", vulkan, reject=True)
+        run("build", "windows", *flags, "--dlss-module", vulkan, "--app-id", app_id, reject=True)
     if guided:
         run("build", "windows", *flags, "--dlss-module", guided, reject=True)
-        flags += ["--dlss-module", guided, "--app-id", "2585d5c9-cccb-4c8d-81ab-6e6871ad544a"]
+        flags += ["--dlss-module", guided]
+    if vulkan:
+        flags += ["--vulkan-dlss-module", vulkan]
+    if guided or vulkan:
+        flags += ["--app-id", app_id]
     if modules:
         flags += ["--fsr-module", modules / "fsr/ForgeFsr.dll", "--xess-module", modules / "xess/ForgeXess.dll"]
     if dxc:
@@ -38,6 +46,10 @@ def package(work, guided, modules, dxc):
     assert player.is_relative_to(project.resolve() / "dist")
     info = json.loads((player / "build.json").read_bytes())
     assert not info["development"] and info["graphics"]["files"] is not None
+    files = info["graphics"]["files"]
+    for dll in ("nvngx_dlss.dll", "nvngx_dlssd.dll"):
+        assert (dll in files) == bool(guided)
+        assert ("vulkan-dlss/" + dll in files) == bool(vulkan)
     assert info["files"] == sum(f.is_file() for f in player.rglob("*"))
     assert not any((player / f).exists() for f in ["SDL2.dll", "SDL2_ttf.dll", "forge.exe", "code"])
     assert str(work) not in json.dumps(info)
@@ -57,7 +69,7 @@ def package(work, guided, modules, dxc):
     return dest / "ForgePlayer.exe", save
 
 
-def exercise(work, executable, save, size, stage, guided, modules):
+def exercise(work, executable, save, size, stage, guided, modules, backend):
     width, height = map(int, size.split("x"))
     settings = save / "graphics/forge-graphics.v1.json"
     screens = save / "graphics/screens"
@@ -101,13 +113,23 @@ def exercise(work, executable, save, size, stage, guided, modules):
         def capture(tag):
             seen = set(screens.glob("*.json"))
             key(123, 88)
-            path = wait(lambda: next(iter(set(screens.glob("*.json")) - seen), None), timeout=12)
+            def saved():
+                assert window() == hwnd
+                return next(iter(set(screens.glob("*.json")) - seen), None)
+
+            path = wait(saved, timeout=32)
             image = path.with_suffix(".png")
             check_png(image, width, height)
             for item in (path, image):
                 shutil.copyfile(item, work / (stage + "-" + tag + item.suffix))
             result = json.loads(path.read_bytes())
             assert (result["width"], result["height"]) == (width, height)
+            menu = result["reconstruction"]["graphics"]
+            if backend:
+                assert menu["backend"] == backend and f" / {backend} / " in result["device"], result["device"]
+            if menu["backend"] == "Vulkan" and menu["options"]:
+                assert all(o["state"] == "NotConfigured" for o in menu["options"]
+                           if o["method"] in ("Fsr", "Xess"))
             print(tag, result["device"], result["tick"], result["reconstruction"]["label"], flush=True)
             return result
 
@@ -156,7 +178,7 @@ def exercise(work, executable, save, size, stage, guided, modules):
             time.sleep(.4)
             assert capture("still")["tick"] == paused["tick"]
             key(27, 1)
-        elif stage == "missing":
+        elif stage.startswith("missing"):
             expect("/   TAA ")
             key(114, 61)
             expect("/   Graphics")
@@ -169,7 +191,17 @@ def exercise(work, executable, save, size, stage, guided, modules):
             d = restored["reconstruction"]
             assert restored["tick"] > 0 and d["graphics"]["profile"]["restored"]
             assert not d["graphics"]["profile"]["adjusted"] and d["graphics"]["profile"]["writes"] == 0
-            if modules:
+            if backend == "Vulkan":
+                assert d["guidedFrames"] > 0
+                key(114, 61)
+                expect("/   Graphics")
+                capture("image")
+                for x, name in [(1140, "DLAA RR"), (1320, "DLSS Quality RR")]:
+                    click(x, 430)
+                    click(1320, 668)
+                    expect(name)
+                    assert capture(name.split()[0])["reconstruction"]["guidedFrames"] > 0
+            elif modules:
                 key(114, 61)
                 expect("/   Graphics")
                 for x, name in [(1250, "FSR Quality"), (1360, "XeSS Quality")]:
@@ -183,27 +215,39 @@ def exercise(work, executable, save, size, stage, guided, modules):
         assert (save / "play.json").exists()
 
 
-def run(work, guided, modules, dxc):
-    exe, save = package(work, guided, modules, dxc)
-    exercise(work, exe, save, "1920x1080", "first", guided, modules)
-    if guided:
+def run(work, guided, modules, dxc, vulkan):
+    exe, save = package(work, guided, modules, dxc, vulkan)
+    if guided or vulkan:
+        os.environ.pop("WGPU_BACKEND", None)
+    backend = "Dx12" if guided else "Vulkan" if vulkan else None
+    exercise(work, exe, save, "1920x1080", "first", guided or vulkan, modules, backend)
+    for api, provider in [("Dx12", "dlss"), ("Vulkan", "vulkan-dlss")]:
+        if not (guided if api == "Dx12" else vulkan):
+            continue
+        os.environ["WGPU_BACKEND"] = api.lower()
         profile = save / "graphics/forge-graphics.v1.json"
         original = profile.read_bytes()
-        plugin = exe.parent / "runtimes/graphics/dlss/ForgeDlss.dll"
-        # Test only this disposable package. A changed module must be skipped.
+        # The two companions share a filename. Only the damaged group must fail.
+        plugin = exe.parent / "runtimes/graphics" / provider / "nvngx_dlssd.dll"
         data = plugin.read_bytes()
         try:
             plugin.write_bytes(data + b"changed")
-            exercise(work, exe, save, "2560x1440", "missing", guided, modules)
+            exercise(work, exe, save, "2560x1440", "missing-" + provider, True, None, api)
             assert profile.read_bytes() == original
+            if guided and vulkan and api == "Dx12":
+                os.environ["WGPU_BACKEND"] = "vulkan"
+                exercise(work, exe, save, "2560x1440", "vulkan", True, None, "Vulkan")
         finally:
             plugin.write_bytes(data)
-    exercise(work, exe, save, "2560x1440", "second", guided, modules)
+    if backend:
+        os.environ["WGPU_BACKEND"] = backend.lower()
+    exercise(work, exe, save, "2560x1440", "second", guided or vulkan, modules, backend)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--guided", type=Path)
+    parser.add_argument("--vulkan-guided", type=Path)
     parser.add_argument("--modules", type=Path)
     parser.add_argument("--dxc-dir", type=Path)
     parser.add_argument("--output", type=Path)
@@ -218,4 +262,5 @@ if __name__ == "__main__":
         a.output.mkdir(parents=True, exist_ok=False)
     with tempfile.TemporaryDirectory(prefix="Forge Windows ") as temp:
         run(a.output.resolve() if a.output else Path(temp), a.guided.resolve() if a.guided else None,
-            a.modules.resolve() if a.modules else None, a.dxc_dir.resolve() if a.dxc_dir else None)
+            a.modules.resolve() if a.modules else None, a.dxc_dir.resolve() if a.dxc_dir else None,
+            a.vulkan_guided.resolve() if a.vulkan_guided else None)

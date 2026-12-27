@@ -59,14 +59,15 @@ internal sealed class GraphicsMenu : IDisposable
         return true;
     }
 
-    internal GraphicsMenu(Args args,Guid project,string language,bool hasReflectors)
+    internal GraphicsMenu(Args args,Guid project,string language,bool hasReflectors,
+        ReconstructionModules? prepared=null)
     {
         string? File(string id)=>args.Get(id) is string s ? Path.GetFullPath(s) : null;
-        Modules=new(File("dlss-module"),project,File("xess-module"),File("fsr-module"));
+        Modules=prepared??new(File("dlss-module"),project,File("xess-module"),File("fsr-module"));
         ru=language=="ru";
         this.hasReflectors=hasReflectors;
         fixedResolution=!args.Has("gpu-budget-ms");
-        inspectGuides=hasReflectors && args.Has("dlss-module");
+        inspectGuides=hasReflectors && Modules.HasDlss;
         if (args.Get("graphics-profile") is string directory) Profile=new(directory);
     }
 
@@ -262,7 +263,10 @@ internal sealed class GraphicsMenu : IDisposable
                 ? T("Tested at","Проверено при")+$"   {catalog.OutputWidth} × {catalog.OutputHeight}" :
             T("Available modes","Доступно режимов")+"   "+catalog.Options.Count(o=>o.Available && !o.Settings.RayReconstruction)+" / "+catalog.Options.Count(o=>!o.Settings.RayReconstruction);
         var notice=editing ? null : Profile?.Notice(ru);
-        var adapter=FrameRenderer.Device.Split(" / ")[0];
+        string api=FrameRenderer.Backend switch {
+            GraphicsBackend.Dx12=>"DX12", GraphicsBackend.Vulkan=>"Vulkan", GraphicsBackend.Metal=>"Metal", _=>""
+        };
+        var adapter=(api.Length==0 ? "" : api+" · ")+FrameRenderer.Device.Split(" / ")[0];
         if (adapter.Length>36) adapter=adapter[..34]+"…";
         UiNode presetGrid()
         {
@@ -347,7 +351,7 @@ internal sealed class GraphicsMenu : IDisposable
         if (!Layout.Focus.Contains(Focus)) Focus=Layout.Focus.First();
     }
 
-    internal object Report()=>new {checks,edits,checking=Checking,profile=Profile?.Report(),width=catalog?.OutputWidth,
+    internal object Report()=>new {backend=FrameRenderer.Backend.ToString(),checks,edits,checking=Checking,profile=Profile?.Report(),width=catalog?.OutputWidth,
         height=catalog?.OutputHeight,rays,hasReflectors,fixedResolution,
         guided=catalog?.Options.Where(o=>o.Settings.RayReconstruction).Select(o=>new {
             preset=o.Settings.Preset.ToString(),state=o.Availability.ToString(),o.Reason}),

@@ -18,25 +18,29 @@ out/cli/forge.exe build windows --project canal --release --graphics-menu on --m
 
 ## Дополнительные модули
 
-Встроенные TAA и выключенное сглаживание доступны без внешних модулей. Для DLSS, FSR и XeSS подготовьте [совместимые адаптеры и библиотеки](../Forge.Rendering/README.md#выбор-сглаживания-и-реконструкции). Включайте только нужные параметры. Для NVIDIA укажите постоянный GUID проекта. В примере переменная `FORGE_DXC_DIR` содержит каталог с парой библиотек DXC.
+Встроенные TAA и выключенное сглаживание доступны без внешних модулей. Для DLSS, FSR и XeSS подготовьте [совместимые адаптеры и библиотеки](../Forge.Rendering/README.md#выбор-сглаживания-и-реконструкции). Включайте только нужные параметры. Для NVIDIA укажите один постоянный GUID проекта для обоих API. В примере переменная `FORGE_DXC_DIR` содержит каталог с парой библиотек DXC.
 
 ```powershell
 out/cli/forge.exe build windows --project canal --release --graphics-menu on --motion-samples 3 `
   --dlss-module .work/rr/ForgeDlss.dll --app-id $env:FORGE_APP_ID `
+  --vulkan-dlss-module .work/vk/ForgeDlssVulkan.dll `
   --fsr-module .work/fsr/ForgeFsr.dll --xess-module .work/xess/ForgeXess.dll `
   --dxc-dir $env:FORGE_DXC_DIR
 ```
 
 | Параметр | Файлы в пакете |
 |---|---|
-| `--dlss-module` | `ForgeDlss.dll`, `nvngx_dlss.dll` и при наличии `nvngx_dlssd.dll` |
+| `--dlss-module` | Direct3D 12, `ForgeDlss.dll`, `nvngx_dlss.dll` и при наличии `nvngx_dlssd.dll` |
+| `--vulkan-dlss-module` | Vulkan, `ForgeDlssVulkan.dll`, `nvngx_dlss.dll` и при наличии `nvngx_dlssd.dll` |
 | `--fsr-module` | `ForgeFsr.dll`, `amd_fidelityfx_loader_dx12.dll`, `amd_fidelityfx_upscaler_dx12.dll` и при наличии `amd_fidelityfx_framegeneration_dx12.dll` |
 | `--xess-module` | `ForgeXess.dll`, `libxess.dll` |
 | `--dxc-dir` | `dxcompiler.dll`, `dxil.dll` |
 
 Укажите проверенные входные каталоги. Сборщик берёт перечисленные зависимости из папки соответствующего модуля, помещает их в `runtimes/graphics` и добавляет SHA-256 в `build.json`. Изменённую группу плеер пропускает. Контрольные суммы помогают обнаружить повреждение файлов. Подлинность всего пакета проверяется отдельно в [процессе выпуска](../../tools/delivery.md). Перед распространением проверьте условия и уведомления поставщиков для включённых библиотек. Тестовые сборки с этими файлами остаются локальными.
 
-С внешними модулями плеер предпочитает Direct3D 12. Заданная разработчиком переменная `WGPU_BACKEND` имеет приоритет. При недоступности выбранного метода плеер использует TAA и оставляет профиль для следующего запуска. Для Ray Reconstruction требуются [модуль с поддержкой восстановления](../../native/dlss/README.md), DXR и материалы отражений сцены. Генерация кадров и Reflex в этом меню пока отсутствуют.
+Можно включить один или оба модуля NVIDIA. Сборщик сохраняет их в папках `dlss` и `vulkan-dlss` и проверяет каждую группу отдельно при запуске. Если есть модули масштабирования для Direct3D 12, плеер предпочитает этот API. При наличии только модуля Vulkan плеер предпочитает Vulkan. Чтобы выбрать API вручную, перед запуском задайте `$env:WGPU_BACKEND='vulkan'` или `$env:WGPU_BACKEND='dx12'`. Для смены API перезапустите игру.
+
+Меню показывает фактический API и видеокарту. Плеер проверяет режимы доступного для этого API модуля DLSS, включая DLAA. Для Ray Reconstruction требуются [модуль с поддержкой восстановления](../../native/dlss/README.md), аппаратная трассировка и материалы отражений сцены. FSR и XeSS в этом плеере доступны на Direct3D 12. При недоступности сохранённого метода плеер использует TAA и оставляет профиль для следующего запуска. Генерация кадров и Reflex в этом меню пока отсутствуют.
 
 ## Управление
 
@@ -50,7 +54,8 @@ out/cli/forge.exe build windows --project canal --release --graphics-menu on --m
 
 ```powershell
 python -B tests/windows_graphics.py
-python -B tests/windows_graphics.py --guided .work/rr/ForgeDlss.dll --modules .work --dxc-dir $env:FORGE_DXC_DIR
+python -B tests/windows_graphics.py --guided .work/rr/ForgeDlss.dll --vulkan-guided .work/vk/ForgeDlssVulkan.dll `
+  --modules .work --dxc-dir $env:FORGE_DXC_DIR
 ```
 
-Тест собирает игру и запускает её на отдельном рабочем столе в Full HD и QHD. Расширенный сценарий требует совместимой видеокарты и всех трёх модулей. Он меняет копию адаптера NVIDIA в тестовом пакете, проверяет переход на TAA, восстанавливает файл, повторяет запуск и переключается на FSR и XeSS. Для сохранения результатов укажите `--output` с путём к новой папке. В ней останется и локальная копия пакета.
+Тест собирает игру и запускает её на отдельном рабочем столе в Full HD и QHD. Расширенный сценарий требует совместимой видеокарты и обоих модулей NVIDIA с Ray Reconstruction. Он проверяет общий профиль игры на двух API, сохранение прогресса, переход на TAA при повреждении отдельной библиотеки, переключение между DLAA и DLSS Quality на Vulkan и возврат на Direct3D 12. С параметром `--modules` он также проверяет FSR и XeSS. Для сохранения результатов укажите `--output` с путём к новой папке. В ней останется и локальная копия пакета.

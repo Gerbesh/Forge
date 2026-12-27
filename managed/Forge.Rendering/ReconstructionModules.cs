@@ -68,6 +68,9 @@ public sealed class ReconstructionModules
         this.fsr=fsr;
     }
 
+    /// <summary>A DLSS module path was supplied. Probe for mode availability on this device.</summary>
+    public bool HasDlss=>dlss!=null;
+
     internal string? Library(ReconstructionMethod method)=>method switch {
         ReconstructionMethod.Dlss=>dlss,
         ReconstructionMethod.Fsr=>fsr,

@@ -116,7 +116,8 @@ internal sealed partial class DirectWindow : IDisposable
     string? generator;
     FsrCamera camera;
 
-    internal DirectWindow(nint window,Args args,StudioDesign design,StreamlineOutput? stream)
+    internal DirectWindow(nint window,Args args,StudioDesign design,StreamlineOutput? stream,
+        Func<GraphicsBackend,ReconstructionModules>? resolveModules=null)
     {
         (requested,module,app)=Reconstruct.Parse(args);
         rayReconstruction=requested.RayReconstruction;
@@ -148,7 +149,8 @@ internal sealed partial class DirectWindow : IDisposable
         stream?.Attach(handle,sync);
         if (stream!=null && vendor==ReconstructionMethod.Dlss)
             module=stream.Live==null ? null : stream.Library;
-        if (GraphicsMenu.Enabled(args)) Menu=new GraphicsMenu(args,app,design.Locale,coatings.Length>0);
+        if (GraphicsMenu.Enabled(args)) Menu=new GraphicsMenu(args,app,design.Locale,coatings.Length>0,
+            resolveModules?.Invoke(FrameRenderer.Backend));
         bool background=args.Get("background-dlss")=="on";
         control=new ReconstructionController(r) {
             BackgroundReconstruction=Menu!=null || (rayReconstruction && background), BackgroundDlss=background

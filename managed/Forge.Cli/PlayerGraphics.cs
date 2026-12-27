@@ -77,10 +77,10 @@ internal sealed partial class Player
     {
         if (World.Flat) return;
         graphicsDirectory=options.Args.Get("graphics-profile");
-        DirectWindow Start()=>new(Handle,options.Args,Design,null) { MenuKey="F3" };
-        if (options.PreferDx12) Environment.SetEnvironmentVariable("WGPU_BACKEND","dx12");
+        DirectWindow Start()=>new(Handle,options.Args,Design,null,options.Modules) { MenuKey="F3" };
+        if (options.PreferredBackend!=null) Environment.SetEnvironmentVariable("WGPU_BACKEND",options.PreferredBackend);
         try { output=Start(); }
-        catch (InvalidOperationException) when (options.PreferDx12)
+        catch (InvalidOperationException) when (options.PreferredBackend!=null)
         {
             // Let wgpu select another adapter if the preferred API is absent.
             FrameRenderer.Shutdown();
