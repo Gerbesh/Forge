@@ -15,6 +15,14 @@ public sealed class ScaledReconstruction : IDisposable
     readonly bool previousDynamic;
     bool reversed;
     bool configured, disposed;
+    ReconstructionSettings? unavailable;
+    string guideError="";
+
+    /// <summary>Prefer DLSS Ray Reconstruction for fixed scales when Reflectors or RayIndirect
+    /// is enabled. Set the unjittered RayCamera before Submit. If the guided feature is
+    /// unavailable, try ordinary DLSS once and keep it until the request changes.</summary>
+    public bool RayReconstruction { get; set; }
+    public string RayFallbackReason { get; private set; }="";
 
     public ScaledReconstruction(FrameRenderer renderer, ReconstructionModules modules)
     {
@@ -37,6 +45,10 @@ public sealed class ScaledReconstruction : IDisposable
     /// A fixed-size adapter can report a nearby size instead of the exact request.</summary>
     public static ReconstructionSize Choose(ReconstructionCatalog catalog, ReconstructionMethod method,
         int width, int height, bool adaptive=false, ReconstructionSettings? current=null)
+        => Choose(catalog,method,width,height,adaptive,current,false);
+
+    static ReconstructionSize Choose(ReconstructionCatalog catalog, ReconstructionMethod method,
+        int width, int height, bool adaptive, ReconstructionSettings? current, bool guided)
     {
         ArgumentNullException.ThrowIfNull(catalog);
         int w=catalog.OutputWidth,h=catalog.OutputHeight;
@@ -51,7 +63,7 @@ public sealed class ScaledReconstruction : IDisposable
         {
             var option=catalog.Options[i];
             var settings=option.Settings;
-            if (settings.Method!=method || settings.RayReconstruction || !option.Available ||
+            if (settings.Method!=method || settings.RayReconstruction!=guided || !option.Available ||
                 (settings.Preset==ReconstructionPreset.Native)!=native || option.InputRange is not { } range)
                 continue;
             if (adaptive && settings==current && range.Contains(width,height))
@@ -92,7 +104,8 @@ public sealed class ScaledReconstruction : IDisposable
     {
         if (method is ReconstructionMethod.Taa or ReconstructionMethod.Off ||
             !adaptive && (width,height)==(w,h)) return new(method);
-        if (adaptive && controller.Requested.Method==method && controller.Requested.Preset!=ReconstructionPreset.Native &&
+        if (adaptive && controller.Requested.Method==method && !controller.Requested.RayReconstruction &&
+            controller.Requested.Preset!=ReconstructionPreset.Native &&
             (controller.Preparing || controller.InputRange?.Contains(width,height)==true))
             return controller.Requested;
         int percent=Math.Min(100*width/w,100*height/h);
@@ -114,15 +127,42 @@ public sealed class ScaledReconstruction : IDisposable
         ObjectDisposedException.ThrowIf(disposed,this);
         Validate(method,outputWidth,outputHeight,width,height);
         bool depth=renderer.ReversedZ;
-        var settings=catalog!=null && (catalog.OutputWidth,catalog.OutputHeight,catalog.ReversedZ)==
-            (outputWidth,outputHeight,depth)
-            ? Choose(catalog,method,width,height,adaptive,Current.Settings).Settings
+        bool resize=controller.OutputWidth!=outputWidth || controller.OutputHeight!=outputHeight || reversed!=depth;
+        if (catalog!=null && (catalog.OutputWidth,catalog.OutputHeight,catalog.ReversedZ)!=
+            (outputWidth,outputHeight,depth)) catalog=null;
+        var settings=catalog!=null ? Choose(catalog,method,width,height,adaptive,Current.Settings).Settings
             : Initial(method,outputWidth,outputHeight,width,height,adaptive);
-        renderer.DynamicTemporalResolution=adaptive || previousDynamic;
-        if (!configured || settings!=controller.Requested || controller.OutputWidth!=outputWidth ||
-            controller.OutputHeight!=outputHeight || reversed!=depth || controller.PreparationReady)
+        RayFallbackReason="";
+        bool request=RayReconstruction && method==ReconstructionMethod.Dlss && !adaptive &&
+            (!renderer.Reflectors.IsEmpty || renderer.RayIndirect is { Radius:>0, Strength:>0 });
+        if (request)
         {
-            modules.Select(controller,settings,outputWidth,outputHeight);
+            if (!FrameRenderer.SupportsRayGuides) RayFallbackReason="Ray guides unavailable";
+            else if (catalog==null) settings=settings with { RayReconstruction=true };
+            else
+            {
+                var guided=Choose(catalog,method,width,height,false,null,true).Settings;
+                if (guided.RayReconstruction) settings=guided;
+                else RayFallbackReason="No guided preset on this device";
+            }
+        }
+        if (resize || unavailable!=settings) unavailable=null;
+        else
+        {
+            settings=settings with { RayReconstruction=false };
+            RayFallbackReason=guideError;
+        }
+        renderer.DynamicTemporalResolution=adaptive || previousDynamic;
+        if (!configured || settings!=controller.Requested || resize || controller.PreparationReady)
+        {
+            if (!modules.Select(controller,settings,outputWidth,outputHeight) && settings.RayReconstruction &&
+                !controller.Preparing)
+            {
+                unavailable=settings;
+                RayFallbackReason=guideError=controller.Reason;
+                settings=settings with { RayReconstruction=false };
+                modules.Select(controller,settings,outputWidth,outputHeight);
+            }
             configured=true;
             reversed=depth;
         }

@@ -644,7 +644,9 @@ impl Shadows {
 
     pub fn lighting(&self, gpu: &Gpu, s: &Surface, capture: bool) -> Pass {
         let g = s.gbuffer.as_ref().unwrap();
-        let reflect = gpu.active_rays & REFLECTIONS != 0;
+        // A diffuse-only guided frame uses the material pipeline with an
+        // empty coating table. Its specular albedo is zero on every pixel.
+        let reflect = gpu.active_rays & REFLECTIONS != 0 || s.guides.is_some();
         let p = if reflect {
             self.reflections.as_ref().unwrap()
         } else {

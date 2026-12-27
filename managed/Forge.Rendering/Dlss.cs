@@ -30,8 +30,8 @@ public sealed class DlssSession : ReconstructionSession
     public bool RayReconstruction { get; }
 
     /// <summary>Enable NVIDIA DLSS Ray Reconstruction with the optional dual-runtime module.
-    /// Set renderer.RayCamera and Reflectors before submitting. If no DXR reflection pass
-    /// produces guides the frame falls back to TAA and LastDx12Status reports Declined.</summary>
+    /// Set renderer.RayCamera and enable Reflectors or RayIndirect before submitting.
+    /// Without DXR guides the frame falls back to TAA and LastDx12Status reports Declined.</summary>
     public static bool TryEnableRayReconstruction(FrameRenderer renderer,string library,Guid project,
         int width,int height,DlssMode mode,[NotNullWhen(true)] out DlssSession? session,out string reason)
         => Start(renderer,library,project,ReconstructionMethod.Dlss,width,height,mode,

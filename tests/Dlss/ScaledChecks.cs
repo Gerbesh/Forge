@@ -4,6 +4,68 @@ using System.Numerics;
 
 internal static class ScaledChecks
 {
+    internal static void Guided(FrameRenderer renderer,Guid project,string library,int w,int h,bool available)
+    {
+        var modules=new ReconstructionModules(library,project);
+        using var view=new ScaledReconstruction(renderer,modules){RayReconstruction=true};
+        var pixels=new byte[w*h*4];
+        int frames=0,applied=0;
+        var water=renderer.Reflectors;
+        if(water.IsEmpty)throw new ArgumentException("Supply --reflections to the guided scale test");
+        void Settle(int scale,bool dynamic=false)
+        {
+            bool requested=view.RayReconstruction && !dynamic &&
+                (!renderer.Reflectors.IsEmpty || renderer.RayIndirect.Radius>0);
+            bool guided=available && requested;
+            var watch=Stopwatch.StartNew();
+            for(int fresh=0;fresh<4;)
+            {
+                if(watch.Elapsed.TotalSeconds>60)throw new TimeoutException("Guided switch");
+                var input=view.Begin(ReconstructionMethod.Dlss,w,h,w*scale/100,h*scale/100,dynamic);
+                var camera=Matrix4x4.CreateLookAt(new(7+.01f*frames++,18.3f,24),new(0,1.3f,0),Vector3.UnitY);
+                var lens=Matrix4x4.CreateOrthographic(27,27f*h/w,renderer.ReversedZ ? 150 : .1f,renderer.ReversedZ ? .1f : 150);
+                renderer.RayCamera=(camera,lens);
+                renderer.Submit(input.Width,input.Height,camera*lens);
+                renderer.PresentScaled(w,h,0);
+                renderer.Capture(pixels);
+                if(view.Preparing)
+                {
+                    if(fresh!=0 || input.Settings.Method!=ReconstructionMethod.Taa)throw new Exception("Repeated feature preparation");
+                    Thread.Sleep(5);
+                    continue;
+                }
+                if(view.LastFrame!=new ReconstructionFrame(ReconstructionMethod.Dlss,NativePassStatus.Applied) ||
+                   input.Settings.RayReconstruction!=guided || renderer.Dx12Effect.RayGuides!=guided ||
+                   (view.RayFallbackReason.Length!=0)!=(requested&&!available) ||
+                   FrameRenderer.ActiveRayReflections!=!renderer.Reflectors.IsEmpty ||
+                   FrameRenderer.ActiveRayIndirect!=(renderer.RayIndirect.Radius>0) ||
+                   view.InputRange?.Contains(input.Width,input.Height)!=true ||
+                   (input.Settings.Preset==ReconstructionPreset.Native)!=(scale==100 && !dynamic))
+                    throw new Exception($"Guided switch {input} {view.LastFrame} {view.Reason} {view.RayFallbackReason}");
+                applied++;
+                fresh++;
+            }
+        }
+        renderer.Reflectors=default;
+        renderer.RayIndirect=new(2.4f);
+        Settle(67);
+        Settle(100);
+        renderer.ReversedZ=true;
+        Settle(67);
+        renderer.Reflectors=water;
+        Settle(67);
+        renderer.RayIndirect=default;
+        Settle(50);
+        Settle(67,true);
+        Settle(67);
+        view.RayReconstruction=false;
+        Settle(67);
+        view.RayReconstruction=true;
+        renderer.Reflectors=default;
+        Settle(67);
+        Console.WriteLine($"Guided support {available}, {applied} applied frames in {frames} presentations, {w}x{h}");
+    }
+
     internal static void Run(FrameRenderer renderer, Guid project, string root,int w,int h)
     {
         static void Check(bool ok,string message)

@@ -177,6 +177,11 @@ try
         Pressure();
         return;
     }
+    if (args.Length == 4 && args[3] is "--scaled-guided" or "--scaled-ordinary")
+    {
+        ScaledChecks.Guided(r,project,module,w,h,args[3]=="--scaled-guided");
+        return;
+    }
     if (args.Length == 4 && args[3] == "--scaled")
     {
         ScaledChecks.Run(r,project,module,w,h);

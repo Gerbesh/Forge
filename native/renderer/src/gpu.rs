@@ -1309,7 +1309,7 @@ impl Gpu {
             surface.indirect = None;
         }
         if history.as_ref().is_some_and(motion::History::guides)
-            && self.active_rays & ray::REFLECTIONS != 0
+            && self.active_rays & (ray::REFLECTIONS | ray::INDIRECT) != 0
             && self.device.limits().max_color_attachment_bytes_per_sample >= ray::GUIDE_BYTES
         {
             self.rays.as_mut().unwrap().prepare_guides(&self.device)?;
