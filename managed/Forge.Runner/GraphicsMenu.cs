@@ -1,7 +1,17 @@
 using Forge.UI;
-using static Forge.WindowUi;
+using static Forge.WindowWidgets;
 
 namespace Forge;
+
+internal static class WindowWidgets
+{
+    internal static UiNode Label(string id, string text, int length, int size, bool bold = false, string color = "#EAF3F6")
+        => new(id, "text") { Length = length, Text = text, Size = size, Bold = bold, Color = color };
+
+    internal static UiNode Button(string id, string caption, int length) =>
+        new(id, "button") { Length = length, Action = id, Text = caption, Size = 16, PadX = 8, Align = "center",
+                            Bold = true, Fill = "#1D3442", Color = "#EAF3F6", Radius = 7 };
+}
 
 // Alternative to the single-provider command line. The first scene always
 // uses TAA or Off while the standalone recorders are probed on the device.

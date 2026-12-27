@@ -36,13 +36,6 @@ internal sealed class WindowUi : IDisposable
             new Dictionary<string, string>(), design.Text, new Dictionary<string, UiNode>(), focus);
     }
 
-    internal static UiNode Label(string id, string text, int length, int size, bool bold = false, string color = "#EAF3F6")
-        => new(id, "text") { Length = length, Text = text, Size = size, Bold = bold, Color = color };
-
-    internal static UiNode Button(string id, string caption, int length) =>
-        new(id, "button") { Length = length, Action = id, Text = caption, Size = 16, PadX = 8, Align = "center",
-                            Bold = true, Fill = "#1D3442", Color = "#EAF3F6", Radius = 7 };
-
     internal void Paint(StreamingLayer layer, UiLayout layout, string? focus = null,
         DirectWindow? direct = null, UiRect region = default)
     {

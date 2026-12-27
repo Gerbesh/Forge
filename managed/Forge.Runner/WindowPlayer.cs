@@ -2,6 +2,7 @@ using System.Diagnostics;
 using Forge.UI;
 using static Forge.Sdl;
 using static Forge.WindowUi;
+using static Forge.WindowWidgets;
 
 namespace Forge;
 
@@ -67,7 +68,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
                         {
                             try
                             {
-                                using var output=new DirectWindow(window,args,project.Design,stream);
+                                using var output=DirectWindow.FromSdl(window,args,project.Design,stream);
                                 return new WindowPlayer(project,session,host,window,0,sound,output).Loop(args.SlowFrameLimit());
                             }
                             finally { stream?.Dispose(); FrameRenderer.Shutdown(); }

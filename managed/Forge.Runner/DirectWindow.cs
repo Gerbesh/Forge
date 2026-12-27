@@ -6,30 +6,12 @@ using Forge.UI;
 
 namespace Forge;
 
-// SDL owns the Win32 window and input. Only Forge owns the swap chain.
-// Never create an SDL renderer for this HWND.
-internal sealed class DirectWindow : IDisposable
+// One GPU presentation path for windows owned by either SDL or WinForms.
+internal sealed partial class DirectWindow : IDisposable
 {
-    // SDL2 SDL_SysWMinfo: 3-byte version, aligned subsystem, 64-byte union.
-    [StructLayout(LayoutKind.Explicit,Size=72)]
-    struct WindowInfo
-    {
-        [FieldOffset(4)] public int Subsystem;
-        [FieldOffset(8)] public nint Window;
-    }
     [StructLayout(LayoutKind.Sequential)]
     struct Rect { public int Left,Top,Right,Bottom; }
-
-    [DllImport("SDL2",CallingConvention=CallingConvention.Cdecl)]
-    static extern void SDL_GetVersion(ref WindowInfo info);
-    [DllImport("SDL2",CallingConvention=CallingConvention.Cdecl)]
-    static extern int SDL_GetWindowWMInfo(nint window,ref WindowInfo info);
     [DllImport("user32.dll")] static extern int GetClientRect(nint window,out Rect bounds);
-
-    [DllImport("SDL2",EntryPoint="SDL_WaitEventTimeout",CallingConvention=CallingConvention.Cdecl)]
-    static extern int WaitWithoutRemoval(nint ignored,int ms);
-    [DllImport("SDL2",CallingConvention=CallingConvention.Cdecl)]
-    static extern int SDL_PeepEvents(out Sdl.Event ev,int count,int action,uint first,uint last);
 
     readonly nint handle;
     readonly bool sync;
@@ -71,11 +53,6 @@ internal sealed class DirectWindow : IDisposable
         configured=false;
     }
 
-    internal void PaintMenu(WindowUi ui,StreamingLayer card,UiRect panel,float scale)
-    {
-        if (Menu!.Update(panel,scale,control,sourceWidth,sourceHeight,Lighting))
-            ui.Paint(card,Menu.Layout!,Menu.Focus,this,panel);
-    }
     readonly Reflector[] coatings;
     bool useReflections, reflectionsActive, rayAmbientActive, rayIndirectActive;
     bool rayReconstruction;
@@ -148,11 +125,7 @@ internal sealed class DirectWindow : IDisposable
         sync=args.Get("vsync")!="off";
         renderAhead=args.Get("render-ahead")??"auto";
         if (renderAhead=="adaptive") queuePolicy=new FrameQueuePolicy();
-        WindowInfo info=default;
-        SDL_GetVersion(ref info);
-        if (SDL_GetWindowWMInfo(window,ref info)==0 || info.Subsystem!=1 || info.Window==0)
-            throw new InvalidOperationException("Expected an SDL2 Win32 window for direct presentation");
-        handle=info.Window;
+        handle=window;
         coatings=design.Reflectors;
         var rays=Reconstruct.RayOptions(args);
         useReflections=rays.Reflections;
@@ -244,29 +217,6 @@ internal sealed class DirectWindow : IDisposable
             if (latency.BeginFrame()) sampling=true;
             else DisableLatency("BeginFrame");
         }
-    }
-
-    // SDL can wake without consuming input. Leave the first actionable event in
-    // the queue until the driver has paced the frame, then drain the fresh batch.
-    internal bool WaitInput(int ms,bool dragging,out Sdl.Event ev)
-    {
-        ev=default;
-        if (WaitWithoutRemoval(0,ms)==0) return false;
-        return PollInput(dragging,out ev);
-    }
-
-    internal bool PollInput(bool dragging,out Sdl.Event ev)
-    {
-        if (!sampling && Pacing && SDL_PeepEvents(out var head,1,1,0,65535)>0)
-        {
-            bool redraw=head.Type switch {
-                0x200=>head.WindowEvent!=14,
-                0x300=>head.Repeat==0 && !(head.Scan==20 && (head.Modifiers & 0xC0)!=0),
-                0x400=>dragging, 0x401=>head.Button==1, 0x403=>true, _=>false
-            };
-            if (redraw) BeforeInput();
-        }
-        return Sdl.SDL_PollEvent(out ev)!=0;
     }
 
     internal bool Sampled=>sampling;
@@ -384,7 +334,7 @@ internal sealed class DirectWindow : IDisposable
             ReconstructionPreset.UltraQuality=>ReconstructionPreset.UltraQualityPlus,
             _=>ReconstructionPreset.Native
         };
-        // SDL can deliver several F7 presses before the next Configure.
+        // Input can deliver several F7 presses before the next Configure.
         vendorPreset=preset;
         requested=new(vendor,preset);
         configured=false;
