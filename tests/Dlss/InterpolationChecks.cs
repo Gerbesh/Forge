@@ -1,4 +1,5 @@
 using Forge;
+using System.Runtime.InteropServices;
 using System.Drawing.Imaging;
 using System.Numerics;
 
@@ -26,6 +27,12 @@ internal static class InterpolationChecks
         return (byte)Math.Clamp((int)(srgb*255+.5f),0,255);
     }
 
+    [DllImport("user32.dll",ExactSpelling=true)]
+    static extern nint SendMessageTimeoutW(nint hwnd,uint message,nint w,nint l,uint flags,uint timeout,out nuint result);
+
+    [DllImport("user32.dll",ExactSpelling=true)]
+    static extern uint GetQueueStatus(uint flags);
+
     static void CheckPacing(Form form)
     {
         using var pacer=new WindowFramePacer();
@@ -35,6 +42,29 @@ internal static class InterpolationChecks
         Check(!pacer.Wait(TimeSpan.FromSeconds(1)) && !ran,"Wait must yield without consuming input");
         Application.DoEvents();
         Check(ran,"Lost queued event");
+        Check(pacer.WaitIdle(TimeSpan.Zero)==IdleFrameWait.Ready,"Expired idle budget");
+        ran=false;
+        form.BeginInvoke(new Action(()=>ran=true));
+        Check(pacer.WaitIdle(TimeSpan.FromSeconds(1))==IdleFrameWait.Dispatch && !ran,"Idle wait consumed input");
+        Application.DoEvents();
+        Check(ran,"Idle wait lost queued input");
+
+        // A cross-thread WM_NULL wakes MsgWait but leaves no posted message
+        // to restart an idle callback. No DoEvents until the sender returns.
+        nint hwnd=form.Handle;
+        bool rechecked=false;
+        for(int i=0;i<5 && !rechecked;i++)
+        {
+            Application.DoEvents();
+            var sent=Task.Run(()=>SendMessageTimeoutW(hwnd,0,0,0,2,2000,out _)!=0);
+            const uint send=0x40; // QS_SENDMESSAGE
+            Check(SpinWait.SpinUntil(()=>(GetQueueStatus(send)>>16 & send)!=0,1000),"Sender never reached queue");
+            var outcome=pacer.WaitIdle(TimeSpan.FromMilliseconds(500));
+            if(outcome==IdleFrameWait.Dispatch) Application.DoEvents();
+            Check(sent.Wait(2500) && sent.Result,"Idle wait did not service synchronous send");
+            rechecked=outcome==IdleFrameWait.Recheck;
+        }
+        Check(rechecked,"Empty wake returned to the message pump");
         bool elapsed=false;
         for(int i=0;i<20 && !elapsed;i++)
         {

@@ -5,9 +5,19 @@ using System.Runtime.Versioning;
 
 namespace Forge;
 
+public enum IdleFrameWait
+{
+    /// <summary>The requested interval has elapsed.</summary>
+    Ready,
+    /// <summary>Return to the host message pump. A message is queued.</summary>
+    Dispatch,
+    /// <summary>The wake left no queued message. Recheck window state and time.</summary>
+    Recheck
+}
+
 /// <summary>Interruptible wait for a capped Windows game loop. Use on the
 /// window thread between frames, outside the render callback. Does not
-/// dispatch messages, change the system clock resolution or spin.</summary>
+/// change the system clock resolution or spin.</summary>
 [SupportedOSPlatform("windows")]
 public sealed class WindowFramePacer : IDisposable
 {
@@ -21,6 +31,9 @@ public sealed class WindowFramePacer : IDisposable
     static extern bool SetWaitableTimer(SafeWaitHandle timer,ref long due,int period,nint callback,nint arg,bool resume);
     [DllImport("user32.dll",SetLastError=true)]
     static extern uint MsgWaitForMultipleObjectsEx(uint count,ref nint handles,uint timeout,uint mask,uint flags);
+
+    [DllImport("user32.dll",ExactSpelling=true)]
+    static extern unsafe bool PeekMessageW(nint* message,nint window,uint min,uint max,uint remove);
 
     public WindowFramePacer()
     {
@@ -52,6 +65,19 @@ public sealed class WindowFramePacer : IDisposable
             };
         }
         finally { if (held) timer.DangerousRelease(); }
+    }
+
+    /// <summary>For idle handlers that would otherwise return to WaitMessage.
+    /// After an interruption check the queue without removing posted messages.
+    /// Unlike Wait, this may run window procedures for synchronous SendMessage
+    /// calls. On Recheck, revalidate the loop conditions before waiting again.</summary>
+    public unsafe IdleFrameWait WaitIdle(TimeSpan remaining)
+    {
+        if (Wait(remaining)) return IdleFrameWait.Ready;
+        // A system event or a synchronous send can wake the thread without
+        // posting anything. Returning to WaitMessage then loses this deadline.
+        nint* message=stackalloc nint[8]; // MSG, for either pointer width
+        return PeekMessageW(message,0,0,0,0) ? IdleFrameWait.Dispatch : IdleFrameWait.Recheck;
     }
 
     public void Dispose()=>timer.Dispose();
