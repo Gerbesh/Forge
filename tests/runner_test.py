@@ -188,6 +188,8 @@ def exercise(root,render):
     assert 'color' in call('capture','--layers','all','--view','normals',*dest,ok=False)['error']
     assert '3D' in call('reconstruct','--method','taa','--project','orbit',ok=False)['error']
     assert 'DLAA' in call('reconstruct','--method','dlaa','--preset','quality',*dest,ok=False)['error']
+    for option in ('--ray-shadows','--reflections'):
+        assert option in call('reconstruct','--method','off',option,'bad',*dest,ok=False)['error']
     assert 'forge_reconstruct' not in names
     if render:
         # A stock installation has no vendor SDK. Keep the requested method
@@ -196,6 +198,8 @@ def exercise(root,render):
         opts=['reconstruct','--method','fsr','--frames',3,'--output',probe,*dest]
         result=call(*opts)
         assert not result['enabled'] and result['modulePresent'] is False
+        assert result['rayShadowsRequested']==result['rayShadowsActive']=='Off'
+        assert not result['reflectionsRequested'] and not result['reflectionsActive']
         assert result['requested']=='fsr' and result['reason'] and result['fallbackFrames']==3
         assert result['frames']==[{'actual':'Taa','pass':'Disabled'}]*3
         assert (result['sourceWidth'],result['sourceHeight'])==(1920,1080)

@@ -134,6 +134,13 @@ dotnet run --project tests/Rendering -c Release -- --rays-only --require-rays --
 
 В отчёте `play` поля `reconstruction.reflectorCount`, `reflectionsRequested` и `reflectionsActive` показывают число покрытий, запрос эффекта и фактическую активацию. В Windows команда `python tests/play_reflections.py --require-rays` проверяет переключение, сохранность интерфейса и повтор поездки на отдельном рабочем столе. Требуется собранный плеер с шаблоном line. На видеокарте без трассировки уберите `--require-rays`.
 
+Для съёмки сцены без окна используйте те же параметры с `reconstruct`. Итоговый JSON содержит `rayShadowsRequested`, `rayShadowsActive`, `reflectionsRequested`, `reflectionsActive` и `reflectorCount` в корне отчёта. Выберите новое имя для снимка. Тест `--captures-only` сравнивает два состояния воды без SDL и драйверов реконструкции.
+
+```powershell
+./forge.cmd reconstruct --project samples/line --width 2560 --height 1440 --method taa --reflections on --ray-shadows soft --output canal.png
+python tests/play_reflections.py --captures-only --require-rays
+```
+
 При наличии модуля DLSS можно измерить разницу в одном процессе. Флаг `--reflection-pairs` чередует шесть прогонов с отражениями и без них, оставляя выбранный режим теней неизменным. Для вечернего варианта добавьте `--night`. Значения `reports[0].runs[].medianGpuMs` описывают работу GPU после прогрева и не измеряют частоту вывода окна.
 
 ```powershell

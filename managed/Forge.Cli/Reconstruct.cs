@@ -5,7 +5,7 @@ namespace Forge;
 // Direct command only. Neither MCP requests nor game data can specify DLLs.
 internal static class Reconstruct
 {
-    internal const string Usage="reconstruct --method off|taa|dlaa|dlss|xess|fsr [--preset native|quality|balanced|performance|ultraperformance|ultraquality|ultraqualityplus] [--module PATH] [--app-id GUID] [--output FILE]";
+    internal const string Usage="reconstruct --method off|taa|dlaa|dlss|xess|fsr [--preset native|quality|balanced|performance|ultraperformance|ultraquality|ultraqualityplus] [--module PATH] [--app-id GUID] [--ray-shadows off|hard|soft] [--reflections on|off] [--output FILE]";
 
     internal static (ReconstructionSettings Settings,string? Module,Guid Project) Parse(Args a)
     {
@@ -40,15 +40,38 @@ internal static class Reconstruct
         return (new(method,preset),module,id);
     }
 
+    internal static (RayShadowMode Shadows, bool Reflections) RayOptions(Args args)
+    {
+        if(args.Has("reflections") && (!args.Has("method") || args.Get("reflections") is not ("on" or "off")))
+            throw new ArgumentException("Expected direct --method and --reflections on|off");
+        if(args.Has("ray-shadows") && !args.Has("method"))
+            throw new ArgumentException("Specify --method for direct ray shadows");
+        var shadows=args.Get("ray-shadows") switch {
+            "hard"=>RayShadowMode.Hard, "soft"=>RayShadowMode.Soft, null or "off"=>RayShadowMode.Off,
+            _=>throw new ArgumentException("Expected --ray-shadows off|hard|soft")
+        };
+        return (shadows,args.Get("reflections")=="on");
+    }
+
+    internal static WarmupPipelines Pipelines(FrameRenderer r)
+    {
+        var passes=r.DeferredLighting ? WarmupPipelines.DeferredMotion | WarmupPipelines.Deferred
+                                      : WarmupPipelines.ForwardMotion;
+        if (r.RayShadows!=RayShadowMode.Off) passes|=WarmupPipelines.RayShadows | WarmupPipelines.DeferredMotion;
+        if (!r.Reflectors.IsEmpty) passes|=WarmupPipelines.RayReflections | WarmupPipelines.DeferredMotion;
+        return passes | WarmupPipelines.Temporal;
+    }
+
 #if !PLAYER
     internal static object Run(Args a,IGame game,StudioDesign design)
     {
         a.Expect(1,"project","session","locale","light","bloom","method","preset","module","app-id",
-            "output","width","height","frames","angle","shading");
+            "output","width","height","frames","angle","shading","ray-shadows","reflections");
         if (game.Flat) throw new NotSupportedException("Reconstruction requires a 3D project");
         string? algorithm=a.Get("method");
         var (settings,module,id)=Parse(a);
         var (method,preset)=settings;
+        var (shadows,reflections)=RayOptions(a);
         int w=a.Int("width",1920), h=a.Int("height",1080);
         if (w is <16 or >8192 || h is <16 or >8192 || w*h>16_777_216)
             throw new ArgumentException("Frame size out of range");
@@ -58,7 +81,9 @@ internal static class Reconstruct
         if (output!=null && (!output.EndsWith(".png",StringComparison.OrdinalIgnoreCase) || File.Exists(output) ||
             !Directory.Exists(Path.GetDirectoryName(output)))) throw new IOException("Expected a new PNG in an existing directory");
 
-        var r=new FrameRenderer { Grade=Encoding.UTF8.GetString(design.Grade), Bloom=design.Bloom,
+        var r=new FrameRenderer {
+            RayShadows=shadows, Reflectors=reflections ? design.Reflectors : default,
+            Grade=Encoding.UTF8.GetString(design.Grade), Bloom=design.Bloom,
             DeferredLighting=design.Overrides.Shading=="deferred" };
         design.Lighting.CopyTo(r.Lighting,0);
         var shot=game.Info.Camera;
@@ -77,8 +102,7 @@ internal static class Reconstruct
         else r.SetScene(game.Triangles(0,0),shot.Focus,scale);
         try
         {
-            var passes=r.DeferredLighting ? WarmupPipelines.DeferredMotion | WarmupPipelines.Deferred : WarmupPipelines.ForwardMotion;
-            FrameRenderer.Prepare(passes | WarmupPipelines.Temporal,r.Grade);
+            FrameRenderer.Prepare(Pipelines(r),r.Grade);
             using var control=new ReconstructionController(r);
             bool enabled=control.Select(settings,w,h,module,id);
             if (count==0) count=control.JitterPhases+8;
@@ -104,6 +128,9 @@ internal static class Reconstruct
                 preset=preset.ToString(), modulePresent=control.ModulePresent, enabled,
                 active=Label(control.Active), providerVersion=control.ProviderVersion, reason=control.Reason,
                 width=w, height=h, sourceWidth=control.RenderWidth, sourceHeight=control.RenderHeight,
+                rayShadowsRequested=shadows.ToString(), rayShadowsActive=FrameRenderer.ActiveRayShadows.ToString(),
+                reflectionsRequested=reflections, reflectionsActive=FrameRenderer.ActiveRayReflections,
+                reflectorCount=design.Reflectors.Length,
                 actual=Label(control.LastFrame!.Value.Actual), fallbackFrames=fallback, frames, output };
         }
         finally { FrameRenderer.Shutdown(); }

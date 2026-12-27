@@ -1,4 +1,4 @@
-"""Exercise water, material validation and F4 only on an isolated Win32 desktop."""
+"""Compare water offline, then exercise F4 only on an isolated Win32 desktop."""
 import argparse
 import ctypes
 import json
@@ -11,7 +11,7 @@ import tempfile
 from window_player_test import CLI, check_png, region, wait, windows
 
 
-def run(work, require, sizes):
+def run(work, require, sizes, captures_only):
     def cli(*args, invalid=False):
         result=subprocess.run([*CLI,*map(str,args)], cwd=work, capture_output=True, timeout=120)
         if invalid:
@@ -34,6 +34,28 @@ def run(work, require, sizes):
     for size in sizes:
         os.environ["FORGE_QA_RESOLUTION"]=size
         w,h=map(int,size.split("x"))
+        def still(reflect):
+            mode="on" if reflect else "off"
+            path=work/f"{h}-capture-{mode}.png"
+            result=cli("reconstruct","--project",project,"--method","off","--frames",1,
+                       "--shading","deferred","--width",w,"--height",h,"--output",path,
+                       "--ray-shadows","hard","--reflections",mode)
+            check_png(path,w,h)
+            assert result["reflectionsRequested"]==reflect and result["reflectorCount"]==1
+            assert result["rayShadowsRequested"]=="Hard" and result["tick"]==0
+            supported=result["rayShadowsActive"]=="Hard"
+            assert result["reflectionsActive"]==(reflect and supported) and (supported or not require)
+            return supported,region(path,w,(40,715,1850,1040))
+
+        supported,base=still(False)
+        other,reflected=still(True)
+        assert supported==other
+        difference=sum(abs(x-y)>4 for x,y in zip(base,reflected))
+        assert (difference>1000 if supported else base==reflected),difference
+        print(size,"capture reflections",supported,"changed channels",difference,flush=True)
+        if captures_only:
+            continue
+
         session="water"+str(h)
         folder=project/".forge"/"runner"/platform/session/"screens"
         args=[*CLI,"play","--project",str(project),"--session",session,"--locale","en",
@@ -57,7 +79,7 @@ def run(work, require, sizes):
 
             wait(lambda:"/  Forge" in title())
             enabled="RT reflections" in title()
-            assert enabled or (not require and "Reflections unavailable" in title()),title()
+            assert enabled==supported and (enabled or "Reflections unavailable" in title()),title()
             first=shot("on")
             send("F4")
             wait(lambda:"reflections" not in title().lower())
@@ -89,14 +111,16 @@ def run(work, require, sizes):
 if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--require-rays",action="store_true")
+    parser.add_argument("--captures-only",action="store_true")
     parser.add_argument("--size",choices=["1920x1080","2560x1440"])
     parser.add_argument("--output",type=Path)
     a=parser.parse_args()
-    if not __debug__ or os.name!="nt":
-        raise RuntimeError("Requires Windows and enabled assertions")
-    ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    if not __debug__ or (os.name!="nt" and not a.captures_only):
+        raise RuntimeError("Enable assertions and use --captures-only outside Windows")
+    if not a.captures_only:
+        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
     if a.output:
         a.output.mkdir(parents=True,exist_ok=False)
     with tempfile.TemporaryDirectory(prefix="Forge mirrors ") as d:
         run(a.output.resolve() if a.output else Path(d),a.require_rays,
-            [a.size] if a.size else ["1920x1080","2560x1440"])
+            [a.size] if a.size else ["1920x1080","2560x1440"],a.captures_only)

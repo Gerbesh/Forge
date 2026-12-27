@@ -84,21 +84,18 @@ internal sealed class DirectWindow : IDisposable
             throw new InvalidOperationException("Expected an SDL2 Win32 window for direct presentation");
         handle=info.Window;
         coatings=design.Reflectors;
-        useReflections=args.Get("reflections")=="on";
+        var rays=Reconstruct.RayOptions(args);
+        useReflections=rays.Reflections;
         r=new FrameRenderer {
             Reflectors=useReflections ? coatings : default,
-            RayShadows=RayOptions(args),
+            RayShadows=rays.Shadows,
             PresentIntermediates=args.Get("frame-generation")=="on",
             MotionVectors=true, Grade=Encoding.UTF8.GetString(design.Grade), Bloom=design.Bloom,
             DeferredLighting=design.Overrides.Shading=="deferred",
             Dx12SlotWaitMicros=(uint)args.Int("slot-wait-us",0)
         };
         design.Lighting.CopyTo(r.Lighting,0);
-        var rays=r.RayShadows==RayShadowMode.Off ? WarmupPipelines.None :
-            WarmupPipelines.RayShadows | WarmupPipelines.DeferredMotion;
-        if (!r.Reflectors.IsEmpty) rays|=WarmupPipelines.RayReflections | WarmupPipelines.DeferredMotion;
-        FrameRenderer.Prepare(WarmupPipelines.Temporal | rays | (r.DeferredLighting ?
-            WarmupPipelines.DeferredMotion | WarmupPipelines.Deferred : WarmupPipelines.ForwardMotion),r.Grade);
+        FrameRenderer.Prepare(Reconstruct.Pipelines(r),r.Grade);
         control=new ReconstructionController(r) { BackgroundDlss=args.Get("background-dlss")=="on" };
         desired=LatencyOptions(args);
         if (desired is { } mode)
@@ -232,18 +229,6 @@ internal sealed class DirectWindow : IDisposable
     }
 
     RayShadowMode activeRays;
-
-    internal static RayShadowMode RayOptions(Args args)
-    {
-        if(args.Has("reflections") && (!args.Has("method") || args.Get("reflections") is not ("on" or "off")))
-            throw new ArgumentException("Expected direct --method and --reflections on|off");
-        if(args.Has("ray-shadows") && !args.Has("method"))
-            throw new ArgumentException("Specify --method for direct ray shadows");
-        return args.Get("ray-shadows") switch {
-            "hard"=>RayShadowMode.Hard, "soft"=>RayShadowMode.Soft, null or "off"=>RayShadowMode.Off,
-            _=>throw new ArgumentException("Expected --ray-shadows off|hard|soft")
-        };
-    }
 
     internal void ToggleReflections()
     {

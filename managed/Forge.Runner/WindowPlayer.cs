@@ -13,7 +13,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
     {
         args.Expect(1, "project", "session", "branch", "width", "height", "locale", "light", "bloom", "shading", "navigation", "sound", "slow-frames",
             "method", "preset", "module", "app-id", "slot-wait-us", "vsync", "reflex", "reflex-module", "reflex-limit", "frame-generation", "ray-shadows", "background-dlss", "reflections");
-        DirectWindow.RayOptions(args);
+        Reconstruct.RayOptions(args);
         DirectWindow.LatencyOptions(args);
         if (args.Has("method"))
         {
