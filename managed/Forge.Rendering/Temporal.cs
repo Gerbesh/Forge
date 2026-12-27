@@ -67,7 +67,9 @@ public sealed partial class FrameRenderer
     {
         if (!onGpu || PresentedWidth!=0 || !temporal || DebugTemporal || history==null ||
             submittedTemporal.Previous==0 || LastSceneReused && !animated) return false;
-        if (animated || cameraMoved) return true;
+        // SubmitTracked clears its temporary PreviousPositions after Submit.
+        // Match the token so a subsequent ordinary submission cannot inherit motion.
+        if (animated || cameraMoved || HasTrackedScene && TrackedMovingVertices>0) return true;
         for (int i=0;i<history.Count;i++)
         {
             var prior=history.Models[i];

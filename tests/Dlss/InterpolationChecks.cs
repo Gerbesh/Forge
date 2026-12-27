@@ -326,7 +326,31 @@ internal static class InterpolationChecks
                     r.LastIntermediatePresented==(i is 2 or 3 or 8 or 12 or 13 or 16 or 17),
                     $"Scaled pair {i}: {r.LastDx12Status} paired={r.LastIntermediatePresented}");
             }
-            Console.WriteLine($"Scaled pairs at {h} OK, including idle, reset, unsynced and changing raster");
+            // SubmitTracked owns and releases its temporary vertex motion data.
+            // A fixed camera must still produce pairs, without an animated hint.
+            var fixedView=Matrix4x4.CreateLookAt(focus+offset,focus,Vector3.UnitY);
+            r.ResetMotionHistory();
+            for(int i=0;i<8;i++)
+            {
+                var size=scaled.Begin(ReconstructionMethod.Fsr,w,h,w*63/100,h*63/100,true);
+                Vertex Point(float x,float y)=>new(focus+right*(x+i*.15f)+up*y,Vector3.UnitY,Vector3.One,77);
+                Vertex[] vertices=[Point(-2,-2),Point(0,2),Point(2,-2)];
+                if (i==5) r.ResetMotionHistory();
+                if (i==7)
+                {
+                    r.SetScene(vertices);
+                    r.Submit(size.Width,size.Height,fixedView*projection);
+                }
+                else if (i==3) r.SubmitTracked(size.Width,size.Height,fixedView*projection);
+                else r.SubmitTracked(size.Width,size.Height,fixedView*projection,vertices);
+                Check(r.PreviousPositions.IsEmpty,"Borrowed positions escaped submission");
+                bool armed=scaled.SetWindowFrame(camera,fixedView,16,form.Handle,true);
+                Check(armed==(i is 1 or 2 or 4 or 6),$"Incorrect tracked motion at {i}: {armed}");
+                r.PresentScaled(w,h,form.Handle,true,hud);
+                Check(r.LastDx12Status==Dx12Status.Applied && r.LastIntermediatePresented==(i==2),
+                    $"Fixed-camera pair at {i}: {r.LastDx12Status} paired={r.LastIntermediatePresented}");
+            }
+            Console.WriteLine($"Scaled pairs at {h} OK, including tracked movement, idle, reset, unsynced and changing raster");
         }
         finally { FrameRenderer.DetachWindow(); FrameRenderer.Shutdown(); }
     }
