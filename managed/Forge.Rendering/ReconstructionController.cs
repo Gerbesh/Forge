@@ -6,7 +6,14 @@ public enum ReconstructionPreset { Native, Quality, Balanced, Performance, Ultra
 /// <summary>Native selects DLAA on NVIDIA and Native AA on Intel and AMD.
 /// The host supplies the trusted absolute module path separately from settings.</summary>
 public readonly record struct ReconstructionSettings(ReconstructionMethod Method,
-    ReconstructionPreset Preset = ReconstructionPreset.Native);
+    ReconstructionPreset Preset = ReconstructionPreset.Native)
+{
+    public bool IsValid => Enum.IsDefined(Method) && Enum.IsDefined(Preset) && Method switch {
+        ReconstructionMethod.Off or ReconstructionMethod.Taa => Preset==ReconstructionPreset.Native,
+        ReconstructionMethod.Xess => true,
+        _ => Preset is not (ReconstructionPreset.UltraQuality or ReconstructionPreset.UltraQualityPlus)
+    };
+}
 
 public readonly record struct ReconstructionFrame(ReconstructionMethod Actual, NativePassStatus Status);
 
@@ -104,9 +111,7 @@ public sealed class ReconstructionController : IDisposable
     {
         CheckOwner();
         var (method,preset)=settings;
-        if (!Enum.IsDefined(method) || !Enum.IsDefined(preset) ||
-            (method is ReconstructionMethod.Off or ReconstructionMethod.Taa && preset!=ReconstructionPreset.Native) ||
-            (method!=ReconstructionMethod.Xess && preset is ReconstructionPreset.UltraQuality or ReconstructionPreset.UltraQualityPlus))
+        if (!settings.IsValid)
             throw new ArgumentException("Unsupported method or preset",nameof(settings));
         if (width is <1 or >8192 || height is <1 or >8192 || width*height>16_777_216)
             throw new ArgumentOutOfRangeException(nameof(width));

@@ -159,7 +159,7 @@ public abstract unsafe partial class ReconstructionSession : IDisposable
         reason = "";
         if (width == OutputWidth && height == OutputHeight && Convert.ToInt32(mode) == ModeId && renderer.ReversedZ == reversed)
             return true;
-        FrameRenderer.DrainDx12();
+        if (!renderer.ProbeDevice.HasValue) FrameRenderer.DrainDx12();
         Config cfg = new() { Size = sizeof(Config), Mode = Convert.ToInt32(mode), Width = width, Height = height,
             Reversed = renderer.ReversedZ ? 1 : 0, Session = effect.Context };
         if (configure(&cfg) == 0) { reason = cfg.State.Describe(); return false; }
@@ -181,7 +181,10 @@ public abstract unsafe partial class ReconstructionSession : IDisposable
         { reason = "Requires Windows x64"; return false; }
         if (renderer.Dx12Effect.Record != 0 || renderer.VulkanEffect.Record != 0)
         { reason = "A native effect is already installed"; return false; }
-        if (!Load(library,project,prefix,runtime,width,height,Convert.ToInt32(mode),renderer.ReversedZ,0,
+        if (renderer.ProbeDevice==0)
+        { reason = "Requires a prepared Windows x64 DX12 device"; return false; }
+        if (!Load(library,project,prefix,runtime,width,height,Convert.ToInt32(mode),renderer.ReversedZ,
+            renderer.ProbeDevice.GetValueOrDefault(),
             out var binding,out reason)) return false;
         try { session = create(renderer,binding); }
         catch { binding.CloseUnused(); throw; }
@@ -249,7 +252,7 @@ public abstract unsafe partial class ReconstructionSession : IDisposable
             renderer.TemporalReconstruction = previousTemporal;
             renderer.SetReconstructionJitter(0);
         }
-        FrameRenderer.DrainDx12();
+        if (!renderer.ProbeDevice.HasValue) FrameRenderer.DrainDx12();
         close(effect.Context);
         NativeLibrary.Free(module);
         module = 0;

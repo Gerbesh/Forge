@@ -25,7 +25,28 @@ internal static class ReconstructionPolicy
         var pixels=new byte[w*h*4];
         var camera=Matrix4x4.CreateLookAt(new(7,18.3f,24),new(0,1.3f,0),Vector3.UnitY)
             * Matrix4x4.CreateOrthographic(27,27f*h/w,.1f,150);
+        string Module(string id)=>Path.Combine(root,id.ToLowerInvariant(),$"Forge{id}.dll");
+        var modules=new ReconstructionModules(Module("Dlss"),project,Module("Xess"),Module("Fsr"));
+        var timer=System.Diagnostics.Stopwatch.StartNew();
+        var probe=modules.ProbeAsync(w,h);
+        int concurrent=0;
         using var c=new ReconstructionController(r);
+        c.Select(new(ReconstructionMethod.Taa),w,h);
+        while (!probe.IsCompleted)
+        {
+            r.Submit(w,h,camera);
+            r.PresentScaled(w,h,0);
+            if (c.LastFrame?.Actual!=ReconstructionMethod.Taa || r.Dx12Effect.Record!=0)
+                throw new Exception("Probe took over the live renderer");
+            concurrent++;
+            Thread.Sleep(15);
+        }
+        var catalog=probe.GetAwaiter().GetResult();
+        Console.WriteLine($"Probed {catalog.Options.Count} modes in {timer.ElapsedMilliseconds} ms alongside {concurrent} frames");
+        if (catalog.Options.Count!=19 || catalog.Options.Any(o=>!o.Available) ||
+            catalog.Options.DistinctBy(o=>o.Settings).Count()!=19)
+            throw new Exception(string.Join(", ",catalog.Options.Where(o=>!o.Available)));
+        if (concurrent==0) throw new Exception("Expected frames during discovery");
         void Draw(ReconstructionMethod actual, NativePassStatus expected, bool wrongSize=false)
         {
             c.SetFrame(FsrCamera.Orthographic(.1f,150,27f*h/w,new Vector3(7,17,24).Length()),1000f/60);
@@ -39,12 +60,13 @@ internal static class ReconstructionPolicy
             ReconstructionMethod.Fsr,ReconstructionMethod.Xess,ReconstructionMethod.Dlss,ReconstructionMethod.Off})
         {
             bool native=method is ReconstructionMethod.Off or ReconstructionMethod.Taa;
-            string? library=native?null:Path.Combine(root,method.ToString().ToLowerInvariant(),$"Forge{method}.dll");
-            foreach (var preset in native ? new[]{ReconstructionPreset.Native} :
-                new[]{ReconstructionPreset.Native,ReconstructionPreset.Quality})
+            foreach (var item in catalog.Options.Where(o=>o.Settings.Method==method))
             {
-                if (!c.Select(new(method,preset),w,h,library,method==ReconstructionMethod.Dlss ? project : default)
-                    || c.LastFrame!=null || c.Active!=method) throw new Exception(c.Reason);
+                var preset=item.Settings.Preset;
+                if (!catalog.Supports(item.Settings) || !modules.Select(c,item.Settings,w,h)
+                    || c.LastFrame!=null || c.Active!=method || c.RenderWidth!=item.RenderWidth ||
+                    c.RenderHeight!=item.RenderHeight || c.InputRange!=item.InputRange)
+                    throw new Exception($"Catalog mismatch {item} {c.Reason}");
                 var status=native?NativePassStatus.Disabled:NativePassStatus.Applied;
                 Draw(method,status);
                 if (preset==ReconstructionPreset.Quality)
@@ -65,6 +87,22 @@ internal static class ReconstructionPolicy
     // This check needs neither an adapter nor a vendor SDK.
     internal static void Check()
     {
+        Invalid(()=>new ReconstructionModules("relative.dll",Guid.NewGuid()));
+        Invalid(()=>new ReconstructionModules(Path.GetFullPath("local.dll")));
+        var absent=Path.Combine(Path.GetTempPath(),Guid.NewGuid()+".dll");
+        var modules=new ReconstructionModules(xess:absent);
+        Invalid(()=>modules.Probe(0,1080));
+        if (!modules.ProbeAsync(1920,1080,cancellationToken:new(true)).IsCanceled)
+            throw new Exception("Pre-canceled catalog started loading");
+        var catalog=modules.Probe(1920,1080,true);
+        if (!catalog.ReversedZ || catalog.OutputWidth!=1920 || catalog.OutputHeight!=1080 ||
+            catalog.Options.Count!=19 || catalog.Options.Count(o=>o.Available)!=2 ||
+            !catalog.Supports(new(ReconstructionMethod.Taa)) || !catalog.Supports(new(ReconstructionMethod.Off)) ||
+            catalog.Supports(new(ReconstructionMethod.Fsr)) ||
+            catalog.Options.Count(o=>o.Availability==ReconstructionAvailability.Missing)!=7 ||
+            catalog.Options.Count(o=>o.Availability==ReconstructionAvailability.NotConfigured)!=10 ||
+            catalog.Options.Any(o=>!o.Available && (o.RenderWidth!=0 || o.RenderHeight!=0 || o.Reason=="")))
+            throw new Exception("Unavailable modules must not advertise fallback as native support");
         Invalid(()=>FsrCamera.Perspective(-1,150,1));
         Invalid(()=>FsrCamera.Perspective(1,1,1));
         Invalid(()=>FsrCamera.Perspective(.1f,150,MathF.PI));

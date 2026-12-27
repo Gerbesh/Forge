@@ -302,6 +302,23 @@ while (running)
 
 Освободите контроллер до `FrameRenderer.Shutdown()`. Для своего управления ресурсами используйте отдельные сессии из следующего раздела.
 
+### Список доступных режимов для меню
+
+`ReconstructionModules` принимает абсолютные пути к доверенным модулям. Игрок выбирает только метод и пресет. После `FrameRenderer.Prepare` вызовите `ProbeAsync` на потоке рендера. Для отдельной проверки без игрового цикла есть синхронный `Probe`. Во время проверки можно рисовать со встроенным TAA или без сглаживания. Дождитесь окончания задачи до включения любого внешнего реконструктора и до `FrameRenderer.Shutdown`. Для Streamline используйте только синхронный вызов после `Attach` на потоке показа.
+
+```csharp
+var modules = new ReconstructionModules(dlssPath, projectId, xessPath, fsrPath);
+var pending = modules.ProbeAsync(width, height, renderer.ReversedZ, cancellationToken);
+// В игровом цикле продолжайте рисовать с TAA до pending.IsCompleted.
+var catalog = pending.GetAwaiter().GetResult();
+foreach (var entry in catalog.Options.Where(o => o.Available))
+    Console.WriteLine($"{entry.Settings}   {entry.RenderWidth}×{entry.RenderHeight}");
+if (catalog.Supports(choice))
+    modules.Select(control, choice, width, height);
+```
+
+Каждый режим проверяется созданием функции SDK на текущем устройстве. Варианты `NotConfigured`, `Missing` и `Unavailable` различают незаданный модуль, отсутствие файла модуля и ошибку инициализации. У недоступных режимов нулевые размеры и пояснение в `Reason`. Результат относится к проверенному размеру вывода и направлению глубины. При изменениях снова примените выбор через `Select`. Фактическое выполнение проверяйте после показа через `control.LastFrame`. Учитывайте, что полная проверка может занять несколько секунд. Отмена проверяется между пресетами.
+
 ### Проверка проекта из терминала
 
 Команда `reconstruct` в Forge CLI и Runner рендерит текущую 3D-сцену с камерой проекта без окна и интерфейса. Симуляция остаётся на текущем такте. Для воспроизводимости конвейер получает интервал 1/60 секунды. По умолчанию команда накапливает один цикл выборок и ещё восемь кадров. Для проверки одиночного кадра задайте `--frames 1`. При сохранении укажите новый PNG в существующей папке.

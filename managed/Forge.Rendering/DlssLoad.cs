@@ -16,7 +16,7 @@ public abstract unsafe partial class ReconstructionSession
         *result=device;
     }
 
-    static nint AcquireDevice()
+    internal static nint AcquireDevice()
     {
         if (!OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture!=Architecture.X64)
             return 0;
