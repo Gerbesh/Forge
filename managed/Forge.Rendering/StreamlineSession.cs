@@ -134,6 +134,7 @@ public sealed unsafe class StreamlineSession : IDisposable
     readonly delegate* unmanaged[Cdecl]<nint,Camera*,void> setCamera;
     readonly delegate* unmanaged[Cdecl]<nint,Camera*,uint,void> setCameraV2;
     readonly delegate* unmanaged[Cdecl]<nint,Stats*,void> report;
+    readonly delegate* unmanaged[Cdecl]<nint,uint> pressure;
     readonly delegate* unmanaged[Cdecl]<nint> error;
     readonly nint display, scene, windowSwitch, cancel;
     nint activeWindow;
@@ -148,6 +149,10 @@ public sealed unsafe class StreamlineSession : IDisposable
     ulong previous;
 
     public StreamlineReport Last { get; private set; }
+
+    /// <summary>Generation is suspended for the next presentation due to a
+    /// VRAM warning. Keep presenting source frames to allow automatic recovery.</summary>
+    public bool GenerationSuspended { get; private set; }
 
     /// <summary>Number of extra frames requested per source frame when enabled.
     /// Must be within the device limit returned by Attach.</summary>
@@ -184,6 +189,8 @@ public sealed unsafe class StreamlineSession : IDisposable
             if (NativeLibrary.TryGetExport(module, "forge_streamline_camera_v2", out var cameraV2))
                 setCameraV2 = (delegate* unmanaged[Cdecl]<nint,Camera*,uint,void>)cameraV2;
             report = (delegate* unmanaged[Cdecl]<nint,Stats*,void>)Get("report");
+            if (NativeLibrary.TryGetExport(module, "forge_streamline_pressure", out var memory))
+                pressure = (delegate* unmanaged[Cdecl]<nint,uint>)memory;
             error = (delegate* unmanaged[Cdecl]<nint>)Get("error");
             display = Get("present");
             NativeLibrary.TryGetExport(module, "forge_streamline_scene", out scene);
@@ -219,6 +226,7 @@ public sealed unsafe class StreamlineSession : IDisposable
     {
         Stats stats = default;
         report(session, &stats);
+        GenerationSuspended = pressure != null && pressure(session) > 0;
         Last = new(stats.Status, stats.Presented, stats.Maximum, stats.Minimum, stats.Vsync != 0);
     }
 

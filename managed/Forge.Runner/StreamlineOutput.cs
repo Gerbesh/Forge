@@ -12,7 +12,7 @@ internal sealed class StreamlineOutput : IDisposable
     internal string Title { get; private set; }="FG unavailable";
     readonly uint generated;
     string reason="";
-    long sourceFrames, enabledFrames, observedPresents, additionalPresents;
+    long sourceFrames, enabledFrames, observedPresents, additionalPresents, suspendedFrames;
     uint statusFlags;
 
     internal static void Validate(Args args)
@@ -79,7 +79,9 @@ internal sealed class StreamlineOutput : IDisposable
     {
         if (Live is not { } api) return;
         bool available=Available(renderer.PresentedWidth,renderer.PresentedHeight);
-        bool enabled=Wanted && running && available;
+        bool requested=Wanted && running && available;
+        bool enabled=requested && !api.GenerationSuspended;
+        if (requested && !enabled) suspendedFrames++;
         api.RetainGenerationResources=Wanted && available;
         api.Present(renderer,w,h,view,.1f,150,enabled);
         var last=api.Last;
@@ -94,13 +96,14 @@ internal sealed class StreamlineOutput : IDisposable
             additionalPresents+=Extra;
         }
         Title=!Wanted ? "FG off" : !available ? "FG unavailable" : !running ? "FG paused" :
+            api.GenerationSuspended ? "FG paused (VRAM)" :
             last.Status!=0 ? $"FG status {last.Status}" :
             last.Presented>1 ? $"FG x{last.Presented}" : "FG pending";
     }
 
     internal object Report()=>new {
         requested=Wanted,attached=Live!=null,reason,generatedFrames=generated,
-        sourceFrames,enabledFrames,observedPresents,additionalPresents,statusFlags,last=Live?.Last
+        sourceFrames,enabledFrames,suspendedFrames,observedPresents,additionalPresents,statusFlags,last=Live?.Last
     };
 
     public void Dispose()

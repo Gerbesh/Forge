@@ -137,7 +137,9 @@ struct Upscaler {
                 mask ? _countof(inputs) : _countof(inputs)-1, f.commands);
         }
         state.result = uint32_t(result);
-        if (result != sl::Result::eOk) return false;
+        // Streamline checks its VRAM budget after successful evaluation
+        // (sl.common/commonInterface.cpp). The output is valid in that case.
+        if (result != sl::Result::eOk && !s.memoryWarning(result)) return false;
         ++state.evaluations;
         if (c.reset == sl::eTrue) ++state.resets;
         previous = f.current;

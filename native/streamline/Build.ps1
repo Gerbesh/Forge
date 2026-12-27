@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$Sdk,
       [switch]$RayReconstruction,
+      [switch]$Check,
       [string]$Output = (Join-Path $PSScriptRoot '../../.work/streamline'))
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath $Sdk).Path
@@ -28,6 +29,13 @@ Push-Location -LiteralPath $Output
 try {
     & cl.exe /nologo /std:c++17 /O2 /W4 /WX /EHsc /MD @defines /LD "/I$headers" "/external:I$root/include" /external:W0 (Join-Path $PSScriptRoot 'streamline.cpp') dxgi.lib wintrust.lib crypt32.lib user32.lib advapi32.lib version.lib /link /INCREMENTAL:NO /OUT:ForgeStreamline.dll
     if ($LASTEXITCODE) { throw 'Streamline module build failed.' }
+    if ($Check) {
+        $test = Join-Path $PSScriptRoot '../../tests/streamline_pressure.cpp'
+        & cl.exe /nologo /std:c++17 /O2 /W4 /WX /EHsc /MD @defines "/I$headers" "/external:I$root/include" /external:W0 $test dxgi.lib wintrust.lib crypt32.lib user32.lib advapi32.lib version.lib /link /INCREMENTAL:NO /OUT:streamline_pressure.exe
+        if ($LASTEXITCODE) { throw 'Streamline pressure test build failed.' }
+        & ./streamline_pressure.exe
+        if ($LASTEXITCODE) { throw 'Streamline pressure test failed.' }
+    }
     Copy-Item -LiteralPath $files -Destination '.' -Force
     (Get-Item -LiteralPath './ForgeStreamline.dll').FullName
 }

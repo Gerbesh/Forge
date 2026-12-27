@@ -80,6 +80,7 @@ struct Session {
     ComPtr<ID3D12CommandAllocator> allocators[slots];
     ComPtr<ID3D12GraphicsCommandList> list;
     Report report{};
+    uint32_t pressureFrames{};
     Camera camera{};
 
 #define FUNCTION(name) PFun_##name* name{}
@@ -155,9 +156,30 @@ struct Session {
         started = true;
     }
 
+    // Only use for operations that can complete with a budget warning.
+    // Never swallow a device, feature creation or integration error.
+    bool memoryWarning(sl::Result result) {
+        if (result != sl::Result::eWarnOutOfVRAM) return false;
+        pressureFrames = 120;
+        return true;
+    }
+
     void state() {
         sl::DLSSGState s{};
-        check(slDLSSGGetState(0, s, nullptr), "slDLSSGGetState");
+        auto result = slDLSSGGetState(0, s, nullptr);
+        if (memoryWarning(result)) {
+            // Present has already succeeded. A warning can leave the state
+            // incomplete. Keep known device limits but never reuse the last
+            // frame's counters or infer a generated frame.
+            if (!report.maximum && s.numFramesToGenerateMax)
+                report = {0, 0, s.numFramesToGenerateMax, s.minWidthOrHeight,
+                          uint32_t(s.bIsVsyncSupportAvailable == sl::eTrue)};
+            report.status = uint32_t(s.status);
+            report.presented = 0;
+            return;
+        }
+        check(result, "slDLSSGGetState");
+        if (pressureFrames) --pressureFrames;
         report = {uint32_t(s.status), s.numFramesActuallyPresented, s.numFramesToGenerateMax,
                   s.minWidthOrHeight, uint32_t(s.bIsVsyncSupportAvailable == sl::eTrue)};
     }
@@ -240,7 +262,8 @@ struct Session {
         o.mvecBufferFormat = DXGI_FORMAT_R16G16_FLOAT;
         o.enableUserInterfaceRecomposition = sl::eTrue;
         o.queueParallelismMode = sl::DLSSGQueueParallelismMode::eBlockPresentingClientQueue;
-        check(slDLSSGSetOptions(0, o), "slDLSSGSetOptions");
+        const auto result = slDLSSGSetOptions(0, o);
+        if (!memoryWarning(result)) check(result, "slDLSSGSetOptions");
         multiplier = on ? camera.generated : 0;
         sync = camera.sync != 0;
         enabled = on;
@@ -252,8 +275,23 @@ struct Session {
         if (enabled) mode(false);
         if (flush || allocated) drain();
         if (!allocated) return;
-        check(slFreeResources(sl::kFeatureDLSS_G, 0), "Release DLSS-G");
+        const auto result = slFreeResources(sl::kFeatureDLSS_G, 0);
+        if (!memoryWarning(result)) check(result, "Release DLSS-G");
         allocated = false;
+    }
+
+    bool configureGeneration() {
+        // Suppress only interpolation until the SDK reports sustained recovery.
+        // Respect the original request when resuming, including a user opt-out.
+        const uint32_t requested = pressureFrames ? 0 : camera.generated;
+        if (!configured || multiplier != requested || sync != (camera.sync != 0)) {
+            mode(requested != 0);
+            camera.reset = 1;
+        }
+        // A request to turn generation on can itself raise the warning.
+        // In that case turn it off before tagging this frame.
+        if (pressureFrames || (!requested && !keepWhileIdle)) releaseGeneration();
+        return enabled;
     }
 
     void create() {
@@ -345,12 +383,7 @@ struct Session {
             viewY = frame.y;
             camera.reset = 1;
         }
-        const bool on = camera.generated != 0;
-        if (!configured || multiplier != camera.generated || sync != (camera.sync != 0)) {
-            mode(on);
-            camera.reset = 1;
-        }
-        if (!on && !keepWhileIdle) releaseGeneration();
+        const bool on = configureGeneration();
         auto index = swap->GetCurrentBackBufferIndex();
         if (index >= slots) throw std::runtime_error("Invalid Streamline back buffer");
         wait(retire[index]);
@@ -482,5 +515,6 @@ API int forge_streamline_window(Session* s, HWND hwnd) {
     });
 }
 API void forge_streamline_report(Session* s, Report* output) { *output = s->report; }
+API uint32_t forge_streamline_pressure(Session* s) { return s->pressureFrames; }
 
 #include "dlss.inl"

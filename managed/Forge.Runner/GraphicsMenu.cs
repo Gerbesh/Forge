@@ -440,6 +440,7 @@ internal sealed class GraphicsMenu : IDisposable
         bool canGenerate=CanGenerate(choice);
         bool showGeneration=canGenerate || Generate;
         string frameInfo=waiting ? T("Preparing…","Подготовка…") :
+            stream?.Live?.GenerationSuspended==true ? T("Paused • low VRAM","Пауза • мало видеопамяти") :
             stream?.Live?.Last.Status is >0 ? T("Check DLSS Frame Generation","Ошибка генерации DLSS") :
             !attached ? T("Frame generation unavailable","Генерация недоступна") :
             generated==0 && stream!=null ? T("No extra frames reported","Доп. кадры не подтверждены") :
