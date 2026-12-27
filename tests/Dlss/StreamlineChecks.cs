@@ -123,13 +123,16 @@ internal static class StreamlineChecks
                         r.NextDisplayUiQuads=1;
                         r.PresentScaled(w,h,0,quads:[indicator],pixelShader:"return a;");
                     }
-                    else if (i==57)
+                    else if (i is 57 or 69)
                     {
                         var forward = Vector3.Normalize(focus - eye);
                         var right = Vector3.Normalize(Vector3.Cross(forward,Vector3.UnitY));
                         var up = Vector3.Cross(right,forward);
                         var tag=OverlayQuad.World(0,eye+forward*4,right*6.75f,-up*(6.75f*h/w),
-                            new(.5f,0,0,.5f),depthBias:-1);
+                            new(.5f,0,0,.5f));
+                        // Draw last, well inside the frustum, but behind the ground.
+                        // A compositor without scene depth leaks green into the UI.
+                        var hidden=OverlayQuad.World(0,eye+forward*100,right,-up,new(0,1,0,1));
                         r.NextDisplayUiQuads=1;
                         try
                         {
@@ -137,8 +140,8 @@ internal static class StreamlineChecks
                             throw new Exception("Reconstruction plane was accepted as UI");
                         }
                         catch(InvalidOperationException e) when (e.Message.Contains("reconstruction planes")) { }
-                        r.NextDisplayUiQuads=1;
-                        r.PresentScaled(w,h,0,quads:[tag],pixelShader:"return a;");
+                        r.NextDisplayUiQuads=2;
+                        r.PresentScaled(w,h,0,quads:[tag,hidden],pixelShader:"return a;");
                     }
                     else if (i < 80) r.PresentScaled(w, h, 0);
                     else if (i is 93 or 94)
@@ -178,7 +181,7 @@ internal static class StreamlineChecks
                     frames.Add(session.Last);
                     if (r.NextDisplayUiQuads!=null || r.LastPresentation.HasValue!=r.ProfilePresentation)
                         throw new Exception("Leaked display settings");
-                    if (i is 21 or 22 or >=51 and <=58 or 65 or 68 or 94 or 95)
+                    if (i is 21 or 22 or >=51 and <=58 or 65 or 68 or 69 or 70 or 94 or 95)
                         layer.Check(r,i,vw,vh);
                     if (i is 21 or 22 or 65 or 66 or 67 or 68)
                     {
