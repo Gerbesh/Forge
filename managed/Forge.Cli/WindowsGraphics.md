@@ -32,6 +32,7 @@ out/cli/forge.exe build windows --project canal --release --graphics-menu on --m
 
 | Параметр | Файлы в пакете |
 |---|---|
+| `--streamline-module` | Direct3D 12, `ForgeStreamline.dll` с модулями NVIDIA для вывода, Reflex и DLSS. Файлы `sl.dlss_d.dll` и `nvngx_dlssd.dll` добавляются парой для Ray Reconstruction |
 | `--dlss-module` | Direct3D 12, `ForgeDlss.dll`, `nvngx_dlss.dll` и при наличии `nvngx_dlssd.dll` |
 | `--vulkan-dlss-module` | Vulkan, `ForgeDlssVulkan.dll`, `nvngx_dlss.dll` и при наличии `nvngx_dlssd.dll` |
 | `--fsr-module` | `ForgeFsr.dll`, `amd_fidelityfx_loader_dx12.dll`, `amd_fidelityfx_upscaler_dx12.dll` и при наличии `amd_fidelityfx_framegeneration_dx12.dll` |
@@ -59,6 +60,22 @@ out/cli/forge.exe build windows --project canal --release --graphics-menu on --m
 Для Windows с DX12 соберите [модуль FSR с интерполяцией](../../native/fsr/README.md) с флагом `-Interpolation` и передайте путь к нему через `--fsr-module`. Включите вертикальную синхронизацию. Выберите FSR, DLSS, DLAA или XeSS. Для совместимого режима на первой вкладке появится переключатель «Генерация кадров FSR». Включите его и нажмите «Применить». Для сочетания с Ray Reconstruction нужна сборка модуля с поддержкой направляющих буферов.
 
 Пока открыто меню, игра стоит на паузе. Закройте меню и запустите движение. Число рядом с FG в заголовке окна показывает количество дополнительных кадров, которые движок передал на вывод. Его можно проверить и в меню. Во время паузы и при неподвижной сцене счётчик остаётся на месте. Симуляция и ввод работают с исходными кадрами. Число сгенерированных кадров не измеряет частоту обновления монитора.
+
+## Вывод через NVIDIA Streamline
+
+Для установки с DLSS Frame Generation соберите [модуль Streamline](../../native/streamline/README.md) и добавьте его при упаковке. Используйте GUID проекта. В примере уже создана игра `canal`.
+
+```powershell
+./native/streamline/Build.ps1 -Sdk $env:STREAMLINE_SDK -RayReconstruction
+out/cli/forge.exe build windows --project canal --release --graphics-menu on --motion-samples 3 `
+  --streamline-module .work/streamline/ForgeStreamline.dll --app-id $env:FORGE_APP_ID --dxc-dir $env:FORGE_DXC_DIR
+```
+
+Плеер загружает Streamline до создания устройства Direct3D 12. При успешном подключении Streamline управляет выводом и Reflex, а на вкладке «Изображение» доступен запрос генерации DLSS для DLSS, DLAA и при наличии соответствующих модулей для FSR и XeSS. Кнопка появляется при поддержке генерации с VSync и достаточном размере области сцены. По умолчанию генерация отключена. Пока открыто меню или симуляция стоит на паузе, запросы приостанавливаются. F12 сохраняет исходный кадр с интерфейсом.
+
+Плашка «Доп. кадры не подтверждены» означает, что SDK ещё не сообщил о дополнительных показах. При измерениях проверяйте счётчик во время движения в активном окне. В изолированной сессии Windows при отсутствии фокуса он может оставаться нулевым. Это ограничивает выводы о частоте кадров.
+
+Для этого режима плеер хранит выбор отдельно в `graphics/streamline`. Если модуль повреждён или устройство не поддерживает его, плеер использует обычный вывод с основным профилем. Можно дополнительно включить самостоятельные модули для такой конфигурации. Vulkan использует свои библиотеки. Сеанс Streamline исключает одновременную генерацию FSR и независимое управление Reflex.
 
 ## Управление
 

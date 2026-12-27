@@ -62,6 +62,7 @@ internal sealed partial class DirectWindow
 internal sealed partial class Player
 {
     DirectWindow? output;
+    StreamlineOutput? presentation;
     readonly OrderPanel settings=new();
     readonly RectangleF graphicsHeader=new(708,16,162,36);
     UiRect graphicsPanel;
@@ -77,7 +78,25 @@ internal sealed partial class Player
     {
         if (World.Flat) return;
         graphicsDirectory=options.Args.Get("graphics-profile");
-        DirectWindow Start()=>new(Handle,options.Args,Design,null,options.Modules,options.Reflex) { MenuKey="F3" };
+        DirectWindow Start()
+        {
+            // Load the interposer before the first D3D12 device. An unsupported
+            // adapter or a Vulkan fallback keeps its ordinary swap chain.
+            if (options.Streamline is { } file &&
+                Environment.GetEnvironmentVariable("WGPU_BACKEND") is null or "" or "dx12")
+                presentation=new StreamlineOutput(file,options.ProjectId,false,1);
+            try
+            {
+                return new DirectWindow(Handle,options.Args,Design,presentation,
+                    backend=>options.Modules(backend,presentation?.Live!=null),options.Reflex) { MenuKey="F3" };
+            }
+            catch
+            {
+                presentation?.Dispose();
+                presentation=null;
+                throw;
+            }
+        }
         if (options.PreferredBackend!=null) Environment.SetEnvironmentVariable("WGPU_BACKEND",options.PreferredBackend);
         try { output=Start(); }
         catch (InvalidOperationException) when (options.PreferredBackend!=null)
@@ -123,6 +142,8 @@ internal sealed partial class Player
         settings.Dispose();
         output?.Dispose();
         output=null;
+        presentation?.Dispose();
+        presentation=null;
     }
 
     void PaintGraphics()

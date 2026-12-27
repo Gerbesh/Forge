@@ -164,15 +164,16 @@ internal sealed partial class DirectWindow : IDisposable
             module=stream.Live==null ? null : stream.Library;
         if (GraphicsMenu.Enabled(args))
         {
-            if (reflexLibrary!=null && FrameRenderer.Backend==GraphicsBackend.Dx12 &&
+            if (stream?.Live==null && reflexLibrary!=null && FrameRenderer.Backend==GraphicsBackend.Dx12 &&
                 !args.Has("reflex") && ReflexSession.TryProbe(reflexLibrary,out _))
                 menuReflex=reflexLibrary;
             Menu=new GraphicsMenu(args,app,design.Locale,coatings.Length>0,
-                resolveModules?.Invoke(FrameRenderer.Backend)) { SupportsReflex=menuReflex!=null };
+                resolveModules?.Invoke(FrameRenderer.Backend),stream?.Live!=null ? stream : null) { SupportsReflex=menuReflex!=null };
         }
         bool background=args.Get("background-dlss")=="on";
         control=new ReconstructionController(r) {
-            BackgroundReconstruction=Menu!=null || (rayReconstruction && background), BackgroundDlss=background
+            BackgroundReconstruction=Menu!=null || (rayReconstruction && background), BackgroundDlss=background,
+            SynchronousDlss=stream?.Live!=null
         };
         desired=LatencyOptions(args);
         if (desired is { } mode)
@@ -476,8 +477,9 @@ internal sealed partial class DirectWindow : IDisposable
         scaleTransition=budget!=null && budget.Percent!=priorScale;
         if (Menu!=null)
         {
-            control.UpdateFrameGeneration(Menu.Generate ? Menu.Modules : null);
+            control.UpdateFrameGeneration(Menu.Generate && stream?.Live==null ? Menu.Modules : null);
             if (!Menu.Generate) generator=null;
+            else if (stream?.Live!=null) generator=Menu.CanGenerate(requested) ? "DLSS" : null;
             else if (control.Active!=ReconstructionMethod.Fsr) generator=control.InterpolationProvider;
             else if (r.Dx12Effect.SupportsPairs) generator??=control.InterpolationProvider;
             else generator=null;
@@ -527,7 +529,7 @@ internal sealed partial class DirectWindow : IDisposable
         frameMs=Math.Max(ms,.001f);
         if (Menu==null && moving && generator!=null)
             control.SetWindowFrame(camera,viewMatrix,frameMs);
-        else if (Menu?.Generate!=true) control.SetFrame(camera,frameMs);
+        else if (stream?.Live!=null || Menu?.Generate!=true) control.SetFrame(camera,frameMs);
         if (mesh is { } geometry)
         {
             var shot=prior.Shot;
@@ -585,19 +587,20 @@ internal sealed partial class DirectWindow : IDisposable
             Measure(trace,ticket);
             poll=Stopwatch.GetElapsedTime(start).TotalMilliseconds;
         }
-        if (Menu!=null)
+        bool external=stream?.Live!=null;
+        if (Menu!=null && !external)
         {
             // Menus, pause, camera cuts and static poses never generate a swap.
             r.PresentIntermediates=Menu.Generate && gapMicros!=0 && !Menu.Visible && moving;
             if (Menu.Generate && control.TrySetWindowFrame(camera,viewMatrix,frameMs,handle,sync))
                 requestedPairs++;
         }
-        r.PairIntervalMicros=gapMicros;
-        bool external=stream?.Live!=null;
+        r.PairIntervalMicros=external ? 0u : gapMicros;
         if (external && !hud.IsEmpty) r.NextDisplayUiQuads=0;
         r.PresentCanvas(width,height,background,view.X,view.Y,view.Width,view.Height,external ? 0 : handle,
             sync:!external && sync,revision:revision,hud:hud);
-        stream?.Present(r,width,height,viewMatrix,gapMicros!=0);
+        stream?.Present(r,width,height,viewMatrix,gapMicros!=0 && (Menu==null ||
+            (moving && !Menu.Visible && !control.Preparing && generator!=null && r.LastNativeStatus==NativePassStatus.Applied)));
         trace?.RecordPresentation(r,poll);
         if (LimitQueue) queueLimitedFrames++;
         queuePolicy?.Observe(r.LastPresentation!.Value.Acquire,pumpMs);
@@ -625,7 +628,8 @@ internal sealed partial class DirectWindow : IDisposable
             }
         }
         var result=control.LastFrame!.Value;
-        Menu?.GenerationState(control.Preparing || control.GenerationPreparing,generator!=null,r.LastIntermediatePresented);
+        Menu?.GenerationState(control.Preparing || control.GenerationPreparing,generator!=null,
+            external ? stream!.Extra : r.LastIntermediatePresented ? 1 : 0);
         if (!control.Preparing && !control.GenerationPreparing && (menuReflex==null || !LatencyPending) &&
             Menu?.Profile is { NeedsConfirmation:true } slot)
         {
@@ -676,15 +680,21 @@ internal sealed partial class DirectWindow : IDisposable
                 coatings.Length==0 ? "   /   No reflective materials" : "   /   Reflections unavailable";
         if (Menu!=null)
             Title+=Menu.Checking ? "   /   Checking GPU" : Menu.Visible ? "   /   Graphics" : "   /   "+MenuKey;
-        if (stream!=null) Title+="   /   "+stream.Title;
-        if (Menu?.Generate==true)
+        if (stream?.Live!=null || Menu==null && stream!=null) Title+="   /   "+stream.Title;
+        else if (Menu?.Generate==true)
             Title+=control.Preparing || control.GenerationPreparing ? "   /   FG loading" :
                 generator==null ? "   /   FG unavailable" : "   /   FG "+Menu.Generated;
         else if (r.PresentIntermediates && requested.Method==ReconstructionMethod.Fsr)
             Title+=generator==null ? "   /   FG unavailable" : "   /   FG "+intermediates;
     }
 
-    internal void Screenshot(Span<byte> pixels)=>r.CaptureCanvas(pixels);
+    internal void Screenshot(Span<byte> pixels)
+    {
+        if (stream?.Live==null) { r.CaptureCanvas(pixels); return; }
+        // CaptureCanvas omits the viewport HUD deferred to Streamline.
+        r.CaptureDisplay(width,height,pixels);
+        for (int i=0;i<pixels.Length;i+=4) (pixels[i],pixels[i+2])=(pixels[i+2],pixels[i]);
+    }
 
     internal bool Pick(int x,int y,out uint id)
     {

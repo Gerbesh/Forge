@@ -9,8 +9,10 @@ namespace Forge;
 internal static class WindowsGraphics
 {
     internal sealed record Package(Guid AppId, int MotionSamples, Dictionary<string,string> Files);
-    sealed record Provider(string Name,string[] Files,string? Optional=null);
+    sealed record Provider(string Name,string[] Files,params string[] Optional);
     static readonly Provider[] providers=[
+        new("streamline",["ForgeStreamline.dll","sl.interposer.dll","sl.common.dll","sl.pcl.dll","sl.reflex.dll",
+            "sl.dlss_g.dll","nvngx_dlssg.dll","sl.dlss.dll","nvngx_dlss.dll"],"sl.dlss_d.dll","nvngx_dlssd.dll"),
         new("dlss",["ForgeDlss.dll","nvngx_dlss.dll"],"nvngx_dlssd.dll"),
         new("vulkan-dlss",["ForgeDlssVulkan.dll","nvngx_dlss.dll"],"nvngx_dlssd.dll"),
         new("fsr",["ForgeFsr.dll","amd_fidelityfx_loader_dx12.dll","amd_fidelityfx_upscaler_dx12.dll"],
@@ -24,7 +26,7 @@ internal static class WindowsGraphics
     static string DirectoryFor(string root,Provider p)=>Path.Combine(root,"runtimes","graphics",p.Name);
     // Vulkan and DX12 bridges ship identically named companions. Preserve the
     // original manifest keys for existing DX12 packages.
-    static string Key(Provider p,string file)=>Vulkan(p.Name) ? p.Name+"/"+file : file;
+    static string Key(Provider p,string file)=>Vulkan(p.Name) || p.Name=="streamline" ? p.Name+"/"+file : file;
     static bool Vulkan(string name)=>name.StartsWith("vulkan-",StringComparison.Ordinal);
     static string Digest(string file)
     {
@@ -38,7 +40,7 @@ internal static class WindowsGraphics
         if (args.Get("graphics-menu") is not (null or "on" or "off"))
             throw new ArgumentException("Expected --graphics-menu on|off");
         bool enabled=args.Get("graphics-menu")=="on";
-        bool nvidia=args.Has("dlss-module") || args.Has("vulkan-dlss-module");
+        bool nvidia=args.Has("streamline-module") || args.Has("dlss-module") || args.Has("vulkan-dlss-module");
         if (!enabled)
         {
             if (nvidia || args.Has("app-id") || args.Has("xess-module") || args.Has("vulkan-xess-module") || args.Has("reflex-module") ||
@@ -55,7 +57,7 @@ internal static class WindowsGraphics
         Guid app=default;
         if (args.Has("app-id")!=nvidia ||
             nvidia && (!Guid.TryParse(args.Get("app-id"),out app) || app==Guid.Empty))
-            throw new ArgumentException("Specify a stable --app-id GUID with --dlss-module or --vulkan-dlss-module");
+            throw new ArgumentException("Specify a stable --app-id GUID with a DLSS or Streamline module");
         var plan=new List<(Provider Provider,string File,string Source)>();
         foreach (var p in providers)
         {
@@ -65,10 +67,11 @@ internal static class WindowsGraphics
             if (!compiler && !Path.GetFileName(source).Equals(p.Files[0],StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException("Expected a path to "+p.Files[0]);
             string dir=compiler ? source : Path.GetDirectoryName(source)!;
-            foreach (string file in p.Files.Append(p.Optional).OfType<string>())
+            // The guided runtime is a unit. Never package just one half.
+            bool optional=p.Optional.Any(f=>File.Exists(Path.Combine(dir,f)));
+            foreach (string file in optional ? p.Files.Concat(p.Optional) : p.Files)
             {
                 string path=Path.Combine(dir,file);
-                if (file==p.Optional && !File.Exists(path)) continue;
                 if (!File.Exists(path) || new FileInfo(path).Length==0)
                     throw new FileNotFoundException("Missing graphics runtime: "+file);
                 plan.Add((p,file,path));
@@ -94,11 +97,19 @@ internal static class WindowsGraphics
         try
         {
             string dir=DirectoryFor(Project.Home,provider);
-            foreach (string name in provider.Files.Append(provider.Optional).OfType<string>())
+            bool optional=provider.Optional.Any(name=>
+                package.Files.ContainsKey(Key(provider,name)) || File.Exists(Path.Combine(dir,name)));
+            // Streamline discovers plugins in this directory. Reject additions as
+            // well as replaced, partial or missing libraries before loading any.
+            if (provider.Name=="streamline" &&
+                ((File.GetAttributes(dir) & FileAttributes.ReparsePoint)!=0 ||
+                 Directory.EnumerateFiles(dir,"*.dll").Any(file=>
+                     !provider.Files.Contains(Path.GetFileName(file)) && !provider.Optional.Contains(Path.GetFileName(file)))))
+                return false;
+            foreach (string name in optional ? provider.Files.Concat(provider.Optional) : provider.Files)
             {
                 string file=Path.Combine(dir,name);
                 string key=Key(provider,name);
-                if (name==provider.Optional && !package.Files.ContainsKey(key) && !File.Exists(file)) continue;
                 if (!package.Files.TryGetValue(key,out var expected) ||
                     (File.GetAttributes(file) & FileAttributes.ReparsePoint)!=0 || Digest(file)!=expected)
                     return false;
@@ -109,7 +120,7 @@ internal static class WindowsGraphics
     }
 
     internal sealed record Options(Args Args,string? PreferredBackend,string? Reflex,
-        Func<GraphicsBackend,ReconstructionModules> Modules);
+        string? Streamline,Guid ProjectId,Func<GraphicsBackend,bool,ReconstructionModules> Modules);
 
     internal static Options? Open(Project project,string? save)
     {
@@ -148,15 +159,15 @@ internal static class WindowsGraphics
                 }
                 continue;
             }
-            if (package.AppId==Guid.Empty && p.Name is "dlss" or "vulkan-dlss") continue;
+            if (package.AppId==Guid.Empty && p.Name is "dlss" or "vulkan-dlss" or "streamline") continue;
             modules.Add(p.Name,Path.Combine(dir,p.Files[0]));
         }
 
         // Bind only after wgpu has chosen a device, including a fallback.
-        ReconstructionModules Resolve(GraphicsBackend backend)=>backend switch {
+        ReconstructionModules Resolve(GraphicsBackend backend,bool external)=>backend switch {
             GraphicsBackend.Vulkan=>new(modules.GetValueOrDefault("vulkan-dlss"),package.AppId,
                 modules.GetValueOrDefault("vulkan-xess")),
-            GraphicsBackend.Dx12=>new(modules.GetValueOrDefault("dlss"),package.AppId,
+            GraphicsBackend.Dx12=>new(modules.GetValueOrDefault(external ? "streamline" : "dlss"),package.AppId,
                 modules.GetValueOrDefault("xess"),modules.GetValueOrDefault("fsr")),
             _=>new()
         };
@@ -167,7 +178,8 @@ internal static class WindowsGraphics
             else if (modules.Keys.Any(Vulkan)) preferred="vulkan";
             else if (compiler) preferred="dx12";
         }
-        return new(new Args(options.ToArray()),preferred,modules.GetValueOrDefault("reflex"),Resolve);
+        return new(new Args(options.ToArray()),preferred,modules.GetValueOrDefault("reflex"),
+            modules.GetValueOrDefault("streamline"),package.AppId,Resolve);
     }
 #endif
 }

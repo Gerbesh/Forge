@@ -39,8 +39,9 @@ internal sealed class GraphicsProfileSlot
         saved=result.Value;
         if (skipped) return null;
         var current=result.Value.Resolve(catalog,rays,reflectors);
-        if (current.FrameGeneration && !canGenerate(current.Mode))
-            current=current with { FrameGeneration=false };
+        // Resolve knows about FSR. The active presenter can instead generate
+        // through a separate Streamline profile without an AMD module.
+        current=current with { FrameGeneration=result.Value.FrameGeneration && canGenerate(current.Mode) };
         if (current.Reflex!=ReflexMode.Off && !supportsReflex)
             current=current with { Reflex=ReflexMode.Off };
         restored=true;

@@ -20,6 +20,8 @@ internal sealed class GraphicsMenu : IDisposable
     static readonly ReconstructionMethod[] methods=[ReconstructionMethod.Taa,ReconstructionMethod.Dlss,
         ReconstructionMethod.Fsr,ReconstructionMethod.Xess,ReconstructionMethod.Off];
     internal readonly ReconstructionModules Modules;
+    readonly StreamlineOutput? stream;
+    UiRect viewport;
     readonly CancellationTokenSource stop=new();
     Task<ReconstructionCatalog>? pending;
     ReconstructionCatalog? catalog;
@@ -57,24 +59,27 @@ internal sealed class GraphicsMenu : IDisposable
     internal bool Generate { get; private set; }
     internal int Generated=>generated;
 
-    internal bool CanGenerate(ReconstructionSettings mode)=>pairedWindow &&
-        catalog?.SupportsFrameGeneration(mode,adaptive:!fixedResolution)==true;
+    internal bool CanGenerate(ReconstructionSettings mode)=>stream!=null
+        ? mode.Method is ReconstructionMethod.Dlss or ReconstructionMethod.Xess or ReconstructionMethod.Fsr &&
+            Supports(mode) && stream.Available(viewport.Width,viewport.Height)
+        : pairedWindow && catalog?.SupportsFrameGeneration(mode,adaptive:!fixedResolution)==true;
 
     internal void SetGeneration(bool enabled)
     {
         if (Generate==enabled) return;
         Generate=enabled;
+        stream?.Request(enabled);
         waiting=enabled;
         attached=false;
         generated=0;
         dirty=true;
     }
 
-    internal void GenerationState(bool preparing,bool ready,bool presented)
+    internal void GenerationState(bool preparing,bool ready,int extra)
     {
         if (!Generate) return;
-        if (presented) generated++;
-        if (preparing!=waiting || ready!=attached || presented) dirty=true;
+        generated+=extra;
+        if (preparing!=waiting || ready!=attached || extra>0) dirty=true;
         waiting=preparing;
         attached=ready;
     }
@@ -106,24 +111,29 @@ internal sealed class GraphicsMenu : IDisposable
     }
 
     internal GraphicsMenu(Args args,Guid project,string language,bool hasReflectors,
-        ReconstructionModules? prepared=null)
+        ReconstructionModules? prepared=null,StreamlineOutput? stream=null)
     {
         string? File(string id)=>args.Get(id) is string s ? Path.GetFullPath(s) : null;
         Modules=prepared??new(File("dlss-module"),project,File("xess-module"),File("fsr-module"));
         ru=language=="ru";
         this.hasReflectors=hasReflectors;
+        this.stream=stream;
         fixedResolution=!args.Has("gpu-budget-ms");
         pairedWindow=FrameRenderer.Backend==GraphicsBackend.Dx12 && args.Get("vsync")!="off" &&
             !args.Has("reflex") && args.Get("render-ahead") is null or "auto";
         inspectGuides=hasReflectors && Modules.HasDlss;
-        if (args.Get("graphics-profile") is string directory) Profile=new(directory);
+        if (args.Get("graphics-profile") is string directory)
+            Profile=new(stream==null ? directory : Path.Combine(directory,"streamline"));
     }
 
     internal void Start(UiRect view)
     {
+        viewport=view;
         if (catalog==null && pending==null)
         {
-            pending=inspectGuides
+            pending=stream!=null
+                ? Modules.ProbeStreamlineAsync(view.Width,view.Height,inspectGuides,cancellationToken:stop.Token)
+                : inspectGuides
                 ? Modules.ProbeWithRayReconstructionAsync(view.Width,view.Height,cancellationToken:stop.Token)
                 : Modules.ProbeAsync(view.Width,view.Height,cancellationToken:stop.Token);
             checks++;
@@ -429,13 +439,16 @@ internal sealed class GraphicsMenu : IDisposable
         }
         bool canGenerate=CanGenerate(choice);
         bool showGeneration=canGenerate || Generate;
-        string frameInfo=waiting ? T("Preparing FSR…","Подготовка FSR…") :
+        string frameInfo=waiting ? T("Preparing…","Подготовка…") :
+            stream?.Live?.Last.Status is >0 ? T("Check DLSS Frame Generation","Ошибка генерации DLSS") :
             !attached ? T("Frame generation unavailable","Генерация недоступна") :
+            generated==0 && stream!=null ? T("No extra frames reported","Доп. кадры не подтверждены") :
             generated==0 ? T("Waiting for motion","Ожидание движения") :
             T("Extra frames","Добавлено кадров")+"   "+generated;
         if (generation && canGenerate)
             info=Reflex!=ReflexMode.Off ? T("Turns off Reflex","Отключит Reflex") :
-                Generate && choice==display.Mode ? frameInfo : T("Requires VSync","Требуется VSync");
+                Generate && choice==display.Mode ? frameInfo :
+                stream!=null ? T("Uses NVIDIA Reflex","Использует NVIDIA Reflex") : T("Requires VSync","Требуется VSync");
         UiNode[] PicturePage()=>[
             Text("method",T("Reconstruction","Сглаживание и масштаб"),23,16,"#EAF3F6",true),
             Row("builtin",Mode(ReconstructionMethod.Taa),Mode(ReconstructionMethod.Off)),
@@ -443,7 +456,8 @@ internal sealed class GraphicsMenu : IDisposable
             Text("quality",T("Quality","Качество"),23,16,"#EAF3F6",true),
             presetGrid(),
             .. (showGeneration ? new[]{Row("generationRow",
-                Option("generation",T("FSR Frame Generation","Генерация кадров FSR")+"   ·   "+
+                Option("generation",(stream!=null ? T("DLSS Frame Generation","Генерация кадров DLSS") :
+                    T("FSR Frame Generation","Генерация кадров FSR"))+"   ·   "+
                     (generation ? T("On","Вкл.") : T("Off","Выкл.")),generation,canGenerate))}
                 : Array.Empty<UiNode>()),
             Text("info",notice ?? info,30,15,Checking || notice!=null ? "#FFD092" : pale)
@@ -475,7 +489,7 @@ internal sealed class GraphicsMenu : IDisposable
     internal object Report(ReconstructionSettings current)=>new {backend=FrameRenderer.Backend.ToString(),checks,edits,checking=Checking,profile=Profile?.Report(),width=catalog?.OutputWidth,
         height=catalog?.OutputHeight,rays,hasReflectors,fixedResolution,
         reflex=new { supported=SupportsReflex,selected=Reflex.ToString(),confirmed,failed,gameLatency },
-        frameGeneration=new { supported=CanGenerate(current),enabled=Generate,waiting,attached,generated },
+        frameGeneration=new { provider=stream==null ? "FSR" : "DLSS",supported=CanGenerate(current),enabled=Generate,waiting,attached,generated },
         guided=catalog?.Options.Where(o=>o.Settings.RayReconstruction).Select(o=>new {
             preset=o.Settings.Preset.ToString(),state=o.Availability.ToString(),generation=CanGenerate(o.Settings),o.Reason}),
         options=catalog?.Options.Where(o=>!o.Settings.RayReconstruction).Select(o=>new {method=o.Settings.Method.ToString(),

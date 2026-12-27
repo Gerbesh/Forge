@@ -12,7 +12,9 @@ public enum GraphicsProfileStatus { Missing, Loaded, Invalid, Unavailable }
 /// from preferences. Resolve against a fresh catalog on every device.</summary>
 public readonly record struct GraphicsProfile(ReconstructionSettings Mode, RayLightingSettings Light)
 {
-    /// <summary>Request AMD FSR frame generation for this reconstruction mode.</summary>
+    /// <summary>Request frame generation from the host's presenter. Resolve
+    /// checks FSR support. Hosts with a dedicated Streamline profile recheck
+    /// this request against their attached session after resolving the mode.</summary>
     public bool FrameGeneration { get; init; }
 
     /// <summary>Requested driver mode. The window host checks the active device separately.</summary>

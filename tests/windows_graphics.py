@@ -14,7 +14,7 @@ from isolated_player import Desktop, require
 from window_player_test import ROOT, check_png, wait
 
 
-def package(work, guided, modules, dxc, vulkan, reflex=None, vulkan_xess=None):
+def package(work, guided, modules, dxc, vulkan, reflex=None, vulkan_xess=None, streamline=None):
     cli = ROOT / "out/cli/forge.exe"
     project = work / "canal"
     flags = ["--project", project, "--release", "--graphics-menu", "on"]
@@ -36,7 +36,12 @@ def package(work, guided, modules, dxc, vulkan, reflex=None, vulkan_xess=None):
         flags += ["--dlss-module", guided]
     if vulkan:
         flags += ["--vulkan-dlss-module", vulkan]
-    if guided or vulkan:
+    if streamline:
+        run("build", "windows", *flags, "--streamline-module", streamline, reject=True)
+        run("build", "windows", *flags, "--streamline-module", streamline.parent / "sl.common.dll",
+            "--app-id", app_id, reject=True)
+        flags += ["--streamline-module", streamline]
+    if guided or vulkan or streamline:
         flags += ["--app-id", app_id]
     if modules:
         flags += ["--fsr-module", modules / "fsr/ForgeFsr.dll", "--xess-module", modules / "xess/ForgeXess.dll"]
@@ -182,7 +187,7 @@ def check_latency(stage, save, key, click, capture, expect):
     assert data["reconstruction"]["graphics"]["reflex"]["selected"] == "Off"
 
 
-def exercise(work, executable, save, size, stage, guided, modules, backend):
+def exercise(work, executable, save, size, stage, guided, modules, backend, custom=None):
     width, height = map(int, size.split("x"))
     settings = save / "graphics/forge-graphics.v1.json"
     screens = save / "graphics/screens"
@@ -247,7 +252,9 @@ def exercise(work, executable, save, size, stage, guided, modules, backend):
             return result
 
         expect("/   F3")
-        if stage.startswith("xe-"):
+        if custom:
+            custom(stage, save, key, click, capture, expect)
+        elif stage.startswith("xe-"):
             if stage == "xe-first":
                 key(114, 61)
                 expect("/   Graphics")

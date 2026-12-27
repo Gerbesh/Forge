@@ -42,6 +42,10 @@ public sealed partial class ReconstructionController : IDisposable
     /// stay synchronous. Poll PreparationReady between frames, then Select
     /// again with the latest requested method, preset and output size.</summary>
     public bool BackgroundReconstruction { get; init; }
+
+    /// <summary>Keep Streamline DLSS setup, reconfiguration and disposal on
+    /// the presenting thread even when other providers use workers.</summary>
+    public bool SynchronousDlss { get; init; }
     public bool Preparing { get; private set; }
     public bool PreparationReady=>Preparing && loading!.Ready;
 
@@ -152,19 +156,21 @@ public sealed partial class ReconstructionController : IDisposable
         renderer.Generator=null;
         bool guided=settings.RayReconstruction;
         bool? present=external ? module!=null && File.Exists(module) : null;
-        bool asyncLoad=BackgroundReconstruction || (BackgroundDlss && method==ReconstructionMethod.Dlss);
+        bool asyncLoad=method==ReconstructionMethod.Dlss
+            ? !SynchronousDlss && (BackgroundReconstruction || BackgroundDlss)
+            : BackgroundReconstruction;
         bool sameSession=session!=null && Requested.Method==method && module==path && projectId==project;
         nint switchGuides=sameSession && asyncLoad && session is DlssSession nvSession &&
             nvSession.RayReconstruction!=guided && present==true
             ? nvSession.GuidanceSwitch(module!,guided) : 0;
         bool reuse=sameSession && (Requested.RayReconstruction==guided || switchGuides!=0);
         // Never install a synchronous recorder over a retiring native pass.
-        if (external && !asyncLoad && loading is { Retiring:true })
+        if (external && !asyncLoad && loading!=null && (SynchronousDlss || loading.Retiring))
         {
             loading.Dispose();
             loading=null;
         }
-        if (!reuse && BackgroundReconstruction && session!=null)
+        if (!reuse && BackgroundReconstruction && session!=null && !(SynchronousDlss && session is DlssSession))
         {
             loading=new(Requested.Method,path!,project,OutputWidth,OutputHeight,Requested.ModeId,
                 renderer.ReversedZ,session,Requested.RayReconstruction);

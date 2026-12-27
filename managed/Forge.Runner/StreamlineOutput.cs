@@ -38,7 +38,7 @@ internal sealed class StreamlineOutput : IDisposable
         ? new(path,Guid.Parse(args.Get("app-id")!),args.Get("frame-generation")=="on",
             (uint)args.Int("generated-frames",1)) : null;
 
-    StreamlineOutput(string path,Guid project,bool wanted,uint count)
+    internal StreamlineOutput(string path,Guid project,bool wanted,uint count)
     {
         Library=Path.GetFullPath(path);
         Wanted=wanted;
@@ -69,22 +69,28 @@ internal sealed class StreamlineOutput : IDisposable
             reason="Use --vsync off for frame generation on this device";
     }
 
+    internal bool Available(int width,int height)=>Live!=null && reason.Length==0 &&
+        Math.Min(width,height)>=Live.Last.MinimumDimension;
     internal void Toggle()=>Wanted=!Wanted;
+    internal void Request(bool enabled)=>Wanted=enabled;
+    internal int Extra { get; private set; }
 
     internal void Present(FrameRenderer renderer,int w,int h,Matrix4x4 view,bool running)
     {
         if (Live is not { } api) return;
-        bool available=reason.Length==0 && Math.Min(renderer.PresentedWidth,renderer.PresentedHeight)>=api.Last.MinimumDimension;
+        bool available=Available(renderer.PresentedWidth,renderer.PresentedHeight);
         bool enabled=Wanted && running && available;
         api.Present(renderer,w,h,view,.1f,150,enabled);
         var last=api.Last;
+        // Only count presentations the driver actually reported on a requested frame.
+        Extra=enabled && last.Status==0 && last.Presented>1 ? checked((int)(last.Presented-1)) : 0;
         sourceFrames++;
         statusFlags|=last.Status;
         observedPresents+=last.Presented;
         if (enabled)
         {
             enabledFrames++;
-            additionalPresents+=Math.Max(0L,last.Presented-1L);
+            additionalPresents+=Extra;
         }
         Title=!Wanted ? "FG off" : !available ? "FG unavailable" : !running ? "FG paused" :
             last.Status!=0 ? $"FG status {last.Status}" :

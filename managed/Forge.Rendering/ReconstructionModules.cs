@@ -138,6 +138,28 @@ public sealed class ReconstructionModules
         CancellationToken cancellationToken=default) =>
         BeginProbe(width,height,reversedZ,cancellationToken,FrameRenderer.SupportsRayGuides);
 
+    /// <summary>For a DLSS module owned by an attached Streamline session.
+    /// Call on its presentation thread before activating any recorder. DLSS
+    /// stays on this thread while standalone providers probe in the background.</summary>
+    public async Task<ReconstructionCatalog> ProbeStreamlineAsync(int width,int height,bool includeGuides,
+        bool reversedZ=false,CancellationToken cancellationToken=default)
+    {
+        if (dlss==null) throw new InvalidOperationException("Missing Streamline module");
+        var local=new ReconstructionModules(dlss,project).Probe(width,height,reversedZ,null,
+            cancellationToken,includeGuides ? FrameRenderer.SupportsRayGuides : null);
+        if (xess==null && fsr==null) return local;
+        var others=await new ReconstructionModules(xess:xess,fsr:fsr)
+            .ProbeAsync(width,height,reversedZ,cancellationToken).ConfigureAwait(false);
+        var options=local.Options.ToList();
+        for (int i=0;i<options.Count;i++)
+        {
+            var setting=options[i].Settings;
+            if (setting.Method is ReconstructionMethod.Fsr or ReconstructionMethod.Xess)
+                options[i]=others.Options.Single(option=>option.Settings==setting);
+        }
+        return new(width,height,reversedZ,options);
+    }
+
     Task<ReconstructionCatalog> BeginProbe(int width,int height,bool reversedZ,
         CancellationToken cancellationToken,bool? guides)
     {
