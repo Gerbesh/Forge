@@ -267,6 +267,10 @@ pub(super) struct Motion {
     inspect: RenderPipeline,
     view: BindGroup,
     pub image: Image,
+    // Velocity survives compositor recompiles and target resizes. Keep the
+    // preceding normalized sample offset for the same lifetime.
+    #[cfg(windows)]
+    pub display_jitter: [f32; 2],
 }
 
 fn storage(device: &Device, label: &str, bytes: u64) -> Buffer {
@@ -296,6 +300,8 @@ impl Motion {
         let (image, view) = Self::target(device, w, h, &inspect);
         Self {
             modes: Default::default(),
+            #[cfg(windows)]
+            display_jitter: [0.; 2],
             params: buffer(
                 device,
                 "Previous camera",

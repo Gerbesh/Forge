@@ -39,6 +39,8 @@ internal static class StreamlineChecks
             hud[mid + 1] = hud[mid + 3] = 128;
             var background = new byte[hud.Length];
             var frames = new List<StreamlineReport>();
+            var depth = new float[w * h];
+            var flow = new Half[depth.Length * 2];
             DlssSession? dlss = null;
             int nativeFrames = 0;
             try
@@ -51,7 +53,10 @@ internal static class StreamlineChecks
                     session.BeginFrame();
                     Application.DoEvents();
                     if (form.IsDisposed) throw new OperationCanceledException("Closed during display check");
-                    var eye = focus + Vector3.Transform(offset, Matrix4x4.CreateRotationY(i * .004f));
+                    // Hold the camera still while a translucent plane moves ten percent
+                    // across the viewport, disappears, then returns on a declined frame.
+                    int pose = i switch { >= 19 and <= 22 => 19, >= 63 and <= 68 => 63, _ => i };
+                    var eye = focus + Vector3.Transform(offset, Matrix4x4.CreateRotationY(pose * .004f));
                     var view = Matrix4x4.CreateLookAt(eye, focus, Vector3.UnitY);
                     session.BeginRender();
                     int vw = i < 80 ? w : w * 7 / 8, vh = i < 80 ? h : h * 7 / 8;
@@ -64,11 +69,12 @@ internal static class StreamlineChecks
                     }
                     if (i is 60 or 80 && !dlss!.TryConfigure(vw, vh, DlssMode.Quality, out var detail))
                         throw new Exception(detail);
-                    if (i is 95 or 103 or 111 && dlss!.Range.CanReduce)
+                    if (i is 65 or 67 or 95 or 103 or 111 && dlss!.Range.CanReduce)
                     {
-                        var reduced = dlss.Range.Scale(i == 103 ? 100 : 90);
+                        var reduced = dlss.Range.Scale(i is 67 or 103 ? 100 : 90);
                         if (!dlss.TrySetRenderSize(reduced.Width, reduced.Height)) throw new Exception("Dynamic size");
                     }
+                    r.TemporalWorldPlanes = i < 30;
                     if (guided) r.RayCamera = (view, projection);
                     r.Submit(dlss?.RenderWidth ?? w, dlss?.RenderHeight ?? h, view * projection);
                     // Omitting the scene constants must decline just this frame, then recover.
@@ -82,7 +88,18 @@ internal static class StreamlineChecks
                         catch (ArgumentException) { }
                     }
                     if (dlss != null && i != 68) session.PrepareScene(r, view, .1f, 150);
-                    if (i is >= 40 and < 50)
+                    if (i is 20 or 21 or 64 or 65 or 68)
+                    {
+                        var forward = Vector3.Normalize(focus - eye);
+                        var right = Vector3.Normalize(Vector3.Cross(forward, Vector3.UnitY));
+                        var up = Vector3.Cross(right, forward);
+                        var centre = eye + forward * 4;
+                        var previous = centre - right * 2.7f;
+                        var plane = OverlayQuad.World(0, i is 20 or 64 ? previous : centre, right*2, -up*2,
+                            new(.8f,0,.8f,.9f)).TrackTranslation(previous,.5f,1);
+                        r.PresentScaled(w, h, 0, quads: [plane], pixelShader:"return a;");
+                    }
+                    else if (i is >= 40 and < 50)
                         r.PresentScaled(w, h, 0, quads: [
                             OverlayQuad.World(0,focus,Vector3.UnitX,Vector3.UnitY,new(.2f,.2f,.2f,.2f),depthBias:-1)
                                 .BeforeReconstruction(1)], pixelShader:"return a;");
@@ -117,6 +134,20 @@ internal static class StreamlineChecks
                     }
                     session.Present(r, w, h, view, .1f, 150, on, hud);
                     frames.Add(session.Last);
+                    if (i is 21 or 22 or 65 or 66 or 67 or 68)
+                    {
+                        r.CaptureDisplayGeometry(w, h, depth, flow);
+                        int j = mid / 4;
+                        float vx = (float)flow[2*j], vy = (float)flow[2*j+1], z = depth[j];
+                        bool moving = i is 21 or 65;
+                        Console.WriteLine($"Display {i}: z={z:F5} uv=({vx:F5},{vy:F5})");
+                        // Pixel shader changes on removal recreate the compositor. Static
+                        // geometry still needs the previous raster's exact sample offset.
+                        if (!(MathF.Abs(vx - (moving ? -.1f : 0)) < (moving ? .00015f : .00001f) &&
+                              MathF.Abs(vy) < .00001f &&
+                              (moving ? MathF.Abs(z - 3.9f/149.9f) < .001f : z > .08f)))
+                            throw new Exception($"Display geometry does not match reconstructed scene at frame {i}");
+                    }
                     if (i is 50 or 113)
                     {
                         byte[] image = new byte[hud.Length], scene = new byte[hud.Length];

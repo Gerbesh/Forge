@@ -44,6 +44,23 @@ public sealed partial class FrameRenderer
             CheckWindow(forge_renderer_display_capture(motionToken, ptr, width, height));
     }
 
+    [DllImport("forge_renderer")]
+    static extern unsafe int forge_renderer_display_geometry(ulong token, float* depth, Half* flow, int width, int height);
+
+    /// <summary>Synchronously read external presenter inputs at display resolution.
+    /// One device depth and two halves of unjittered motion (previous UV minus current)
+    /// per pixel. For diagnostics only, before submitting the next scene.</summary>
+    public unsafe void CaptureDisplayGeometry(int width, int height, Span<float> depth, Span<Half> flow)
+    {
+        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+        if (width is < 1 or > 8192 || height is < 1 or > 8192 || depth.Length != width * height ||
+            flow.Length != width * height * 2 || MemoryMarshal.AsBytes(depth).Overlaps(MemoryMarshal.AsBytes(flow)))
+            throw new ArgumentException("Expected separate full-window depth and motion buffers.");
+        fixed (float* z = depth)
+        fixed (Half* v = flow)
+            CheckWindow(forge_renderer_display_geometry(motionToken, z, v, width, height));
+    }
+
     internal unsafe void DisplayDx12(int width, int height, ReadOnlySpan<byte> overlay, nint display, nint context)
     {
         if (!onGpu || PresentedWidth == 0 || motionToken == 0 || (PresentedTemporal && submittedTemporal.Current != motionToken))

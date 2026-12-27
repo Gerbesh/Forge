@@ -30,7 +30,6 @@ pub(super) struct Display {
     targets: [Image; 5],
     hud: Image,
     params: Buffer,
-    jitter: [f32; 2],
     last: u64,
 }
 
@@ -87,7 +86,6 @@ impl Display {
                 32,
                 BufferUsages::COPY_DST | BufferUsages::UNIFORM,
             ),
-            jitter: [0.; 2],
             last: 0,
         })
     }
@@ -114,8 +112,6 @@ pub unsafe extern "C" fn forge_renderer_display_dx12(
         {
             return Err("Missing matching tracked presentation".into());
         }
-        let motion = &gpu.motion.as_ref().ok_or("Missing motion")?.image;
-        let depth = &gpu.surface.as_ref().ok_or("Missing depth")?.depth;
         let screen = gpu.screen.as_mut().ok_or("Missing screen")?;
         let src = &screen.display().texture;
         if screen.swap.is_some() || (width, height) != (src.width(), src.height()) {
@@ -130,6 +126,19 @@ pub unsafe extern "C" fn forge_renderer_display_dx12(
         }
         // Split the borrows of scene color and presentation scratch.
         let scene = screen.canvas.as_ref().map_or(&screen.result, |c| &c.image);
+        let history = gpu.motion.as_mut().ok_or("Missing motion")?;
+        let (motion, depth) = if screen.display_tracked {
+            let (m, d) = screen
+                .plane_motion
+                .as_ref()
+                .ok_or("Missing tracked display planes")?;
+            (m, d)
+        } else {
+            (
+                &history.image,
+                &gpu.surface.as_ref().ok_or("Missing depth")?.depth,
+            )
+        };
         let d = screen.display_pass.as_mut().unwrap();
         if d.last == token {
             return Err("Display token already presented".into());
@@ -142,17 +151,14 @@ pub unsafe extern "C" fn forge_renderer_display_dx12(
                 std::slice::from_raw_parts(overlay, (width * height * 4) as usize)
             });
         }
-        let jitter = [
-            screen.offset[0] / motion.texture.width() as f32,
-            screen.offset[1] / motion.texture.height() as f32,
-        ];
+        let jitter = [screen.offset[2] * 0.5, screen.offset[3] * -0.5];
         let values = [
             x as f32,
             y as f32,
             viewport_width as f32,
             viewport_height as f32,
-            jitter[0] - d.jitter[0],
-            jitter[1] - d.jitter[1],
+            jitter[0] - history.display_jitter[0],
+            jitter[1] - history.display_jitter[1],
             u8::from(!overlay.is_null()) as f32,
             0.,
         ];
@@ -205,12 +211,42 @@ pub unsafe extern "C" fn forge_renderer_display_dx12(
             queue: d.queue.as_raw(),
             resources,
         };
-        d.jitter = jitter;
         if unsafe { present(context, &frame) } != 0 {
             return Err("External DX12 presentation failed".into());
         }
+        history.display_jitter = jitter;
         d.last = token;
         Ok(())
+    })
+}
+
+fn shown(gpu: &Gpu, token: u64) -> Result<&Display, String> {
+    gpu.screen
+        .as_ref()
+        .and_then(|s| s.display_pass.as_ref())
+        .filter(|d| !gpu.submitted && token != 0 && token == gpu.motion_token && token == d.last)
+        .ok_or_else(|| "Missing matching display frame".into())
+}
+
+/// # Safety
+/// Provide non-overlapping writable width * height * 4 byte buffers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn forge_renderer_display_geometry(
+    token: u64,
+    depth: *mut f32,
+    flow: *mut u16,
+    width: u32,
+    height: u32,
+) -> i32 {
+    call(|gpu| {
+        let d = shown(gpu, token)?;
+        if depth.is_null() || flow.is_null() {
+            return Err("Missing display geometry buffer".into());
+        }
+        unsafe {
+            gpu.download(&d.targets[2], depth.cast(), width, height, 4)?;
+            gpu.download(&d.targets[3], flow.cast(), width, height, 4)
+        }
     })
 }
 
@@ -224,14 +260,7 @@ pub unsafe extern "C" fn forge_renderer_display_capture(
     height: u32,
 ) -> i32 {
     call(|gpu| {
-        let d = gpu
-            .screen
-            .as_ref()
-            .and_then(|s| s.display_pass.as_ref())
-            .filter(|d| {
-                !gpu.submitted && token != 0 && token == gpu.motion_token && token == d.last
-            })
-            .ok_or("Missing matching display frame")?;
+        let d = shown(gpu, token)?;
         unsafe { gpu.download(&d.targets[0], rgba, width, height, 4) }
     })
 }

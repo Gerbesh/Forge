@@ -592,6 +592,10 @@ int32_t forge_renderer_display_dx12(uint64_t token, const uint8_t *overlay_bgra,
 /* Diagnostic readback of the application frame before the DXGI copy.
    Excludes any frames synthesized by the external presentation API. */
 int32_t forge_renderer_display_capture(uint64_t token, uint8_t *rgba, uint32_t width, uint32_t height);
+/* Synchronous display inputs. Distinct full-size buffers for device depth
+   (one float/pixel) and previous minus current UV (two binary16/pixel). */
+int32_t forge_renderer_display_geometry(uint64_t token, float *depth, uint16_t *flow,
+                                        uint32_t width, uint32_t height);
 #endif
 
 /* Trusted Vulkan world pass, ABI v1/v2. The same lifetime, synchronous

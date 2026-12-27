@@ -151,7 +151,7 @@ pub(super) struct Screen {
     // recomposition can update the atlas independently of that snapshot.
     temporal_prefix: Vec<u8>,
     temporal_atlas: Option<u64>,
-    offset: [f32; 2],
+    offset: [f32; 4],
     decals: RenderPipeline,
     reactive_decals: RenderPipeline,
     tracked_decals: RenderPipeline,
@@ -171,6 +171,8 @@ pub(super) struct Screen {
     captured_pair: Option<Image>,
     #[cfg(windows)]
     display_pass: Option<dx12_display::Display>,
+    #[cfg(windows)]
+    display_tracked: bool,
     pub(super) result: Image,
 }
 
@@ -534,7 +536,7 @@ impl Screen {
                 16,
                 BufferUsages::UNIFORM | BufferUsages::COPY_DST,
             ),
-            offset: [0.; 2],
+            offset: [0.; 4],
             decals: programs.decals.clone(),
             reactive_decals: programs.reactive_decals.clone(),
             tracked_decals: programs.tracked_decals.clone(),
@@ -554,6 +556,8 @@ impl Screen {
             captured_pair: None,
             #[cfg(windows)]
             display_pass: None,
+            #[cfg(windows)]
+            display_tracked: false,
             result,
         }
     }
@@ -855,14 +859,12 @@ impl Gpu {
         });
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let mut writes = self.present_timing.writes(self.timing.as_ref(), 0);
-        let offset = temporal.map_or([0.; 2], |t| t.offset);
+        let [x, y] = temporal.map_or([0.; 2], |t| t.offset);
+        // The clip displacement changes with DRS even on a repeated jitter phase.
+        let offset = [x, y, 2. * x / src.0 as f32, -2. * y / src.1 as f32];
         if offset != screen.offset {
-            let [x, y] = offset;
-            self.queue.write_buffer(
-                &screen.displacement,
-                0,
-                bytemuck::cast_slice(&[x, y, 2. * x / src.0 as f32, -2. * y / src.1 as f32]),
-            );
+            self.queue
+                .write_buffer(&screen.displacement, 0, bytemuck::cast_slice(&offset));
             screen.offset = offset;
         }
         #[cfg(any(windows, target_os = "linux"))]
@@ -1395,6 +1397,12 @@ impl Gpu {
         clock.split(|m| &mut m.compose);
         self.queue.submit([encoder.finish()]);
         clock.split(|m| &mut m.submit);
+        #[cfg(windows)]
+        {
+            // The plane targets can outlive a declined effect or a removed plane.
+            // Match the geometry used by this frame's scene reconstruction.
+            screen.display_tracked = tracked && first_overlay > 0;
+        }
         if let Some(o) = observer {
             o.submitted();
         }
