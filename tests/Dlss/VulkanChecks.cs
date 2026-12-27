@@ -57,15 +57,23 @@ internal static class VulkanChecks
             throw new Exception($"Probed {options.Length} {vendor} presets during {concurrent} built-in frames");
         Console.WriteLine($"Vulkan catalog: {options.Length} {vendor} modes, {concurrent} concurrent frames, {timer.ElapsedMilliseconds} ms");
         renderer.TemporalReconstruction=false;
+        // A camera mode change can flip depth while the previous Native AA
+        // frame is still using the same output, then immediately return to SR.
+        (int Percent,bool Reverse)[] switches = intel
+            ? [(67,false),(58,false),(77,false),(100,false),(100,true),(100,false),
+               (67,true),(67,false),(100,false),(100,true),(100,false),(67,false),(0,false)]
+            : [(67,false),(58,false),(77,false),(100,false),(67,false),(0,false)];
         int applied=0, preparing=0;
         using (var scale = new ScaledReconstruction(renderer,modules) { RayReconstruction=guided })
         {
-            foreach (int percent in new[]{67,58,77,100,67,0})
+            foreach (var (percent,reverse) in switches)
             {
+                renderer.ReversedZ=reverse;
+                lens=Matrix4x4.CreateOrthographic(27,27f*h/w,reverse?150:.1f,reverse?.1f:150);
                 bool off=percent==0;
                 var method=off ? ReconstructionMethod.Off : vendor;
                 int sw=off?w:w*percent/100, sh=off?h:h*percent/100;
-                Console.WriteLine($"Vulkan switch: {method} {sw}x{sh}");
+                Console.WriteLine($"Vulkan switch: {method} {sw}x{sh}, reverse Z {reverse}");
                 timer.Restart();
                 for(int i=0;i<12;)
                 {
@@ -88,7 +96,7 @@ internal static class VulkanChecks
                 }
             }
         }
-        if (renderer.VulkanEffect.Record!=0 || renderer.TemporalReconstruction || preparing==0 || applied!=60)
+        if (renderer.VulkanEffect.Record!=0 || renderer.TemporalReconstruction || preparing==0 || applied!=12*(switches.Length-1))
             throw new Exception("Activation or teardown failed");
         // Leave evaluations in flight, request a preset change and immediately
         // close the host. A retired feature must drain the Vulkan fences, even

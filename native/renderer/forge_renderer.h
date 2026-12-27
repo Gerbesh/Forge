@@ -651,6 +651,14 @@ typedef struct {
 } ForgeVulkanDevice;
 typedef void (*ForgeVulkanVisitor)(void *context, const ForgeVulkanDevice *device);
 int32_t forge_renderer_visit_vulkan(ForgeVulkanVisitor visitor, void *context);
+/* Some SDKs pick the device's default queue for uploads. Keep pipeline
+   compilation outside the gate and call it just for synchronous setup or
+   teardown that may access queue 0. No reentry, including from record.
+   The gate remains valid until the session closes, before shutdown. */
+typedef int32_t (*ForgeVulkanQueueGate)(void (*work)(void *), void *context);
+typedef void (*ForgeVulkanSharedVisitor)(void *context, const ForgeVulkanDevice *device,
+                                         ForgeVulkanQueueGate gate);
+int32_t forge_renderer_visit_vulkan_shared(ForgeVulkanSharedVisitor visitor, void *context);
 /* Poll after detaching a recorder. 2 means still in flight, 0 drained. */
 int32_t forge_renderer_try_drain_vulkan(void);
 uint32_t forge_renderer_vulkan_setup_available(void);

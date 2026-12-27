@@ -139,6 +139,43 @@ pub extern "C" fn forge_renderer_vulkan_setup_available() -> u32 {
     u32::from(gpu.as_ref().is_some_and(|g| g.vulkan_setup))
 }
 
+type Gate = unsafe extern "C" fn(Option<unsafe extern "C" fn(*mut c_void)>, *mut c_void) -> i32;
+type SharedVisitor = unsafe extern "C" fn(*mut c_void, *const VulkanDevice, Gate);
+
+unsafe extern "C" fn on_graphics_queue(
+    work: Option<unsafe extern "C" fn(*mut c_void)>,
+    context: *mut c_void,
+) -> i32 {
+    call(|gpu| {
+        if !gpu.vulkan_setup {
+            return Err("Vulkan device unavailable".into());
+        }
+        let work = work.ok_or("Missing Vulkan setup operation")?;
+        unsafe { work(context) };
+        Ok(())
+    })
+}
+
+/// # Safety
+/// Shared visitors must complete before shutdown and must not invoke
+/// the gate inside recording or reenter the renderer while holding it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn forge_renderer_visit_vulkan_shared(
+    visit: Option<SharedVisitor>,
+    context: *mut c_void,
+) -> i32 {
+    struct Shared(SharedVisitor, *mut c_void);
+    unsafe extern "C" fn forward(raw: *mut c_void, device: *const VulkanDevice) {
+        let shared = unsafe { &*raw.cast::<Shared>() };
+        unsafe { (shared.0)(shared.1, device, on_graphics_queue) };
+    }
+    let Some(visit) = visit else {
+        return unsafe { forge_renderer_visit_vulkan(None, context) };
+    };
+    let mut shared = Shared(visit, context);
+    unsafe { forge_renderer_visit_vulkan(Some(forward), (&raw mut shared).cast()) }
+}
+
 /// # Safety
 /// The callback must obey the borrowed pointer and queue rules in forge_renderer.h.
 #[unsafe(no_mangle)]

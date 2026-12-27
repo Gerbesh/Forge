@@ -6,6 +6,9 @@
 #include <vulkan/vulkan.hpp>
 #include <xess/xess_vk.h>
 #include <algorithm>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 #include <memory>
 #include <string>
 #include <cstring>
@@ -77,7 +80,12 @@ struct Runtime {
     decltype(&xessVKGetRequiredDeviceFeatures) features{};
     decltype(&xessVKCreateContext) create{};
     decltype(&xessGetOptimalInputResolution) resolution{};
+    decltype(&xessVKBuildPipelines) build{};
     decltype(&xessVKInit) init{};
+    ForgeVulkanQueueGate gate{};
+    template<typename F> bool exclusive(F work) {
+        return gate([](void* fn){ (*static_cast<F*>(fn))(); },&work)==0;
+    }
     decltype(&xessVKExecute) execute{};
     decltype(&xessDestroyContext) destroy{};
     VkInstance instance{};
@@ -97,7 +105,7 @@ struct Runtime {
         if (!library || !bind(instanceExt,"xessVKGetRequiredInstanceExtensions") ||
             !bind(deviceExt,"xessVKGetRequiredDeviceExtensions") || !bind(features,"xessVKGetRequiredDeviceFeatures") ||
             !bind(create,"xessVKCreateContext") || !bind(resolution,"xessGetOptimalInputResolution") ||
-            !bind(init,"xessVKInit") || !bind(execute,"xessVKExecute") || !bind(destroy,"xessDestroyContext")) {
+            !bind(build,"xessVKBuildPipelines") || !bind(init,"xessVKInit") || !bind(execute,"xessVKExecute") || !bind(destroy,"xessDestroyContext")) {
             cfg.state.stage=1;
             cfg.state.result=GetLastError();
             return false;
@@ -129,7 +137,9 @@ struct Feature : forge::VulkanConversion {
     uint64_t previous{};
     bool reversed{};
     explicit Feature(Runtime& rt) : VulkanConversion(rt.api,rt.device,rt.physical),runtime(rt) {}
-    ~Feature() { if (context) runtime.destroy(context); }
+    ~Feature() {
+        if (context) runtime.exclusive([this]{ runtime.destroy(context); });
+    }
     bool ok(uint32_t stage,xess_result_t rc) {
         state.stage=stage;
         state.result=uint32_t(rc);
@@ -153,7 +163,12 @@ struct Feature : forge::VulkanConversion {
             hi.x>=input.x && hi.y>=input.y && hi.x<=cfg.width && hi.y<=cfg.height) {
             minW=lo.x; minH=lo.y; maxW=hi.x; maxH=hi.y;
         }
-        return allocate(maxW,maxH,cfg.width,cfg.height) && ok(6,runtime.init(context,&init));
+        // Build before locking queue 0. Only the SDK's short weight upload
+        // and teardown can touch the graphics queue outside recording.
+        if (!allocate(maxW,maxH,cfg.width,cfg.height) ||
+            !ok(6,runtime.build(context,nullptr,true,init.initFlags))) return false;
+        bool active=false;
+        return runtime.exclusive([&]{ active=ok(6,runtime.init(context,&init)); }) && active;
     }
 
     bool record(const ForgeVulkanFrame& f) {
@@ -201,9 +216,57 @@ struct Feature : forge::VulkanConversion {
     }
 };
 
+// The host can prepare, render, resize and dispose on different threads.
+// Keep every XeSS API call on one thread for the entire context lifetime.
+// The caller owns the command buffer and waits until recording is finished.
+// The exchange uses a borrowed stack closure, with no allocation per frame.
+class Owner {
+    std::mutex mutex;
+    std::condition_variable changed;
+    void (*invoke)(void*){};
+    void* argument{};
+    bool done{};
+    std::thread thread;
+    void loop() {
+        std::unique_lock lock(mutex);
+        for (;;) {
+            changed.wait(lock,[this]{ return done || invoke; });
+            if (done) return;
+            invoke(argument);
+            invoke=nullptr;
+            argument=nullptr;
+            changed.notify_one();
+        }
+    }
+public:
+    Owner() : thread([this]{ loop(); }) {}
+    ~Owner() {
+        {
+            std::lock_guard lock(mutex);
+            done=true;
+        }
+        changed.notify_one();
+        thread.join();
+    }
+    template<typename F> bool call(F job) {
+        bool ok=false;
+        auto work=[&]() noexcept {
+            try { ok=job(); } catch (...) { ok=false; }
+        };
+        std::unique_lock lock(mutex);
+        argument=&work;
+        invoke=[](void* p){ (*static_cast<decltype(work)*>(p))(); };
+        changed.notify_one();
+        changed.wait(lock,[this]{ return !invoke; });
+        return ok;
+    }
+};
+
 struct Session {
     Runtime runtime;
+    Owner owner;
     std::unique_ptr<Feature> feature;
+    ~Session() { owner.call([&]{ feature.reset(); return true; }); }
     bool configure(Config& cfg) {
         auto next=std::make_unique<Feature>(runtime);
         bool active=next->prepare(cfg);
@@ -214,13 +277,16 @@ struct Session {
 };
 }
 
-EXPORT void forge_vk_xess_prepare(void* context,const ForgeVulkanDevice* gpu) noexcept {
+EXPORT void forge_vk_xess_prepare_shared(void* context,const ForgeVulkanDevice* gpu,
+                                         ForgeVulkanQueueGate gate) noexcept {
     auto* cfg=static_cast<Config*>(context);
     if (!cfg || !gpu || gpu->size!=sizeof(*gpu) || cfg->size!=sizeof(Config) ||
-        cfg->mode>=std::size(modes) || !cfg->directory) return;
+        cfg->mode>=std::size(modes) || !cfg->directory || !gate) return;
     try {
         auto session=std::make_unique<Session>();
-        if (session->runtime.open(*cfg,*gpu) && session->configure(*cfg)) cfg->session=session.release();
+        session->runtime.gate=gate;
+        if (session->owner.call([&]{ return session->runtime.open(*cfg,*gpu) && session->configure(*cfg); }))
+            cfg->session=session.release();
     } catch (...) { cfg->state.stage=10; }
 }
 EXPORT void forge_vk_xess_configure(void* context,const ForgeVulkanDevice* gpu) noexcept {
@@ -229,11 +295,12 @@ EXPORT void forge_vk_xess_configure(void* context,const ForgeVulkanDevice* gpu) 
     auto* session=static_cast<Session*>(cfg->session);
     cfg->session=nullptr;
     if (gpu->device!=session->runtime.device || cfg->mode>=std::size(modes)) return;
-    try { if (session->configure(*cfg)) cfg->session=session; }
+    try { if (session->owner.call([&]{ return session->configure(*cfg); })) cfg->session=session; }
     catch (...) { cfg->state.stage=10; }
 }
 EXPORT int32_t forge_vk_xess_record(void* context,const ForgeVulkanFrame* frame) noexcept {
-    return context && frame && static_cast<Session*>(context)->feature->record(*frame);
+    auto* session=static_cast<Session*>(context);
+    return session && frame && session->owner.call([&]{ return session->feature->record(*frame); });
 }
 EXPORT void forge_vk_xess_range(void* context,uint32_t sizes[6]) noexcept {
     const auto& f=*static_cast<Session*>(context)->feature;

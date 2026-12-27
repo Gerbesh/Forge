@@ -49,6 +49,9 @@ public abstract unsafe partial class ReconstructionSession : IDisposable
     [DllImport("forge_renderer")]
     static extern int forge_renderer_visit_vulkan(nint visitor, Config* context);
 
+    [DllImport("forge_renderer")]
+    static extern int forge_renderer_visit_vulkan_shared(nint visitor, Config* context);
+
     // VkDevice has no AddRef. Prevent shutdown from invalidating plug-in objects
     // between setup and the final NGX shutdown, including a failed constructor.
     static readonly object deviceLock = new();
@@ -258,7 +261,9 @@ public abstract unsafe partial class ReconstructionSession : IDisposable
             if (cache != null) Directory.CreateDirectory(cache);
             module = NativeLibrary.Load(library);
             string vkPrefix = prefix.Replace("forge_", "forge_vk_");
-            vk = method is ReconstructionMethod.Dlss or ReconstructionMethod.Xess &&
+            bool shared = method==ReconstructionMethod.Xess &&
+                NativeLibrary.TryGetExport(module,vkPrefix+"prepare_shared",out _);
+            vk = shared || method==ReconstructionMethod.Dlss &&
                 NativeLibrary.TryGetExport(module,vkPrefix+"prepare",out _);
             if (vk)
             {
@@ -273,7 +278,7 @@ public abstract unsafe partial class ReconstructionSession : IDisposable
                 NativeLibrary.GetExport(module,"forge_fsr_frame");
                 NativeLibrary.GetExport(module,"forge_fsr_provider");
             }
-            nint visitor = NativeLibrary.GetExport(module, prefix+(rayGuides ? "prepare_ray" : "prepare"));
+            nint visitor = NativeLibrary.GetExport(module, prefix+(shared ? "prepare_shared" : rayGuides ? "prepare_ray" : "prepare"));
             nint record = NativeLibrary.GetExport(module, prefix+"record");
             nint read = NativeLibrary.GetExport(module, prefix+"state");
             nint configure = NativeLibrary.GetExport(module, prefix+"configure");
@@ -291,7 +296,9 @@ public abstract unsafe partial class ReconstructionSession : IDisposable
                         // were loaded from different copies of the same DLL.
                         if (vulkanOwners!=0)
                         { reason="Another Vulkan reconstruction session owns this device"; return false; }
-                        if (forge_renderer_visit_vulkan(visitor,&cfg)!=0)
+                        int rc = shared ? forge_renderer_visit_vulkan_shared(visitor,&cfg)
+                            : forge_renderer_visit_vulkan(visitor,&cfg);
+                        if (rc!=0)
                         { reason="Prepare Forge with WGPU_BACKEND=vulkan before enabling Vulkan reconstruction"; return false; }
                         if (cfg.Session!=0) vulkanOwners++;
                     }
