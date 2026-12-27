@@ -95,11 +95,12 @@ public abstract unsafe partial class ReconstructionSession : IDisposable
         }
     }
 
-    private protected ReconstructionSession(FrameRenderer renderer, Binding binding,bool supportsPairs=false)
+    private protected ReconstructionSession(FrameRenderer renderer, Binding binding,string rangeSymbol,bool supportsPairs=false)
     {
         var (module, config, record, read, close, configure) = binding;
         this.renderer = renderer;
         this.module = module;
+        NativeLibrary.TryGetExport(module,rangeSymbol,out queryRange);
         this.read = (delegate* unmanaged[Cdecl]<nint, State*, void>)read;
         this.close = (delegate* unmanaged[Cdecl]<nint, void>)close;
         effect = new Dx12Effect(record, config.Session) { Reconstruct = true, SupportsPairs = supportsPairs };

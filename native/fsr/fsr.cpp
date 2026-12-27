@@ -109,6 +109,20 @@ struct Feature : forge::Conversion<true> {
         if (!state.width || !state.height || state.width>width || state.height>height ||
             (cfg.mode==0 && (state.width!=width || state.height!=height))) return false;
 
+        fixedSize();
+#ifndef FORGE_INTERPOLATION
+        // Bound the dynamic range by two SDK recommendations. Never reduce
+        // Native AA, or change the input grid of a paired presentation.
+        if (cfg.mode!=0 && modes[cfg.mode]!=FFX_UPSCALE_QUALITY_MODE_ULTRA_PERFORMANCE) {
+            resolution.qualityMode=FFX_UPSCALE_QUALITY_MODE_ULTRA_PERFORMANCE;
+            resolution.pOutRenderWidth=&minW;
+            resolution.pOutRenderHeight=&minH;
+            if (api.Query(nullptr,&resolution.header)==FFX_API_RETURN_OK &&
+                minW && minH && minW<maxW && minH<maxH)
+                desc.flags|=FFX_UPSCALE_ENABLE_DYNAMIC_RESOLUTION;
+            else fixedSize();
+        }
+#endif
         version.header.type=FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE_VERSION;
         version.version=FFX_UPSCALER_VERSION;
         backend.header.pNext=&version.header;
@@ -117,7 +131,14 @@ struct Feature : forge::Conversion<true> {
         desc.maxRenderSize={state.width,state.height};
         desc.maxUpscaleSize={width,height};
         if (reversed) desc.flags|=FFX_UPSCALE_ENABLE_DEPTH_INVERTED;
-        if (!ok(6,api.CreateContext(&context,&desc.header,nullptr))) return false;
+        auto code=api.CreateContext(&context,&desc.header,nullptr);
+        if (code!=FFX_API_RETURN_OK && !context && (desc.flags&FFX_UPSCALE_ENABLE_DYNAMIC_RESOLUTION)) {
+            // A provider with fixed input can still service the original preset.
+            fixedSize();
+            desc.flags&=~uint32_t(FFX_UPSCALE_ENABLE_DYNAMIC_RESOLUTION);
+            code=api.CreateContext(&context,&desc.header,nullptr);
+        }
+        if (!ok(6,code)) return false;
         ffxQueryGetProviderVersion active{};
         active.header.type=FFX_API_QUERY_DESC_TYPE_GET_PROVIDER_VERSION;
         if (!ok(2,api.Query(&context,&active.header)) || !active.versionName) return false;
@@ -215,6 +236,9 @@ EXPORT int32_t forge_fsr_record(void* context, const ForgeDx12Frame* frame) noex
         return 1;
     }
     catch (...) { return 0; }
+}
+EXPORT void forge_fsr_range(void* context, uint32_t sizes[6]) noexcept {
+    static_cast<Session*>(context)->feature->range(sizes);
 }
 EXPORT void forge_fsr_state(void* context, State* state) noexcept {
     *state=static_cast<Session*>(context)->feature->state;

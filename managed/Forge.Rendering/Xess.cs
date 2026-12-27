@@ -7,7 +7,7 @@ public enum XessMode { NativeAA, Quality, Balanced, Performance, UltraPerformanc
 /// <summary>Optional Intel XeSS-SR integration. Dispose before shutdown.</summary>
 public sealed class XessSession : ReconstructionSession
 {
-    XessSession(FrameRenderer renderer, Binding binding) : base(renderer,binding) { }
+    XessSession(FrameRenderer renderer, Binding binding) : base(renderer,binding,"forge_xess_range") { }
 
     public XessMode Mode => (XessMode)ModeId;
 

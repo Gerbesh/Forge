@@ -56,6 +56,7 @@ public sealed class ReconstructionController : IDisposable
     public int RenderHeight { get; private set; }
     public int OutputWidth { get; private set; }
     public int OutputHeight { get; private set; }
+    public RenderResolutionRange? InputRange=>session?.InputRange;
     public DlssResolutionRange? DlssRange => (session as DlssSession)?.Range;
 
     /// <summary>Update the source resolution of an installed DLSS feature between frames.
@@ -63,10 +64,17 @@ public sealed class ReconstructionController : IDisposable
     public bool TrySetDlssRenderSize(int width,int height)
     {
         CheckOwner();
-        if (session is not DlssSession dlss || !dlss.TrySetRenderSize(width,height)) return false;
+        return session is DlssSession && TrySetRenderSize(width,height);
+    }
+
+    /// <summary>Set the input of an active native provider between frames.</summary>
+    public bool TrySetRenderSize(int width,int height)
+    {
+        CheckOwner();
+        if (session==null || !session.TrySetRenderSize(width,height)) return false;
         owned=renderer.Dx12Effect;
-        RenderWidth=dlss.RenderWidth;
-        RenderHeight=dlss.RenderHeight;
+        RenderWidth=session.RenderWidth;
+        RenderHeight=session.RenderHeight;
         return true;
     }
 

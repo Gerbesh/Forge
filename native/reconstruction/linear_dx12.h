@@ -51,6 +51,22 @@ struct Conversion {
     bool reversed=false;
     uint64_t previous=0;
     Image colour, velocity, result, convertedDepth;
+    uint32_t minW=0, minH=0, maxW=0, maxH=0;
+    uint32_t gridW=0, gridH=0, lastW=0, lastH=0;
+    // A scratch grid can be replaced while older command lists are in
+    // flight. Keep each slot's images alive until its descriptor fence retires.
+    struct Inputs { Image c, v, d; uint32_t w=0, h=0; };
+    Inputs retained[FORGE_DX12_SLOTS];
+
+    void range(uint32_t* sizes) const {
+        sizes[0]=minW; sizes[1]=minH;
+        sizes[2]=state.width; sizes[3]=state.height;
+        sizes[4]=maxW; sizes[5]=maxH;
+    }
+    void fixedSize() {
+        minW=maxW=state.width;
+        minH=maxH=state.height;
+    }
     Pipeline decode, encode;
     ComPtr<ID3D12DescriptorHeap> heap;
     UINT stride=0;
@@ -79,6 +95,28 @@ struct Conversion {
             IID_PPV_ARGS(&dst)));
     }
 
+    bool resize(uint32_t w, uint32_t h) {
+        if (gridW==w && gridH==h) return true;
+        // Reuse a recently submitted size. All accesses are ordered on the
+        // same direct queue and restore the initial UAV state before returning.
+        for (const auto& saved:retained) {
+            if (saved.w!=w || saved.h!=h) continue;
+            colour=saved.c;
+            velocity=saved.v;
+            convertedDepth=saved.d;
+            gridW=w; gridH=h;
+            return true;
+        }
+        Inputs next;
+        if (!image(next.c,w,h,rgba) || !image(next.v,w,h,rg) ||
+            (RemapDepth && !image(next.d,w,h,DXGI_FORMAT_R32_FLOAT))) return false;
+        colour=std::move(next.c);
+        velocity=std::move(next.v);
+        convertedDepth=std::move(next.d);
+        gridW=w; gridH=h;
+        return true;
+    }
+
     static constexpr unsigned descriptors = RemapDepth ? 8 : 6;
     bool allocate() {
         D3D12_DESCRIPTOR_HEAP_DESC desc{};
@@ -89,25 +127,29 @@ struct Conversion {
         return check(device->CreateDescriptorHeap(&desc,IID_PPV_ARGS(&heap))) &&
             check(decode.create(device,kPrepare,sizeof(kPrepare))) &&
             check(encode.create(device,kResolve,sizeof(kResolve))) &&
-            image(colour,state.width,state.height,rgba) && image(velocity,state.width,state.height,rg) &&
-            image(result,width,height,rgba) &&
-            (!RemapDepth || image(convertedDepth,state.width,state.height,DXGI_FORMAT_R32_FLOAT));
+            resize(state.width,state.height) && image(result,width,height,rgba);
     }
 
     // Perspective depth passes through unchanged. Orthographic depth needs
     // near/far distances in the order of device-depth values 0 and 1.
     template<class Dispatch>
     bool convert(const ForgeDx12Frame& f, Dispatch dispatch, float nearZ=0, float farZ=0) {
-        if ((f.version!=2 && f.version!=3) || f.size<sizeof(ForgeDx12Reconstruction) ||
+        const bool compatible=f.version==4 ?
+            f.width>=minW && f.width<=maxW && f.height>=minH && f.height<=maxH :
+            (f.version==2 || f.version==3) && f.width==state.width && f.height==state.height;
+        if (!compatible || f.size<sizeof(ForgeDx12Reconstruction) ||
             f.slot>=FORGE_DX12_SLOTS ||
             !(f.flags&FORGE_DX12_RECONSTRUCT) || !f.motion || device!=f.device ||
             ((f.flags&FORGE_DX12_REVERSED)!=0)!=reversed ||
-            f.width!=state.width || f.height!=state.height || f.output_width!=width || f.output_height!=height) {
+            f.output_width!=width || f.output_height!=height) {
             state.stage=7;
             state.result=0;
             previous=0;
             return false;
         }
+        if (!resize(f.width,f.height)) { previous=0; return false; }
+        auto& slot=retained[f.slot];
+        if (slot.c.Get()!=colour.Get()) slot={colour,velocity,convertedDepth,gridW,gridH};
         auto* list=static_cast<List*>(f.commands);
         auto* depth=static_cast<ID3D12Resource*>(f.depth);
         auto* dst=static_cast<ID3D12Resource*>(f.output);
@@ -143,8 +185,11 @@ struct Conversion {
         sample(result.Get(),rgba);
         store(dst,DXGI_FORMAT_R8G8B8A8_UNORM);
         const bool reset=!previous || f.previous!=previous;
-        decode.run(list,heap.Get(),gpu,f.width,f.height,reset?0:f.offset[0]-prior.prior_offset[0],
-                   reset?0:f.offset[1]-prior.prior_offset[1],nearZ,farZ);
+        // Velocity is expressed on this frame's grid. The previous jitter
+        // was in pixels of the last successful input, which can differ.
+        float dx=reset?0:f.offset[0]-prior.prior_offset[0]*(float(f.width)/float(lastW));
+        float dy=reset?0:f.offset[1]-prior.prior_offset[1]*(float(f.height)/float(lastH));
+        decode.run(list,heap.Get(),gpu,f.width,f.height,dx,dy,nearZ,farZ);
         auto barrier=[](ID3D12Resource* resource, D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to) {
             D3D12_RESOURCE_BARRIER b{};
             b.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -168,6 +213,7 @@ struct Conversion {
         list->ResourceBarrier(2,outputs);
         list->ResourceBarrier(3,inputs);
         previous=f.current;
+        lastW=f.width; lastH=f.height;
         ++state.evaluations;
         if (reset) ++state.resets;
         return true;

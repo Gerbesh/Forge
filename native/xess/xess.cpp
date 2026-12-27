@@ -25,7 +25,7 @@ constexpr xess_quality_settings_t modes[] = {
 struct Runtime {
     HMODULE library = nullptr;
     decltype(&xessD3D12CreateContext) create = nullptr;
-    decltype(&xessGetInputResolution) resolution = nullptr;
+    decltype(&xessGetOptimalInputResolution) resolution = nullptr;
     decltype(&xessD3D12Init) init = nullptr;
     decltype(&xessD3D12Execute) execute = nullptr;
     decltype(&xessDestroyContext) destroy = nullptr;
@@ -40,7 +40,7 @@ struct Runtime {
         std::wstring path = std::wstring(directory) + L"\\libxess.dll";
         library = LoadLibraryExW(path.c_str(), nullptr,
             LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
-        return library && bind(create,"xessD3D12CreateContext") && bind(resolution,"xessGetInputResolution")
+        return library && bind(create,"xessD3D12CreateContext") && bind(resolution,"xessGetOptimalInputResolution")
             && bind(init,"xessD3D12Init") && bind(execute,"xessD3D12Execute") && bind(destroy,"xessDestroyContext");
     }
     ~Runtime() { if (library) FreeLibrary(library); }
@@ -66,12 +66,17 @@ struct Feature : forge::Conversion<false> {
         init.qualitySetting=modes[cfg.mode];
         init.initFlags=XESS_INIT_FLAG_LDR_INPUT_COLOR;
         if (reversed) init.initFlags|=XESS_INIT_FLAG_INVERTED_DEPTH;
-        xess_2d_t input{};
-        if (!ok(4,runtime.resolution(context,&init.outputResolution,init.qualitySetting,&input))) return false;
+        xess_2d_t input{}, lo{}, hi{};
+        if (!ok(4,runtime.resolution(context,&init.outputResolution,init.qualitySetting,&input,&lo,&hi))) return false;
         state.width=input.x;
         state.height=input.y;
         if (!input.x || !input.y || input.x>width || input.y>height ||
             (cfg.mode==0 && (input.x!=width || input.y!=height))) return false;
+        fixedSize();
+        if (cfg.mode!=0 && lo.x && lo.y && lo.x<=input.x && lo.y<=input.y &&
+            hi.x>=input.x && hi.y>=input.y && hi.x<=width && hi.y<=height) {
+            minW=lo.x; minH=lo.y; maxW=hi.x; maxH=hi.y;
+        }
         return allocate() && ok(6,runtime.init(context,&init));
     }
 
@@ -128,6 +133,9 @@ EXPORT int32_t forge_xess_configure(Config* cfg) noexcept {
 EXPORT int32_t forge_xess_record(void* context, const ForgeDx12Frame* frame) noexcept {
     try { return context && frame && static_cast<Session*>(context)->feature->record(*frame); }
     catch (...) { return 0; }
+}
+EXPORT void forge_xess_range(void* context, uint32_t sizes[6]) noexcept {
+    static_cast<Session*>(context)->feature->range(sizes);
 }
 EXPORT void forge_xess_state(void* context, State* state) noexcept {
     *state=static_cast<Session*>(context)->feature->state;
