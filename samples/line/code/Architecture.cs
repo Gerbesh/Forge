@@ -113,7 +113,7 @@ public sealed partial class Service
             else m.Oval(x,1.4f+h,z,1.01f,1.32f,1,leaf,5,3);
         }
         // The canal is built edge-to-edge. Painted ripples are on the same local datum in every sector.
-        m.At(quayside);
+        m.At(74); // Water coating in materials/reflections.json, separate from the quay.
         m.Box(0,-.95f,14,24,.1f,25,Ocean);
         m.Mark(0,-.898f,3,24,2.55f,0x246d7f);
         for(int i=0;i<56;i++)

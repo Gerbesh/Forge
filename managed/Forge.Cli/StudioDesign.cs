@@ -32,6 +32,9 @@ internal sealed class StudioDesign
     public string Navigation { get; }
     public string Light { get; }
     public float[] Lighting { get; }
+    public Reflector[] Reflectors { get; } = [];
+    sealed record Coating([property:JsonRequired] uint Id, [property:JsonRequired] float Reflectance,
+        float Roughness=0, float Range=0);
     public string[] Lights { get; }
     public GameContent Content { get; }
     public Preferences Overrides { get; private set; }
@@ -119,6 +122,16 @@ internal sealed class StudioDesign
         Navigation = prefs.Navigation ?? Card.Navigation;
         if (!translations.ContainsKey(Locale) || !translations.ContainsKey(Card.Locale)) throw new InvalidDataException("Expected ru or en");
         if (Navigation is not ("bfs" or "astar") || Card.Navigation is not ("bfs" or "astar")) throw new InvalidDataException("Expected bfs or astar");
+        const string coatings="materials/reflections.json";
+        if(File.Exists(Path.Combine(root,coatings)))
+        {
+            var items=Read<Coating[]>(coatings);
+            var ids=new HashSet<uint>();
+            if(items.Length>64 || items.Any(m=>m==null || !ids.Add(m.Id) ||
+                !(m.Reflectance>0 && m.Reflectance<=1 && m.Roughness>=0 && m.Roughness<=1 && m.Range>=0 && m.Range<=1e12f)))
+                throw new InvalidDataException(coatings+" requires up to 64 unique IDs, reflectance in (0,1], roughness in [0,1] and range in [0,1e12]");
+            Reflectors=items.Select(m=>new Reflector(m.Id,m.Reflectance,m.Roughness,m.Range)).ToArray();
+        }
         var lights = Read<Dictionary<string, float[]>>("materials/lighting.json");
         foreach (var (name, values) in lights)
             if (Check.Id(name) != name || values is not { Length: 8 } || values.Any(v => !float.IsFinite(v) || v < 0 || v > 16) ||

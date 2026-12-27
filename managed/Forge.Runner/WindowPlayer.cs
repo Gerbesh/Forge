@@ -12,7 +12,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
     internal static void Validate(Args args)
     {
         args.Expect(1, "project", "session", "branch", "width", "height", "locale", "light", "bloom", "shading", "navigation", "sound", "slow-frames",
-            "method", "preset", "module", "app-id", "slot-wait-us", "vsync", "reflex", "reflex-module", "reflex-limit", "frame-generation", "ray-shadows", "background-dlss");
+            "method", "preset", "module", "app-id", "slot-wait-us", "vsync", "reflex", "reflex-module", "reflex-limit", "frame-generation", "ray-shadows", "background-dlss", "reflections");
         DirectWindow.RayOptions(args);
         DirectWindow.LatencyOptions(args);
         if (args.Has("method"))
@@ -355,6 +355,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
             case 44: Control("toggle"); break;
             case 74: Control("reset"); break;
             case 21: Control("restart"); break;
+            case 61 when direct!=null: direct.ToggleReflections(); break; // F4
             case 62 when direct!=null: direct.CycleShadows(); break; // F5
             case 63 when direct!=null: direct.Toggle(); break; // F6
             case 64 when direct!=null: direct.CyclePreset(); break; // F7

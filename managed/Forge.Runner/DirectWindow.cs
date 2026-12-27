@@ -35,6 +35,8 @@ internal sealed class DirectWindow : IDisposable
     readonly bool sync;
     readonly FrameRenderer r;
     readonly ReconstructionController control;
+    readonly Reflector[] coatings;
+    bool useReflections, reflectionsActive;
     readonly string? module;
     readonly Guid app;
     readonly ReconstructionMethod vendor;
@@ -81,7 +83,10 @@ internal sealed class DirectWindow : IDisposable
         if (SDL_GetWindowWMInfo(window,ref info)==0 || info.Subsystem!=1 || info.Window==0)
             throw new InvalidOperationException("Expected an SDL2 Win32 window for direct presentation");
         handle=info.Window;
+        coatings=design.Reflectors;
+        useReflections=args.Get("reflections")=="on";
         r=new FrameRenderer {
+            Reflectors=useReflections ? coatings : default,
             RayShadows=RayOptions(args),
             PresentIntermediates=args.Get("frame-generation")=="on",
             MotionVectors=true, Grade=Encoding.UTF8.GetString(design.Grade), Bloom=design.Bloom,
@@ -91,6 +96,7 @@ internal sealed class DirectWindow : IDisposable
         design.Lighting.CopyTo(r.Lighting,0);
         var rays=r.RayShadows==RayShadowMode.Off ? WarmupPipelines.None :
             WarmupPipelines.RayShadows | WarmupPipelines.DeferredMotion;
+        if (!r.Reflectors.IsEmpty) rays|=WarmupPipelines.RayReflections | WarmupPipelines.DeferredMotion;
         FrameRenderer.Prepare(WarmupPipelines.Temporal | rays | (r.DeferredLighting ?
             WarmupPipelines.DeferredMotion | WarmupPipelines.Deferred : WarmupPipelines.ForwardMotion),r.Grade);
         control=new ReconstructionController(r) { BackgroundDlss=args.Get("background-dlss")=="on" };
@@ -229,12 +235,22 @@ internal sealed class DirectWindow : IDisposable
 
     internal static RayShadowMode RayOptions(Args args)
     {
+        if(args.Has("reflections") && (!args.Has("method") || args.Get("reflections") is not ("on" or "off")))
+            throw new ArgumentException("Expected direct --method and --reflections on|off");
         if(args.Has("ray-shadows") && !args.Has("method"))
             throw new ArgumentException("Specify --method for direct ray shadows");
         return args.Get("ray-shadows") switch {
             "hard"=>RayShadowMode.Hard, "soft"=>RayShadowMode.Soft, null or "off"=>RayShadowMode.Off,
             _=>throw new ArgumentException("Expected --ray-shadows off|hard|soft")
         };
+    }
+
+    internal void ToggleReflections()
+    {
+        if(coatings.Length==0) return;
+        useReflections=!useReflections;
+        r.Reflectors=useReflections ? coatings : default;
+        Invalidate();
     }
 
     internal void CycleShadows()
@@ -349,6 +365,7 @@ internal sealed class DirectWindow : IDisposable
             }
         }
         else r.SubmitTracked(control.RenderWidth,control.RenderHeight,projection);
+        reflectionsActive=useReflections && FrameRenderer.ActiveRayReflections;
         activeRays=r.RayShadows==RayShadowMode.Off ? RayShadowMode.Off : FrameRenderer.ActiveRayShadows;
     }
 
@@ -434,6 +451,9 @@ internal sealed class DirectWindow : IDisposable
             result.Actual==requested.Method?"":" (fallback)");
         if (r.RayShadows!=RayShadowMode.Off)
             Title+=activeRays==RayShadowMode.Off ? "   /   RT fallback" : "   /   RT "+activeRays;
+        if (useReflections)
+            Title+=reflectionsActive ? "   /   RT reflections" :
+                coatings.Length==0 ? "   /   No reflective materials" : "   /   Reflections unavailable";
         if (r.PresentIntermediates && requested.Method==ReconstructionMethod.Fsr)
             Title+=generator==null ? "   /   FG unavailable" : "   /   FG "+intermediates;
     }
@@ -450,6 +470,7 @@ internal sealed class DirectWindow : IDisposable
 
     internal object Report()=>new {
         requested=requested.Method.ToString(), preset=requested.Preset.ToString(), vsyncRequested=sync,
+        reflectionsRequested=useReflections, reflectionsActive, reflectorCount=coatings.Length,
         rayShadowsRequested=r.RayShadows.ToString(), rayShadowsActive=activeRays.ToString(),
         backgroundDlss=control.BackgroundDlss, preparingFrames, preparingDlss=control.PreparingDlss,
         timings=new { firstConfigureMs, maxReconfigureMs, firstAppliedMs, gpuRequests, gpuResolved },

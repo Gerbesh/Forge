@@ -43,6 +43,8 @@ dotnet out/runner/Forge.Runner.dll replay --project my_depot --session first
 
 В сборке из исходников [тени от солнца и точечных источников](managed/Forge.Rendering/README.md#трассировка-солнечных-теней) доступны через Vulkan и Direct3D 12 с DXC. В прямом 3D-окне Windows добавьте к `play --method taa` параметр `--ray-shadows soft`. F5 переключает обычную карту теней и два режима трассировки. Точечные источники настраиваются отдельно в C# через `FrameRenderer.RayPointShadows`. На несовместимых устройствах остаётся обычное освещение.
 
+На маршруте «Линия 8» можно увидеть [отражения с трассировкой лучей](managed/Forge.Rendering/README.md#отражения-с-трассировкой-лучей) в канале. Запустите `forge.cmd play --project samples/line --method taa --reflections on`. Клавиша F4 переключает отражения независимо от теней. Набор поверхностей задаётся в `materials/reflections.json` проекта.
+
 ## Локальный комплект Windows 0.4.0
 
 Следующие пути относятся к готовому комплекту. Каталог `out` в Git не входит. Чтобы создать Windows-комплект из текущих исходников, выполните `python -B tools/bundle.py --name Forge-local` и в путях ниже замените `Forge-0.4.0` на `Forge-local`. Новые команды Runner и отчётов доступны из исходников.

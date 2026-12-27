@@ -118,6 +118,28 @@ dotnet run --project tests/Rendering -c Release -- --rays-only --require-rays --
 
 ### Отражения с трассировкой лучей
 
+В прямом 3D-окне Windows переключайте отражения клавишей F4. Для запуска с включённым эффектом добавьте `--reflections on`. Тени включаются независимо. Например, на маршруте «Линия 8» отражает только вода в канале.
+
+```powershell
+./forge.cmd play --project samples/line --width 1920 --height 1080 --method taa --reflections on --ray-shadows soft
+```
+
+Проект задаёт покрытия в необязательном файле `materials/reflections.json`. Для каждой записи обязательны `id` и `reflectance`. По умолчанию шероховатость и дальность равны нулю. После изменения файла перезапустите плеер.
+
+```json
+[
+  { "id": 74, "reflectance": 0.38, "roughness": 0.055, "range": 55 }
+]
+```
+
+В отчёте `play` поля `reconstruction.reflectorCount`, `reflectionsRequested` и `reflectionsActive` показывают число покрытий, запрос эффекта и фактическую активацию. В Windows команда `python tests/play_reflections.py --require-rays` проверяет переключение, сохранность интерфейса и повтор поездки на отдельном рабочем столе. Требуется собранный плеер с шаблоном line. На видеокарте без трассировки уберите `--require-rays`.
+
+При наличии модуля DLSS можно измерить разницу в одном процессе. Флаг `--reflection-pairs` чередует шесть прогонов с отражениями и без них, оставляя выбранный режим теней неизменным. Для вечернего варианта добавьте `--night`. Значения `reports[0].runs[].medianGpuMs` описывают работу GPU после прогрева и не измеряют частоту вывода окна.
+
+```powershell
+dotnet run --project tests/Dlss -c Release -- .work/dlss/ForgeDlss.dll .work/water 1440 Quality --rays --reflection-pairs
+```
+
 Покрытие задаётся на кадр по видимому ID объекта. Можно указать до 64 разных ID в любом порядке, в том числе нулевой. Если включена обработка флагов теней, берите ID после удаления этих флагов. При смене покрытия сбросьте историю движения.
 
 ```csharp

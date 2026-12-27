@@ -18,6 +18,9 @@ if (args is ["--reflex-check",var reflexPath,var samplePath,var height])
 }
 
 bool night = args.Contains("--night");
+bool mirrorPairs = args.Contains("--reflection-pairs");
+bool mirrors = mirrorPairs || args.Contains("--reflections");
+args = args.Where(a=>a!="--reflections" && a!="--reflection-pairs").ToArray();
 bool pairs = args.Contains("--ray-pairs");
 bool rays = pairs || args.Contains("--rays");
 args = args.Where(a=>a!="--rays" && a!="--ray-pairs" && a!="--night").ToArray();
@@ -27,9 +30,9 @@ if (intel && amd) throw new ArgumentException("Choose one module");
 bool visual = args.Contains("--visual");
 args = args.Where(a=>a!="--xess" && a!="--fsr" && a!="--visual").ToArray();
 if (args.Length is not (3 or 4) || !int.TryParse(args[2], out var h) || h is not (1080 or 1440))
-    throw new ArgumentException("Expected module path, fresh output directory, 1080 or 1440, optional mode, --pressure, --switch, --lifecycle or --interpolation (FSR only), optional --xess or --fsr, --rays, --ray-pairs, --night and --visual");
-if(pairs && (visual || args.Length!=4 || args[3].StartsWith("--")))
-    throw new ArgumentException("--ray-pairs requires one reconstruction mode, without --visual");
+    throw new ArgumentException("Expected module path, fresh output directory, 1080 or 1440, optional mode, --pressure, --switch, --lifecycle or --interpolation (FSR only), optional --xess or --fsr, --rays, --ray-pairs, --reflections, --reflection-pairs, --night and --visual");
+if((pairs && mirrorPairs) || ((pairs || mirrorPairs) && (visual || args.Length!=4 || args[3].StartsWith("--"))))
+    throw new ArgumentException("Choose one pair comparison and one reconstruction mode, without --visual");
 var module = Path.GetFullPath(args[0]);
 string output = Path.GetFullPath(args[1]);
 if (Directory.Exists(output)) throw new IOException("Use a fresh output directory");
@@ -48,6 +51,10 @@ void ShadowMode(bool enabled)
     r.RayPointShadows=enabled && night;
 }
 ShadowMode(rays);
+Reflector[] water = mirrors ? JsonSerializer.Deserialize<Reflector[]>(
+    File.ReadAllText(root + "/materials/reflections.json"),JsonSerializerOptions.Web)! : [];
+r.Reflectors=water;
+if(mirrors) r.DeferredLighting=true;
 if(night)
 {
     // Same geometry as the daylight run. Warm lights at the two station signs,
@@ -117,10 +124,11 @@ unsafe void Snapshot(string name)
 
 try
 {
-    FrameRenderer.Prepare(WarmupPipelines.Temporal | (rays
+    FrameRenderer.Prepare(WarmupPipelines.Temporal |
+        (mirrors ? WarmupPipelines.RayReflections : WarmupPipelines.None) | (rays || mirrors
         ? WarmupPipelines.RayShadows | WarmupPipelines.DeferredMotion
         : WarmupPipelines.ForwardMotion));
-    if(rays) Require(FrameRenderer.SupportsRayShadows,"Requested ray shadow test requires a ray-capable device");
+    if(rays || mirrors) Require(FrameRenderer.SupportsRayShadows,"Requested ray shadow test requires a ray-capable device");
     Console.WriteLine(FrameRenderer.Device);
     Require(!Enable(Path.Combine(output,"missing.dll"),"Quality",out _) && !r.TemporalReconstruction, "Missing runtime altered the renderer");
     if (args.Length == 4 && args[3] == "--interpolation" && amd)
@@ -155,7 +163,7 @@ try
     session.Dispose();
     Require(!r.TemporalReconstruction && r.Dx12Effect.Record==0, "Effect leaked after shutdown");
     File.WriteAllText(Path.Combine(output,"report.json"),
-        JsonSerializer.Serialize(new { device=FrameRenderer.Device, provider, w,h, rays, night, reports }, new JsonSerializerOptions{WriteIndented=true}));
+        JsonSerializer.Serialize(new { device=FrameRenderer.Device, provider, w,h, rays, night, mirrors, reports }, new JsonSerializerOptions{WriteIndented=true}));
 }
 finally { session?.Dispose(); FrameRenderer.Shutdown(); }
 
@@ -318,6 +326,7 @@ void Run(string? mode, bool reversed=false)
             r.Submit(sw,sh,Camera(angle));
             if(rays) Require(FrameRenderer.ActiveRayShadows==r.RayShadows &&
                 FrameRenderer.ActiveRayPointShadows==r.RayPointShadows,"Unexpected shadow mode");
+            if(mirrors) Require(FrameRenderer.ActiveRayReflections==!r.Reflectors.IsEmpty,"Unexpected reflection mode");
             bool timed = !capture && r.TryRequestTiming(91);
             r.PresentScaled(w,h,0,hud:hud,hudRevision:1);
             Require(r.LastDx12Status == (session == null ? Dx12Status.Disabled : Dx12Status.Applied),
@@ -380,22 +389,24 @@ void Run(string? mode, bool reversed=false)
         var runs = new List<object>();
         // Interleave on one device to separate the shadow cost from GPU boost,
         // driver startup and the cost of loading a reconstruction runtime.
-        if(pairs)
+        if(pairs || mirrorPairs)
         {
             foreach(bool enable in new[]{ false,true, true,false, false,true })
             {
-                ShadowMode(enable);
+                if(mirrorPairs) r.Reflectors=enable ? water : default;
+                else ShadowMode(enable);
                 r.ResetMotionHistory();
                 int startIndex=gpu.Count;
                 for(int i=0;i<warmup+count;i++)
                     Frame(i*.001f,false,i>=warmup);
-                Require(gpu.Count-startIndex==count,"Missing GPU samples in shadow comparison");
+                Require(gpu.Count-startIndex==count,"Missing GPU samples in paired comparison");
                 var samples=gpu.GetRange(startIndex,count);
                 gpu.RemoveRange(startIndex,count);
                 screen.RemoveRange(startIndex,count);
                 double ms=samples.Order().ElementAt(count/2);
-                runs.Add(new { rays=enable, medianGpuMs=ms, gpuMs=samples });
-                Console.WriteLine($"{name} rays={enable} {count} frames, median GPU {ms:F3} ms");
+                runs.Add(new { rays=pairs ? enable : rays, reflections=mirrorPairs ? enable : mirrors,
+                    medianGpuMs=ms, gpuMs=samples });
+                Console.WriteLine($"{name} {(mirrorPairs ? "reflections" : "rays")}={enable} {count} frames, median GPU {ms:F3} ms");
             }
         }
         var report = new { name,sw,sh,phases, startupMs, staticChange, runs, evaluations=session?.Statistics.Evaluations,
