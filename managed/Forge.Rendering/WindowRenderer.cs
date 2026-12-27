@@ -201,6 +201,7 @@ public sealed partial class FrameRenderer
         ulong hudRevision=0)
     {
         LastPresentation=null;
+        var schedule=TakeSchedule(handle);
         if (!onGpu) throw new InvalidOperationException("Submit a world frame first");
         if (outputWidth<Width || outputWidth>8192) throw new ArgumentOutOfRangeException(nameof(outputWidth));
         if (outputHeight<Height || outputHeight>8192 || outputWidth*outputHeight>16_777_216)
@@ -246,11 +247,11 @@ public sealed partial class FrameRenderer
             LastNativeStatus=NativePassStatus.Disabled;
             var observer=NextPresentationObserver;
             NextPresentationObserver=default;
-            CheckWindow(NextDisplayUiQuads.HasValue || ProfilePresentation || observer!=default
+            CheckWindow(NextDisplayUiQuads.HasValue || ProfilePresentation || observer!=default || schedule.Timer!=null
                 ? PresentObserved(&frame,filtered?0:hudRevision,
                     filtered?filter:null,filtered?filterBytes.Length:0,filtered?front:null,filtered?args:null,
                     sample.Current!=0?&sample:null,native.Record!=0?&descriptor.Pass:null,vk?1u:0u,
-                    native.Record==0?0:vk?VulkanSlotWaitMicros:Dx12SlotWaitMicros,null,observer)
+                    native.Record==0?0:vk?VulkanSlotWaitMicros:Dx12SlotWaitMicros,null,observer,schedule)
                 : vk && VulkanSlotWaitMicros!=0
                 ? forge_renderer_present_vulkan_wait(&frame,Width,Height,filtered?0:hudRevision,
                     filtered?filter:null,filtered?filterBytes.Length:0,filtered?front:null,filtered?args:null,

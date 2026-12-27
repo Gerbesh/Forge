@@ -79,6 +79,77 @@ internal static class InterpolationChecks
         catch(ObjectDisposedException) { }
     }
 
+    internal static void Cadence(string root,int h)
+    {
+        using var form=WindowFixture.Open(root,h,out var mesh);
+        using var pacer=new WindowFramePacer();
+        CheckPacing(form);
+        try
+        {
+            int w=h*16/9;
+            var r=new FrameRenderer();
+            var focus=new Vector3(0,1.3f,0);
+            var view=Matrix4x4.CreateLookAt(focus+new Vector3(7,17,24),focus,Vector3.UnitY);
+            var projection=Matrix4x4.CreateOrthographic(27,27f*h/w,.1f,150);
+            r.SetScene(mesh.Buffer.AsSpan(0,mesh.Count),focus,.3f);
+            var bg=new byte[w*h*4];
+            var pixels=new byte[w*h*4];
+            var reference=new byte[w*h*4];
+            void Draw(bool hold,bool canvas,nint hwnd)
+            {
+                r.Submit(w,h,view*projection);
+                if (hold)
+                {
+                    Check(pacer.TrySchedulePresent(r,long.MaxValue),"Schedule");
+                    Check(!pacer.TrySchedulePresent(r,long.MaxValue),"Overwrote deadline");
+                }
+                if (canvas) r.PresentCanvas(w,h,bg,0,0,w,h,hwnd);
+                else r.PresentScaled(w,h,hwnd);
+                Check((r.LastPresentDelay>TimeSpan.Zero)==(hold && hwnd!=0),"Wait on wrong boundary");
+                if(r.ProfilePresentation)
+                    Check(r.LastPresentation is { Present:>=0 } cost &&
+                        Math.Abs(cost.Pace-r.LastPresentDelay.TotalMilliseconds)<.05,"Pacing attribution");
+                if (canvas) r.CaptureCanvas(pixels);
+                else r.Capture(pixels);
+            }
+            Check(!pacer.TrySchedulePresent(r,0),"Expired wait");
+            r.PresentIntermediates=true;
+            Check(!pacer.TrySchedulePresent(r,long.MaxValue),"Wait would disable interpolation");
+            r.PresentIntermediates=false;
+            r.NextPresentationObserver=new(1,0,12);
+            Check(!pacer.TrySchedulePresent(r,long.MaxValue) && r.NextPresentationObserver.FrameId==12,
+                "Replaced observer");
+            r.NextPresentationObserver=default;
+            foreach (bool canvas in new[] {false,true})
+            {
+                Draw(false,canvas,form.Handle);
+                pixels.CopyTo(reference,0);
+                foreach(bool profile in new[]{false,true})
+                {
+                    r.ProfilePresentation=profile;
+                    Draw(true,canvas,form.Handle);
+                    Check(pixels.AsSpan().SequenceEqual(reference),"Deadline changed output");
+                    Draw(false,canvas,form.Handle);
+                    Draw(true,canvas,0);
+                    Draw(false,canvas,form.Handle);
+                }
+            }
+            Check(pacer.TrySchedulePresent(r,long.MaxValue),"Cancel setup");
+            r.CancelScheduledPresent();
+            Draw(false,false,form.Handle);
+            using (var retired=new WindowFramePacer())
+                Check(retired.TrySchedulePresent(r,long.MaxValue),"Disposed timer setup");
+            r.ProfilePresentation=false;
+            Draw(false,false,form.Handle);
+            Check(pacer.TrySchedulePresent(r,long.MaxValue),"Invalid input setup");
+            try { r.PresentScaled(0,h,form.Handle); throw new Exception("Invalid dimensions accepted"); }
+            catch (Exception e) when (e is ArgumentOutOfRangeException or InvalidOperationException) {}
+            Draw(false,false,form.Handle);
+            Console.WriteLine($"Window cadence, canvas, one-shot wait, pixels and timing passed at {w}x{h}");
+        }
+        finally { FrameRenderer.DetachWindow(); FrameRenderer.Shutdown(); }
+    }
+
     internal static void Layers(string dll,string root,int h,string output,bool expectGenerator)
     {
         int w=h*16/9;

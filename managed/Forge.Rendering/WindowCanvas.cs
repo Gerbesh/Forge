@@ -32,6 +32,7 @@ public sealed partial class FrameRenderer
         ulong revision=0,ReadOnlySpan<byte> hud=default)
     {
         LastPresentation=null;
+        var schedule=TakeSchedule(handle);
         if (!onGpu) throw new InvalidOperationException("Submit a world frame first");
         if (width is <1 or >8192 || height is <1 or >8192 || width*height>16_777_216 ||
             background.Length!=width*height*4) throw new ArgumentException("Expected a complete canvas");
@@ -59,9 +60,9 @@ public sealed partial class FrameRenderer
             var observer=NextPresentationObserver;
             NextPresentationObserver=default;
             uint wait=native.Record==0?0:vk?VulkanSlotWaitMicros:Dx12SlotWaitMicros;
-            CheckWindow(NextDisplayUiQuads.HasValue || ProfilePresentation || observer!=default
+            CheckWindow(NextDisplayUiQuads.HasValue || ProfilePresentation || observer!=default || schedule.Timer!=null
                 ? PresentObserved(&frame,0,null,0,null,null,sample.Current!=0?&sample:null,
-                    native.Record!=0?&descriptor.Pass:null,vk?1u:0u,wait,&canvas,observer)
+                    native.Record!=0?&descriptor.Pass:null,vk?1u:0u,wait,&canvas,observer,schedule)
                 : forge_renderer_present_canvas(&frame,Width,Height,sample.Current!=0?&sample:null,
                     native.Record!=0?&descriptor.Pass:null,vk?1u:0u,wait,&canvas));
             PresentationNumber++;

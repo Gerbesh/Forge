@@ -64,7 +64,7 @@ public sealed partial class FrameRenderer
 
     unsafe int PresentObserved(WindowFrame* frame,ulong revision,byte* code,int codeLength,
         byte* foreground,void* parameters,TemporalFrame* temporal,NativePass* effect,
-        uint vulkan,uint waitMicros,Canvas* canvas,PresentationObserver observer)
+        uint vulkan,uint waitMicros,Canvas* canvas,PresentationObserver observer,PresentDeadline schedule)
     {
         if (NextDisplayUiQuads is { } count)
         {
@@ -81,14 +81,33 @@ public sealed partial class FrameRenderer
             if (status==0 && ProfilePresentation) LastPresentation=displayTiming;
             return status;
         }
-        if (!ProfilePresentation)
-            return forge_renderer_present_marked(frame,Width,Height,revision,code,codeLength,
-                foreground,parameters,temporal,effect,vulkan,waitMicros,canvas,&observer);
-        PresentationTiming timing;
-        int result=forge_renderer_present_profiled(frame,Width,Height,revision,code,codeLength,
-            foreground,parameters,temporal,effect,vulkan,waitMicros,canvas,observer==default?null:&observer,&timing);
-        if (result==0) LastPresentation=timing;
-        return result;
+        bool held=false;
+        try
+        {
+            PresentWait wait=default;
+            if (schedule.Timer is { } timer)
+            {
+                timer.DangerousAddRef(ref held);
+                wait.Timer=timer.DangerousGetHandle();
+                observer=new((nint)(delegate* unmanaged[Cdecl]<PresentWait*,ulong,uint,void>)&DelayPresent,
+                    (nint)(&wait),(ulong)schedule.Timestamp);
+            }
+            PresentationTiming timing=default;
+            int result=ProfilePresentation
+                ? forge_renderer_present_profiled(frame,Width,Height,revision,code,codeLength,
+                    foreground,parameters,temporal,effect,vulkan,waitMicros,canvas,observer==default?null:&observer,&timing)
+                : forge_renderer_present_marked(frame,Width,Height,revision,code,codeLength,
+                    foreground,parameters,temporal,effect,vulkan,waitMicros,canvas,observer==default?null:&observer);
+            LastPresentDelay=wait.Elapsed;
+            if (result==0 && ProfilePresentation)
+            {
+                // The native clock includes observer time in Present.
+                double delay=Math.Min(timing.Present,wait.Elapsed.TotalMilliseconds);
+                LastPresentation=timing with { Present=timing.Present-delay, Pace=timing.Pace+delay };
+            }
+            return result;
+        }
+        finally { if (held) schedule.Timer!.DangerousRelease(); }
     }
 
     /// <summary>Consumed once on entry to native presentation. Clear explicitly

@@ -26,6 +26,12 @@ if (args is ["--pair-layers" or "--pair-fallback",var generator,var sampleRoot,v
     return;
 }
 
+if (args is ["--cadence",var fixturePath,var fixtureHeight])
+{
+    InterpolationChecks.Cadence(fixturePath,int.Parse(fixtureHeight));
+    return;
+}
+
 if (args is ["--policy"])
 {
     ReconstructionPolicy.Check();

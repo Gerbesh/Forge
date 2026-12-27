@@ -101,5 +101,17 @@ public sealed class WindowFramePacer : IDisposable
         return IdleFrameWait.Ready;
     }
 
+    /// <summary>Reserve a short wait after GPU submission, just before the next
+    /// window Present. The deadline is absolute in Stopwatch ticks. One-shot,
+    /// even if validation fails. Keep this pacer alive through Present. A late
+    /// request, existing observer, external display or generated pair wins
+    /// over this optional wait. No messages are dispatched under the GPU lock.</summary>
+    public bool TrySchedulePresent(FrameRenderer renderer,long timestamp)
+    {
+        ArgumentNullException.ThrowIfNull(renderer);
+        ObjectDisposedException.ThrowIf(timer.IsClosed,this);
+        return renderer.SchedulePresent(timer,timestamp);
+    }
+
     public void Dispose()=>timer.Dispose();
 }

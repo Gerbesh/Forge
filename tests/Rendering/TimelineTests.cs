@@ -161,8 +161,46 @@ static class TimelineTests
         Check(queue.LimitQueue, "full budget lost");
     }
 
+    static void CheckCadence()
+    {
+        var c=new FrameCadence(TimeSpan.FromMilliseconds(8));
+        long frequency=Stopwatch.Frequency;
+        long first=2*frequency;
+        long delay=(long)Math.Round(.008*frequency);
+        foreach (int fps in new[] { 24, 60, 120, 144, 240 })
+        {
+            c.Reset();
+            long period=frequency/fps;
+            long lead=Math.Min(delay,period/2);
+            Check(c.Remaining(fps,first)==TimeSpan.Zero, "Initial deadline");
+            for (int i=0;i<fps*10;i++)
+            {
+                long ideal=first+i*frequency/fps;
+                long actual=ideal+(i==0 ? 0 : period/10);
+                Check(c.Remaining(fps,actual)==TimeSpan.Zero,"Due frame postponed");
+                Check(c.StartFrame(fps,actual)==ideal+lead,"Late timer shifted presentation phase");
+                long next=first+(i+1)*frequency/fps;
+                var wait=c.Remaining(fps,actual);
+                Check(wait>TimeSpan.Zero && wait==c.Remaining(fps,actual) &&
+                    c.Remaining(fps,next-1)>TimeSpan.Zero && c.Remaining(fps,next)==TimeSpan.Zero,
+                    "Repeated poll, rounding or clock drift");
+            }
+        }
+        long late=first+30*frequency;
+        Check(c.StartFrame(240,late)==late+frequency/240/2 &&
+            c.Remaining(240,late+frequency/480)>TimeSpan.Zero,"Burst after a stall");
+        Check(c.Remaining(60,late)==TimeSpan.Zero && c.StartFrame(60,late)==late+delay,"Rate change");
+        Check(c.StartFrame(0,late)==0 && c.Remaining(60,late)==TimeSpan.Zero,"Uncapped state");
+        Check(new FrameCadence().StartFrame(60,first)==0,"Implicit presentation delay");
+        Reject<ArgumentOutOfRangeException>(()=>new FrameCadence(TimeSpan.FromMilliseconds(9)));
+        Reject<ArgumentOutOfRangeException>(()=>c.StartFrame(-1,first));
+        Reject<ArgumentOutOfRangeException>(()=>c.Remaining(1001,first));
+        Reject<ArgumentOutOfRangeException>(()=>c.StartFrame(60,long.MaxValue));
+    }
+
     public static void Run()
     {
+        CheckCadence();
         CheckQueue();
         Reject<ArgumentException>(() => new FrameTimeline(["x","x"]));
         Reject<ArgumentOutOfRangeException>(() => new FrameTimeline(["x"], 0));
