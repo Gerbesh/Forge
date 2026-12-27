@@ -1026,11 +1026,103 @@ pub unsafe extern "C" fn forge_render_reflections(
     materials: *const [u32; 4],
     material_count: u32,
 ) -> i32 {
+    unsafe {
+        forge_render_ray_lighting(
+            width,
+            height,
+            vertices,
+            count,
+            view_projection,
+            bgra,
+            ids,
+            depth,
+            lighting,
+            flags,
+            grade,
+            grade_len,
+            origin_scale,
+            sun,
+            points,
+            point_count,
+            fixed_count,
+            revision,
+            grade_parameters,
+            tex_width,
+            tex_height,
+            rgba,
+            texture_revision,
+            transforms,
+            transform_count,
+            lens,
+            ranges,
+            range_count,
+            normal_visibility,
+            diffuse_peak,
+            motion,
+            emitters,
+            emitter_count,
+            materials,
+            material_count,
+            0.,
+            0.,
+        )
+    }
+}
+
+/// # Safety
+/// Same borrowed inputs as forge_render_reflections. Occlusion radius is
+/// measured in world units. Zero radius or strength requests screen-space AO.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn forge_render_ray_lighting(
+    width: u32,
+    height: u32,
+    vertices: *const Vertex,
+    count: u32,
+    view_projection: *const f32,
+    bgra: *mut u8,
+    ids: *mut u32,
+    depth: *mut f32,
+    lighting: *const f32,
+    flags: u32,
+    grade: *const u8,
+    grade_len: u32,
+    origin_scale: *const f32,
+    sun: *const f32,
+    points: *const f32,
+    point_count: u32,
+    fixed_count: u32,
+    revision: u64,
+    grade_parameters: *const f32,
+    tex_width: u32,
+    tex_height: u32,
+    rgba: *const u8,
+    texture_revision: u64,
+    transforms: *const u8,
+    transform_count: u32,
+    lens: *const f32,
+    ranges: *const [u32; 2],
+    range_count: u32,
+    normal_visibility: *mut u8,
+    diffuse_peak: *mut u16,
+    motion: *const gpu::motion::Descriptor,
+    emitters: *const gpu::particles::Emitter,
+    emitter_count: u32,
+    materials: *const [u32; 4],
+    material_count: u32,
+    ambient_radius: f32,
+    ambient_strength: f32,
+) -> i32 {
     PROFILE.set(graph::NO_TIMES);
     VISIBILITY.set(Visibility::OFF);
     REUSED.set(false);
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
         let emitters = unsafe { gpu::particles::inputs(emitters, emitter_count) }?;
+        if !(0. ..=1.0e12).contains(&ambient_radius)
+            || !(0. ..=1.).contains(&ambient_strength)
+            || (ambient_radius > 0. && ambient_strength > 0. && flags & graph::FLAT != 0)
+        {
+            return Err("Invalid ray ambient radius, strength or 3D options".into());
+        }
         let mut mirrors = [[0u32; 4]; gpu::MAX_REFLECTORS];
         if material_count as usize > mirrors.len()
             || (material_count != 0 && (materials.is_null() || flags & graph::FLAT != 0))
@@ -1137,6 +1229,7 @@ pub unsafe extern "C" fn forge_render_reflections(
             unsafe { origin_scale.cast::<[f32; 4]>().read_unaligned() }
         };
         if origin_scale[3] <= 0.
+            || (ambient_strength > 0. && !(ambient_radius * origin_scale[3]).is_finite())
             || !origin_scale.iter().all(|v| v.is_finite())
             || (flags & graph::FLAT != 0 && origin_scale != [0., 0., 0., 1.])
         {
@@ -1256,6 +1349,7 @@ pub unsafe extern "C" fn forge_render_reflections(
             },
             matrix,
             gpu::Lights {
+                ambient: [ambient_radius, ambient_strength],
                 mirrors,
                 lens,
                 parameters,

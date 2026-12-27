@@ -10,6 +10,66 @@ static class RayTests
         return [At(-1,-1), At(-1,1), At(1,1), At(1,1), At(1,-1), At(-1,-1)];
     }
 
+    static void CheckAmbient(int w,int h,Vector3 center,Vertex[] floor)
+    {
+        // The entire wall is outside the camera, even at the edge probes.
+        // Screen-space algorithms cannot observe it. No lamp or sun rays.
+        var r=new FrameRenderer { DirectionalShadows=false, UseShadowFlags=true,
+            CaptureLayers=true, RayAmbient=new(1) };
+        var view=Matrix4x4.CreateLookAt(center+Vector3.UnitY*12,center,-Vector3.UnitZ);
+        var camera=view*Matrix4x4.CreateOrthographic(10,5.625f,.1f,60);
+        r.Lighting[3]=0;
+        r.SetScene(floor,center,.65f);
+        Vertex At(int z,float y,uint flags)=>new(center+new Vector3(5.04f,y,z),-Vector3.UnitX,
+            new(.4f),flags|23);
+        Vertex[] Wall(uint flags=0)=>[At(-2,-.25f,flags),At(2,-.25f,flags),At(2,2,flags),
+            At(2,2,flags),At(-2,2,flags),At(-2,-.25f,flags)];
+        int probe=h/2*w+w-9;
+        float Sample(Vertex[] wall)
+        {
+            r.Draw(w,h,camera,wall);
+            if(!FrameRenderer.ActiveRayAmbient || r.Ids.Contains(23u) || r.Ids[probe]!=5)
+                throw new Exception("Ray AO or off-camera geometry mismatch");
+            return r.LightMap[probe].Diffuse.Y;
+        }
+        float open=Sample([]);
+        var wall=Wall();
+        float blocked=Sample(wall);
+        if(open<.4f || blocked>open*.84f || blocked<open*.3f ||
+            Math.Abs(r.LightMap[w*h/2+w/2].Diffuse.Y-open)>.002f)
+            throw new Exception($"Ambient occlusion missed the off-camera wall {open} {blocked}");
+        var reference=r.Pixels.ToArray();
+        if (Sample(wall)!=blocked || !reference.AsSpan().SequenceEqual(r.Pixels))
+            throw new Exception("Static ambient noise");
+        if (Sample(Wall(FrameRenderer.NoShadow))!=open || Sample(Wall(FrameRenderer.ShadowOnly))!=blocked)
+            throw new Exception("AO caster mask mismatch");
+        r.RayAmbient=new(1,.5f);
+        if(Math.Abs(Sample(wall)-(open+blocked)*.5f)>.002f) throw new Exception("AO strength not linear");
+        r.RayAmbient=new(.02f);
+        if(Sample(wall)!=open) throw new Exception("Blocker outside AO radius");
+        r.RayAmbient=new(1);
+        r.SetRenderSpace(center,.23f);
+        if(Math.Abs(Sample(wall)-blocked)>.005f) throw new Exception("Ambient radius changed with scene scale");
+        r.ReversedZ=true;
+        camera=view*Matrix4x4.CreateOrthographic(10,5.625f,60,.1f);
+        if(Math.Abs(Sample(wall)-blocked)>.005f) throw new Exception("Reverse depth changed ambient visibility");
+        r.Lights=[new(center+new Vector3(4,2,0),6,Vector3.One,1)];
+        r.Lighting[3]=1;
+        r.Lighting[4]=r.Lighting[5]=r.Lighting[6]=0;
+        float direct=Sample([]);
+        if(direct<.4f || direct!=Sample(wall)) throw new Exception("Ambient rays attenuated direct light");
+        r.CaptureLayers=false;
+        r.View=FrameView.AmbientOcclusion;
+        r.Draw(w,h,camera,wall);
+        if(!FrameRenderer.ActiveRayAmbient || r.Pixels[probe*4]>=243 || r.Pixels[(w*h/2+w/2)*4]!=255)
+            throw new Exception("AO debug view did not expose traced visibility");
+        r.RayAmbient=default;
+        r.Draw(w,h,camera,wall);
+        if(FrameRenderer.ActiveRayAmbient || r.Pixels[probe*4]<250)
+            throw new Exception("Screen-space mode retained the off-camera wall");
+        Console.WriteLine($"Ambient sky visibility {blocked/open:F3}, direct irradiance {direct:F3}");
+    }
+
     static void CheckPointLights(int w, int h, Vector3 center, Vertex[] floor, Vertex[] high)
     {
         var r=new FrameRenderer { SunDirection=new(1,1,0), UseShadowFlags=true, CaptureLayers=true,
@@ -93,6 +153,9 @@ static class RayTests
         {
             Require(!require && FrameRenderer.ActiveRayShadows==RayShadowMode.Off &&
                 reference.AsSpan().SequenceEqual(r.Pixels),"Missing ray support or wrong raster fallback");
+            r.RayAmbient=new(1);
+            Draw();
+            Require(!FrameRenderer.ActiveRayAmbient && reference.AsSpan().SequenceEqual(r.Pixels),"AO fallback");
             r.Reflectors=new Reflector[]{new(5,.9f)};
             Draw();
             Require(!FrameRenderer.ActiveRayReflections && reference.AsSpan().SequenceEqual(r.Pixels),"Reflection fallback");
@@ -140,6 +203,7 @@ static class RayTests
         r.DirectionalShadows=false;
         Draw();
         Require(FrameRenderer.ActiveRayShadows==RayShadowMode.Off && Visibility(0)>.99f,"Disabled sun shadows");
+        CheckAmbient(w,h,center,floor);
         CheckPointLights(w,h,center,floor,high);
         ReflectionTests.Check(w,h,center);
         if(!profile) return;

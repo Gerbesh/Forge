@@ -99,7 +99,8 @@ int32_t forge_render_lit(uint32_t width, uint32_t height,
 #define FORGE_RAY_SOFT (1u << 4)
 #define FORGE_RAY_POINTS (1u << 11)
 #define FORGE_STATUS_REFLECTIONS (1u << 1)
-/* Prepared device status. Bit 0 means inline ray support. Bits 1, 3, 4 and 11
+#define FORGE_STATUS_RAY_AMBIENT (1u << 2)
+/* Prepared device status. Bit 0 means inline ray support. Bits 1, 2, 3, 4 and 11
    reflect the active mode on the shared renderer after a successful draw. */
 uint32_t forge_renderer_ray_status(void);
 /* Bits 0-2: 0 color, 1 normals, 2 depth, 3 AO, 4 lighting.
@@ -319,6 +320,24 @@ int32_t forge_render_reflections(uint32_t width, uint32_t height,
                          const ForgeMotion *motion,
                          const ForgeParticleEmitter *emitters, uint32_t emitter_count,
                          const ForgeReflector *materials, uint32_t material_count);
+/* Additional ray-traced ambient visibility for the sky term. Radius in world
+   units [0,1e12], strength [0,1]. Zero or no ray support keeps screen-space AO. */
+int32_t forge_render_ray_lighting(uint32_t width, uint32_t height,
+                         const ForgeVertex *vertices, uint32_t vertex_count,
+                         const float *view_projection, uint8_t *bgra,
+                         uint32_t *ids, float *depth, const float *lighting,
+                         uint32_t flags, const uint8_t *grade, uint32_t grade_len,
+                         const float *origin_scale, const float *sun,
+                         const float *points, uint32_t point_count,
+                         uint32_t fixed_count, uint64_t revision, const float *grade_parameters,
+                         uint32_t tex_width, uint32_t tex_height, const uint8_t *rgba, uint64_t texture_revision,
+                         const ForgeRigidTransform *transforms, uint32_t transform_count, const float *lens,
+                         const uint32_t (*ranges)[2], uint32_t range_count,
+                         uint8_t *normal_visibility, uint16_t *diffuse_peak,
+                         const ForgeMotion *motion,
+                         const ForgeParticleEmitter *emitters, uint32_t emitter_count,
+                         const ForgeReflector *materials, uint32_t material_count,
+                         float ambient_radius, float ambient_strength);
 /* Explicit synchronous capture. RGBA16Float: previous minus current XY
    (render pixels, Y down), previous depth, validity. Expires on next draw. */
 int32_t forge_renderer_read_motion(uint64_t token, uint32_t width, uint32_t height, uint16_t *out);

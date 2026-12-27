@@ -52,7 +52,7 @@ fn bounce(origin: vec3f, direction: vec3f, limit: f32, sky: vec3f) -> vec3f {
         let p = Interpolated(vec4f(0.),point,n,tint,0u);
         let ndl = max(dot(scene.sun.xyz,n),0.);
         let vis = light_visibility(point,n,ndl);
-        let diffuse = irradiance(p,n,ndl,vis,true);
+        let diffuse = irradiance(p,n,ndl,vis,true,1.);
         color = surface_lighting(tint,n,-direction,ndl,vis,diffuse);
     }
     return mix(color,sky,smoothstep(limit*.85,limit,hit.t));

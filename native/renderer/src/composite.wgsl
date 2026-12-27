@@ -35,6 +35,12 @@ fn to_world(uv: vec2f, depth: f32) -> vec3f {
 
 fn contact(uv: vec2f, q: vec2i, dims: vec2f, normal: vec4f) -> f32 {
     if (normal.w < 0.5) {return 1.;}
+    // The DXR/Vulkan ray pass has already attenuated the sky term before
+    // direct lights and reflections. Do not apply a second screen-space mask.
+    if (scene.filters.z > 0.) {
+        if (scene.eye.w == 3.) { return textureLoad(color,q,0).r; }
+        return 1.;
+    }
     let depth = textureLoad(depths, q, 0);
     let p = to_world(uv, depth);
     let n = normal.xyz * 2. - 1.;

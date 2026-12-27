@@ -141,7 +141,7 @@ fn surface_normal(raw: vec3f) -> vec3f {
 
 // Secondary hits can lie outside the camera, so the primary pixel's light
 // tile cannot reject any lights for them. The sphere test still applies.
-fn irradiance(p: Interpolated, n: vec3f, ndl: f32, vis: f32, secondary: bool) -> vec3f {
+fn irradiance(p: Interpolated, n: vec3f, ndl: f32, vis: f32, secondary: bool, ambient_visibility_factor: f32) -> vec3f {
     let sun = scene.sun.xyz;
     let hemi = mix(vec3f(0.325,0.28,0.24), vec3f(0.51,0.565,0.66), n.y * 0.5 + 0.5);
     // Cool reflected sky on the far side of the silhouette, warm key light.
@@ -149,7 +149,7 @@ fn irradiance(p: Interpolated, n: vec3f, ndl: f32, vis: f32, secondary: bool) ->
     // Multipliers affect radiance only. A light switched off keeps its direction.
     let direct = scene.sun_rgb_intensity.rgb * scene.sun_rgb_intensity.w;
     let ambient = scene.ambient_rgb_exposure.rgb;
-    var diffuse = sky * ambient + vec3f(0.82,0.745,0.61) * ndl * vis * direct;
+    var diffuse = sky * ambient * ambient_visibility_factor + vec3f(0.82,0.745,0.61) * ndl * vis * direct;
     let tile = vec2u(p.pos.xy) >> vec2u(5u);
     let active_lights = scene.columns[tile.x] & scene.rows[tile.y];
     for (var group = 0u; group*32u < u32(scene.sun.w); group++) {
@@ -216,7 +216,9 @@ fn illuminate(p: Interpolated, n: vec3f, unlit: bool) -> Captured {
     let vis = light_visibility(p.world, n, ndl);
     // The lower half is reserved for unlit pixels (see contact in composite).
     out.normal.a = 0.5 + 0.5 * vis;
-    let diffuse = irradiance(p,n,ndl,vis,false);
+    var local_ambient = 1.;
+    // FORGE_RAY_AMBIENT
+    let diffuse = irradiance(p,n,ndl,vis,false,local_ambient);
     if (scene.eye.w == 4.) {
         out.color = vec4f(diffuse * scene.ambient_rgb_exposure.w, 1.);
         return out;

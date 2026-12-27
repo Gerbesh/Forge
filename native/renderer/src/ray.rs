@@ -173,6 +173,7 @@ fn palette(v: &[u8], count: usize) -> Option<usize> {
 const SHADOW: u8 = 1;
 const MIRROR: u8 = 2;
 const MASKS: [u8; 3] = [SHADOW | MIRROR, MIRROR, SHADOW];
+pub(super) const AMBIENT: u32 = 4;
 pub(super) const REFLECTIONS: u32 = 2; // ray_status bit, not a draw flag
 
 #[derive(Default)]
@@ -428,6 +429,7 @@ impl Guides {
 }
 
 struct RayPipelines {
+    ambient: Option<RenderPipeline>,
     guided: Option<RenderPipeline>,
     lighting: RenderPipeline,
     capture: RenderPipeline,
@@ -442,6 +444,17 @@ impl RayPipelines {
                 "weight *= point_visibility(p.world, n, delta, d2, cosine * radiance.w);",
             );
         code.push_str(include_str!("ray_shadow.wgsl"));
+        code = code.replace(
+            "// FORGE_RAY_AMBIENT",
+            r#"
+            local_ambient=ambient_visibility(p,n);
+            if (scene.eye.w == 3. && scene.filters.z != 0u) {
+                out.color=vec4f(vec3f(local_ambient),1.);
+                return out;
+            }
+        "#,
+        );
+        code.push_str(include_str!("ray_ambient.wgsl"));
         if reflections {
             code = code.replace("// FORGE_REFLECTIONS", "lit = reflect_surface(p,n,lit);");
             code.push_str(include_str!("ray_reflection.wgsl"));
@@ -471,6 +484,16 @@ impl RayPipelines {
     fn new(device: &Device, reflections: bool) -> Result<Self, String> {
         let shader = Self::shader(device, reflections, false)?;
         device.push_error_scope(ErrorFilter::Validation);
+        let ambient = (!reflections).then(|| {
+            pipeline(
+                device,
+                &shader,
+                "screen",
+                Some("trace_ambient"),
+                &[NORMAL],
+                None,
+            )
+        });
         let lighting = pipeline(
             device,
             &shader,
@@ -492,6 +515,7 @@ impl RayPipelines {
             return Err(format!("ray lighting: {e}"));
         }
         Ok(Self {
+            ambient,
             lighting,
             capture,
             guided: None,
@@ -568,6 +592,40 @@ impl Shadows {
         self.casters.encode(encoder, &mut self.top, placement);
     }
 
+    pub(super) fn ambient(
+        &self,
+        gpu: &Gpu,
+        s: &Surface,
+        encoder: &mut CommandEncoder,
+        timestamp_writes: Option<RenderPassTimestampWrites<'_>>,
+    ) {
+        let g = s.gbuffer.as_ref().unwrap();
+        let pipeline = self.shadows.ambient.as_ref().unwrap();
+        let entries = [
+            (0, gpu.uniform.as_entire_binding()),
+            (4, BindingResource::TextureView(&g.base.view)),
+            (5, BindingResource::TextureView(&g.normal.view)),
+            (6, BindingResource::TextureView(&s.depth.view)),
+            (7, self.top.as_binding()),
+        ]
+        .map(|(binding, resource)| BindGroupEntry { binding, resource });
+        let group = gpu.device.create_bind_group(&BindGroupDescriptor {
+            label: Some("Ray ambient receivers"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &entries,
+        });
+        let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+            label: Some("Ambient visibility rays"),
+            color_attachments: &[s.ambient.as_ref().unwrap().attachment(Color::TRANSPARENT)],
+            depth_stencil_attachment: None,
+            timestamp_writes,
+            occlusion_query_set: None,
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
     pub fn lighting(&self, gpu: &Gpu, s: &Surface, capture: bool) -> Pass {
         let g = s.gbuffer.as_ref().unwrap();
         let reflect = gpu.active_rays & REFLECTIONS != 0;
@@ -591,6 +649,10 @@ impl Shadows {
             (5, BindingResource::TextureView(&g.normal.view)),
             (6, BindingResource::TextureView(&s.depth.view)),
             (7, self.top.as_binding()),
+            (
+                11,
+                BindingResource::TextureView(&s.ambient.as_ref().unwrap_or(&g.base).view),
+            ),
         ]
         .map(|(binding, resource)| BindGroupEntry { binding, resource });
         let mut expanded;
@@ -631,6 +693,7 @@ impl Gpu {
         &mut self,
         has_lamps: bool,
         mirrors: bool,
+        ambient: bool,
         data: Input<'_>,
     ) -> Result<bool, String> {
         self.active_rays = 0;
@@ -640,6 +703,9 @@ impl Gpu {
         }
         if !has_lamps {
             requested &= !RAY_POINTS;
+        }
+        if ambient {
+            requested |= AMBIENT;
         }
         if mirrors {
             requested |= REFLECTIONS;

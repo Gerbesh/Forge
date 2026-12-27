@@ -120,6 +120,7 @@ pub struct Lights<'a> {
     pub sun: Vec3,
     pub lamps: &'a [[f32; 8]],
     pub mirrors: &'a [[u32; 4]],
+    pub ambient: [f32; 2],
 }
 const ATTRS: [VertexAttribute; 4] = vertex_attr_array![
     0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Uint32];
@@ -430,6 +431,7 @@ struct Surface {
     bloom: Option<BloomTargets>,
     gbuffer: Option<deferred::GBuffer>,
     guides: Option<ray::Guides>,
+    ambient: Option<Image>,
     focus: Option<(Image, BindGroup)>,
     readback: Option<Buffer>,
     pitch: u32,
@@ -510,6 +512,7 @@ impl Surface {
             bloom: None,
             gbuffer: None,
             guides: None,
+            ambient: None,
             focus: None,
             readback: None,
             pitch,
@@ -983,6 +986,7 @@ impl Gpu {
         }: Geometry<'_>,
         vp: Mat4,
         Lights {
+            ambient,
             mirrors,
             lens,
             parameters,
@@ -1049,6 +1053,9 @@ impl Gpu {
         // Keep the material table in the frame key, including ID zero. An edit
         // changes lighting without invalidating the geometry acceleration data.
         data[FILTERS + 1] = f32::from_bits(mirrors.len() as u32);
+        // Keep the requested AO in the retained-frame key. Activate the GPU
+        // path only if the submitted geometry has a usable acceleration structure.
+        data[FILTERS + 2..FILTERS + 4].copy_from_slice(&ambient);
         data[MIRRORS..MIRRORS + mirrors.len() * 4].copy_from_slice(bytemuck::cast_slice(mirrors));
         data[56..64].copy_from_slice(&lighting);
         data[64..68].copy_from_slice(&origin_scale);
@@ -1140,8 +1147,6 @@ impl Gpu {
         if !transforms.is_empty() {
             self.queue.write_buffer(&self.transforms, 0, transforms);
         }
-        self.queue
-            .write_buffer(&self.uniform, 0, bytemuck::cast_slice(&data));
         if len > 0 {
             self.queue.write_buffer(&self.vertices, 0, triangles)
         }
@@ -1187,6 +1192,9 @@ impl Gpu {
         let trace = self.prepare_rays(
             !lamps.is_empty(),
             !mirrors.is_empty() && self.flags & crate::graph::VIEW == 0,
+            ambient[0] > 0.
+                && ambient[1] > 0.
+                && matches!(self.flags & crate::graph::VIEW, 0 | 3 | 4),
             ray::Input {
                 fixed: prefix,
                 ranges,
@@ -1195,6 +1203,12 @@ impl Gpu {
                 transforms,
             },
         )?;
+        let ray_ambient = self.active_rays & ray::AMBIENT != 0;
+        if !ray_ambient {
+            data[FILTERS + 2] = 0.;
+        }
+        self.queue
+            .write_buffer(&self.uniform, 0, bytemuck::cast_slice(&data));
         if trace {
             flags |= crate::graph::DEFERRED;
             // Keep the sun's raster pass when only local lights use ray queries.
@@ -1253,6 +1267,20 @@ impl Gpu {
             }
         }
         let surface = self.surface.as_mut().unwrap();
+        if ray_ambient {
+            surface.ambient.get_or_insert_with(|| {
+                Image::new(
+                    &self.device,
+                    "Ray ambient visibility",
+                    w.div_ceil(2),
+                    h.div_ceil(2),
+                    NORMAL,
+                    TextureUsages::TEXTURE_BINDING,
+                )
+            });
+        } else {
+            surface.ambient = None;
+        }
         if history.as_ref().is_some_and(motion::History::guides)
             && self.active_rays & ray::REFLECTIONS != 0
             && self.device.limits().max_color_attachment_bytes_per_sample >= ray::GUIDE_BYTES
@@ -1462,6 +1490,18 @@ impl Gpu {
                     pass.draw(0..count, if motion.is_some() { 1..2 } else { 0..1 });
                 }
                 Stage::Lighting => {
+                    let mut writes = self.timestamp(index);
+                    if ray_ambient {
+                        let start = writes.as_mut().map(|t| RenderPassTimestampWrites {
+                            query_set: t.query_set,
+                            beginning_of_pass_write_index: t.beginning_of_pass_write_index.take(),
+                            end_of_pass_write_index: None,
+                        });
+                        self.rays
+                            .as_ref()
+                            .unwrap()
+                            .ambient(self, s, &mut encoder, start);
+                    }
                     let rays = trace.then(|| {
                         self.rays
                             .as_ref()
@@ -1500,7 +1540,7 @@ impl Gpu {
                         label: Some("Deferred lighting"),
                         color_attachments: &attachments[..count],
                         depth_stencil_attachment: None,
-                        timestamp_writes: self.timestamp(index),
+                        timestamp_writes: writes,
                         occlusion_query_set: None,
                     });
                     if let Some(rt) = &rays {
@@ -1684,6 +1724,7 @@ fn direct_resize_skips_staging_and_offscreen_grows_on_demand() {
                 sun: Vec3::Y,
                 lamps: &[],
                 mirrors: &[],
+                ambient: [0.; 2],
             },
             outputs,
         )
