@@ -700,7 +700,9 @@ impl Gpu {
                 query: device.create_query_set(&QuerySetDescriptor {
                     label: Some("GPU ticks"),
                     ty: QueryType::Timestamp,
-                    count: ((PASS_COUNT + 1) * 2) as u32,
+                    // World passes plus two independently timed compositions
+                    // when presenting a generated frame before the real one.
+                    count: ((PASS_COUNT + 2) * 2) as u32,
                 }),
                 resolve: buffer(
                     &device,

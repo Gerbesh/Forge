@@ -678,7 +678,7 @@ impl Gpu {
             ..Default::default()
         });
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        let mut writes = self.present_timing.writes(self.timing.as_ref());
+        let mut writes = self.present_timing.writes(self.timing.as_ref(), false);
         let offset = temporal.map_or([0.; 2], |t| t.offset);
         if offset != screen.offset {
             let [x, y] = offset;
@@ -930,7 +930,8 @@ impl Gpu {
                 world_pipe,
                 &[BindingResource::TextureView(&view)],
             );
-            compose(&mut encoder, &target, None);
+            compose(&mut encoder, &target, writes.take());
+            writes = self.present_timing.writes(self.timing.as_ref(), true);
             screen.composite_canvas(&mut encoder);
             clock.split(|m| &mut m.compose);
             let image = match screen.acquire(&mut encoder) {
@@ -971,9 +972,12 @@ impl Gpu {
         if swap.is_some() {
             clock.split(|m| &mut m.acquire);
         }
-        let sample = self
-            .present_timing
-            .resolve(&self.device, self.timing.as_ref(), &mut encoder);
+        let sample = self.present_timing.resolve(
+            &self.device,
+            self.timing.as_ref(),
+            &mut encoder,
+            intermediate_start.is_some(),
+        );
         clock.split(|m| &mut m.compose);
         self.queue.submit([encoder.finish()]);
         clock.split(|m| &mut m.submit);

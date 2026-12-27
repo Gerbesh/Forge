@@ -3,7 +3,8 @@ using System.Runtime.InteropServices;
 namespace Forge;
 
 /// <summary>Milliseconds on the GPU. Retained world and skipped passes are -1.
-/// Screen includes upscaling, decals and HUD. It excludes the optional screen
+/// Screen includes upscaling, decals and HUD. Paired presents sum the two
+/// compositions, excluding the gap between them. It excludes the optional screen
 /// filter, window blit and display wait.</summary>
 [StructLayout(LayoutKind.Sequential)]
 public readonly record struct DirectTiming(
