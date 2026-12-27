@@ -63,9 +63,12 @@ public sealed unsafe partial class FsrSession : ReconstructionSession
 
     public static bool TryEnable(FrameRenderer renderer, string library, int width, int height,
         FsrMode mode, [NotNullWhen(true)] out FsrSession? session, out string reason)
-        => Start(renderer,library,null,"forge_fsr_","amd_fidelityfx_upscaler_dx12.dll",width,height,mode,
-            static (r,b) => new FsrSession(r,b,NativeLibrary.GetExport(b.Library,"forge_fsr_frame"),
-                NativeLibrary.GetExport(b.Library,"forge_fsr_provider")),out session,out reason);
+        => Start(renderer,library,null,ReconstructionMethod.Fsr,width,height,mode,
+            FromBinding,out session,out reason);
+
+    internal static FsrSession FromBinding(FrameRenderer r,Binding b) =>
+        new(r,b,NativeLibrary.GetExport(b.Library,"forge_fsr_frame"),
+            NativeLibrary.GetExport(b.Library,"forge_fsr_provider"));
 
     public bool TryConfigure(int width,int height,FsrMode mode,out string reason)
         => Configure(width,height,mode,out reason);

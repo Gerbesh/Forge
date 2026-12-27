@@ -4,7 +4,7 @@ namespace Forge;
 
 public abstract unsafe partial class ReconstructionSession
 {
-    // One device reference spans the off-thread NGX initialization and its
+    // One device reference spans the off-thread SDK initialization and its
     // private D3D12 queue. The original visitor may only borrow the device.
     [DllImport("forge_renderer", EntryPoint="forge_renderer_visit_dx12")]
     static extern int VisitDevice(delegate* unmanaged[Cdecl]<nint*,nint,void> visitor,nint* context);
@@ -24,42 +24,45 @@ public abstract unsafe partial class ReconstructionSession
         return VisitDevice(&RetainDevice,&device)==0 ? device : 0;
     }
 
-    internal bool Matches(int width,int height,DlssMode mode) =>
-        width==OutputWidth && height==OutputHeight && (int)mode==ModeId && renderer.ReversedZ==reversed;
+    internal bool Matches(int width,int height,int mode) =>
+        width==OutputWidth && height==OutputHeight && mode==ModeId && renderer.ReversedZ==reversed;
 
     // The controller owns this session exclusively. Retire queued work before
-    // handing its module, device and NGX feature to the loader. No renderer
+    // handing its module, device and native feature to the loader. No renderer
     // state, callbacks or borrowed strings are accessed by the worker.
-    Binding DetachDlss()
+    Binding DetachForLoad()
     {
-        if (this is not DlssSession || module==0 || renderer.Dx12Effect!=effect)
-            throw new InvalidOperationException("DLSS recorder is not active");
+        if (module==0 || renderer.Dx12Effect!=effect)
+            throw new InvalidOperationException("Reconstruction recorder is not active");
         renderer.Dx12Effect=default;
         renderer.SetReconstructionJitter(0);
         Config cfg=new() { Size=sizeof(Config), Session=effect.Context, Mode=ModeId,
             Width=OutputWidth, Height=OutputHeight, Reversed=reversed ? 1 : 0,
             State=new() { Width=OptimalWidth, Height=OptimalHeight } };
         Binding binding=new(module,cfg,effect.Record,(nint)read,(nint)close,(nint)configure);
-        module=0; // CloseUnused or the next DlssSession now owns it.
+        module=0; // CloseUnused or the next session now owns it.
         return binding;
     }
 
-    internal sealed class DlssLoad : IDisposable
+    internal sealed class NativeLoad : IDisposable
     {
         Task<(Binding Binding,string Reason)> task;
+        internal readonly ReconstructionMethod Method;
         internal readonly string Library;
         internal readonly Guid Project;
         bool consumed;
         internal bool Retiring { get; private set; }
+        internal bool Closing { get; private set; }
 
-        internal DlssLoad(string library,Guid project,int width,int height,DlssMode mode,bool reversed,
-            DlssSession? active=null)
+        internal NativeLoad(ReconstructionMethod method,string library,Guid project,int width,int height,
+            int mode,bool reversed,ReconstructionSession? active)
         {
+            Method=method;
             Library=library;
             Project=project;
             if (active!=null)
             {
-                task=Task.FromResult((active.DetachDlss(),""));
+                task=Task.FromResult((active.DetachForLoad(),""));
                 Retiring=true;
                 return;
             }
@@ -75,7 +78,7 @@ public abstract unsafe partial class ReconstructionSession
                 {
                     try
                     {
-                        Load(library,project,"forge_dlss_","nvngx_dlss.dll",width,height,(int)mode,reversed,
+                        Load(library,method==ReconstructionMethod.Dlss ? project : null,method,width,height,mode,reversed,
                             device,out var binding,out string reason);
                         return (binding,reason);
                     }
@@ -86,7 +89,7 @@ public abstract unsafe partial class ReconstructionSession
         }
 
         // Poll the old native fence between frames. The renderer is free to
-        // draw TAA, but the worker must not replace the old NGX feature yet.
+        // draw TAA, but the worker must not replace the old SDK feature yet.
         internal bool Ready
         {
             get
@@ -100,21 +103,38 @@ public abstract unsafe partial class ReconstructionSession
             }
         }
 
+        // Once the last GPU reference has retired, driver teardown can take
+        // longer than a frame. Keep the module loaded until CloseUnused exits.
+        internal bool TryClose()
+        {
+            if (!Ready) return false;
+            if (Closing) return true;
+            var binding=task.GetAwaiter().GetResult().Binding;
+            if (binding.Library==0) return true;
+            task=Task.Run(() =>
+            {
+                binding.CloseUnused();
+                return (default(Binding),"");
+            });
+            Closing=true;
+            return false;
+        }
+
         // Keep only one configuration in flight. If a resize or another
         // preset arrived meanwhile, never install the stale dimensions.
-        internal bool PreparedFor(int width,int height,DlssMode mode,bool reversed)
+        internal bool PreparedFor(int width,int height,int mode,bool reversed)
         {
             if (!Ready) return false;
             var binding=task.GetAwaiter().GetResult().Binding;
             var previous=binding.Config;
             int depth=reversed ? 1 : 0;
             if (binding.Library==0 || (previous.Width==width && previous.Height==height &&
-                previous.Mode==(int)mode && previous.Reversed==depth)) return true;
+                previous.Mode==mode && previous.Reversed==depth)) return true;
 
             task=Task.Run(() =>
             {
                 Config next=new() { Size=sizeof(Config), Session=binding.Config.Session,
-                    Width=width, Height=height, Mode=(int)mode, Reversed=depth };
+                    Width=width, Height=height, Mode=mode, Reversed=depth };
                 if (((delegate* unmanaged[Cdecl]<Config*,int>)binding.Configure)(&next)!=0)
                     return (binding with { Config=next },"");
                 binding.CloseUnused();
@@ -123,14 +143,22 @@ public abstract unsafe partial class ReconstructionSession
             return false;
         }
 
-        internal DlssSession? Take(FrameRenderer renderer,out string reason)
+        internal ReconstructionSession? Take(FrameRenderer renderer,out string reason)
         {
-            if (consumed || !Ready) throw new InvalidOperationException("DLSS preparation not ready");
+            if (consumed || !Ready) throw new InvalidOperationException("Reconstruction preparation not ready");
             var result=task.GetAwaiter().GetResult();
             consumed=true;
             reason=result.Reason;
             if (result.Binding.Library==0) return null;
-            try { return new DlssSession(renderer,result.Binding); }
+            try
+            {
+                return Method switch {
+                    ReconstructionMethod.Dlss=>new DlssSession(renderer,result.Binding),
+                    ReconstructionMethod.Xess=>new XessSession(renderer,result.Binding),
+                    ReconstructionMethod.Fsr=>FsrSession.FromBinding(renderer,result.Binding),
+                    _=>throw new InvalidOperationException("Unexpected reconstruction method")
+                };
+            }
             catch { result.Binding.CloseUnused(); throw; }
         }
 

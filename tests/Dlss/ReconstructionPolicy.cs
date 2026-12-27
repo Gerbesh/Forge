@@ -82,11 +82,63 @@ internal static class ReconstructionPolicy
         Draw(ReconstructionMethod.Taa,NativePassStatus.Disabled);
         c.Dispose();
         if (r.TemporalReconstruction || r.Dx12Effect.Record!=0) throw new Exception("Controller leaked");
+
+        using var asyncControl=new ReconstructionController(r) { BackgroundReconstruction=true };
+        int waiting=0;
+        void WaitFor(ReconstructionSettings setting)
+        {
+            timer.Restart();
+            bool ready=modules.Select(asyncControl,setting,w,h);
+            while (!ready)
+            {
+                if (!asyncControl.Preparing || asyncControl.Active!=ReconstructionMethod.Taa ||
+                    timer.Elapsed.TotalSeconds>45 || r.Dx12Effect.Record!=0)
+                    throw new Exception($"Load failed for {setting} {asyncControl.Reason}");
+                r.Submit(w,h,camera);
+                r.PresentScaled(w,h,0);
+                if (asyncControl.LastFrame?.Actual!=ReconstructionMethod.Taa)
+                    throw new Exception("Stale provider published while loading");
+                waiting++;
+                if (asyncControl.PreparationReady) ready=modules.Select(asyncControl,setting,w,h);
+                else Thread.Sleep(8);
+            }
+            if (asyncControl.Preparing || asyncControl.Active!=setting.Method || asyncControl.Requested!=setting)
+                throw new Exception($"Stale setting installed instead of {setting}");
+            asyncControl.SetFrame(FsrCamera.Orthographic(.1f,150,27f*h/w,30),16);
+            r.Submit(asyncControl.RenderWidth,asyncControl.RenderHeight,camera);
+            r.PresentScaled(w,h,0);
+            r.Capture(pixels);
+            if (asyncControl.LastFrame!=new ReconstructionFrame(setting.Method,NativePassStatus.Applied))
+                throw new Exception($"Expected {setting}, actual {asyncControl.LastFrame}");
+        }
+
+        // Replace a pending provider, then resize and change quality while
+        // a native reconfiguration is still outstanding. Only the last wins.
+        modules.Select(asyncControl,new(ReconstructionMethod.Fsr),w,h);
+        WaitFor(new(ReconstructionMethod.Xess,ReconstructionPreset.UltraQuality));
+        modules.Select(asyncControl,new(ReconstructionMethod.Xess),w-32,h-18);
+        WaitFor(new(ReconstructionMethod.Xess,ReconstructionPreset.Quality));
+        WaitFor(new(ReconstructionMethod.Dlss,ReconstructionPreset.Quality));
+        WaitFor(new(ReconstructionMethod.Fsr,ReconstructionPreset.Native));
+        WaitFor(new(ReconstructionMethod.Fsr,ReconstructionPreset.Performance));
+        asyncControl.Select(new(ReconstructionMethod.Off),w,h);
+        timer.Restart();
+        while (!asyncControl.PollRetirement())
+        {
+            if (timer.Elapsed.TotalSeconds>10) throw new TimeoutException("Provider retirement");
+            Thread.Sleep(1);
+        }
+        if (r.TemporalReconstruction || r.Dx12Effect.Record!=0 || waiting==0)
+            throw new Exception("Unexpected background session state");
+        Console.WriteLine($"Async provider switching passed with {waiting} TAA frames");
     }
 
     // This check needs neither an adapter nor a vendor SDK.
     internal static void Check()
     {
+        foreach (var modes in new[]{Enum.GetNames<DlssMode>(),Enum.GetNames<XessMode>(),Enum.GetNames<FsrMode>()})
+            if (!modes.Skip(1).SequenceEqual(Enum.GetNames<ReconstructionPreset>()[1..modes.Length]))
+                throw new Exception("Preset order must match the native mode IDs");
         Invalid(()=>new ReconstructionModules("relative.dll",Guid.NewGuid()));
         Invalid(()=>new ReconstructionModules(Path.GetFullPath("local.dll")));
         var absent=Path.Combine(Path.GetTempPath(),Guid.NewGuid()+".dll");

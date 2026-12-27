@@ -41,7 +41,7 @@ internal sealed class DirectWindow : IDisposable
 
     internal void SelectMode(ReconstructionSettings setting)
     {
-        if (requested==setting && (control.PreparingDlss || control.Active==setting.Method)) return;
+        if (requested==setting && (control.Preparing || control.Active==setting.Method)) return;
         requested=setting;
         configured=false;
     }
@@ -144,7 +144,7 @@ internal sealed class DirectWindow : IDisposable
         if (stream!=null && vendor==ReconstructionMethod.Dlss)
             module=stream.Live==null ? null : stream.Library;
         if (GraphicsMenu.Enabled(args)) Menu=new GraphicsMenu(args,app,design.Locale);
-        control=new ReconstructionController(r) { BackgroundDlss=Menu!=null || args.Get("background-dlss")=="on" };
+        control=new ReconstructionController(r) { BackgroundReconstruction=Menu!=null, BackgroundDlss=args.Get("background-dlss")=="on" };
         desired=LatencyOptions(args);
         if (desired is { } mode)
         {
@@ -345,13 +345,17 @@ internal sealed class DirectWindow : IDisposable
         configured=false;
     }
 
-    internal bool DlssReady
+    internal bool ReconstructionReady
     {
         get
         {
-            if (!control.PreparingDlss) return false;
+            if (!control.Preparing)
+            {
+                if (control.BackgroundReconstruction) control.PollRetirement();
+                return false;
+            }
             long start=Stopwatch.GetTimestamp();
-            bool ready=control.DlssReady;
+            bool ready=control.PreparationReady;
             maxDlssPollMs=Math.Max(maxDlssPollMs,Stopwatch.GetElapsedTime(start).TotalMilliseconds);
             return ready;
         }
@@ -359,7 +363,7 @@ internal sealed class DirectWindow : IDisposable
 
     void Configure(UiRect view)
     {
-        if (configured && !DlssReady && control.OutputWidth==view.Width && control.OutputHeight==view.Height) return;
+        if (configured && !ReconstructionReady && control.OutputWidth==view.Width && control.OutputHeight==view.Height) return;
         bool external=requested.Method is not (ReconstructionMethod.Off or ReconstructionMethod.Taa);
         long start=Stopwatch.GetTimestamp();
         if (Menu!=null)
@@ -530,7 +534,7 @@ internal sealed class DirectWindow : IDisposable
         }
         var result=control.LastFrame!.Value;
         if (result.Actual!=requested.Method && pendingTiming==ticket) pendingScale=0;
-        if (control.PreparingDlss) preparingFrames++;
+        if (control.Preparing) preparingFrames++;
         else if (result.Actual!=requested.Method) fallback++;
         if (result.Status==NativePassStatus.Busy) busy++;
         if (result.Status==NativePassStatus.Applied)
@@ -547,7 +551,11 @@ internal sealed class DirectWindow : IDisposable
             ReconstructionMethod.Taa=>"TAA",
             _=>"Off"
         };
-        Title="   /   "+label+(control.PreparingDlss ? " (loading DLSS)" :
+        Title="   /   "+label+(control.Preparing ? requested.Method switch {
+            ReconstructionMethod.Fsr=>" (loading FSR)",
+            ReconstructionMethod.Xess=>" (loading XeSS)",
+            _=>" (loading DLSS)"
+        } :
             result.Actual==requested.Method?"":" (fallback)");
         if (budget is { Active:true } && result.Actual==requested.Method)
             Title+="   /   DRS "+budget.Percent+"%";
@@ -577,7 +585,8 @@ internal sealed class DirectWindow : IDisposable
         requested=requested.Method.ToString(), preset=requested.Preset.ToString(), vsyncRequested=sync,
         reflectionsRequested=useReflections, reflectionsActive, reflectorCount=coatings.Length,
         rayShadowsRequested=r.RayShadows.ToString(), rayShadowsActive=activeRays.ToString(),
-        graphics=Menu?.Report(),backgroundDlss=control.BackgroundDlss, preparingFrames, preparingDlss=control.PreparingDlss,
+        graphics=Menu?.Report(),backgroundReconstruction=control.BackgroundReconstruction,
+        preparing=control.Preparing,backgroundDlss=control.BackgroundDlss, preparingFrames, preparingDlss=control.PreparingDlss,
         renderAhead, queueLimitedFrames, queueWaits, queueEvents, longestPumpMs,
         timings=new { firstConfigureMs, maxReconfigureMs, maxDlssPollMs, firstAppliedMs, gpuRequests, gpuResolved },
         motionSamples=MotionSamples, fractionalFrames, betweenSteps,

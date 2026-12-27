@@ -8,6 +8,9 @@ public enum ReconstructionPreset { Native, Quality, Balanced, Performance, Ultra
 public readonly record struct ReconstructionSettings(ReconstructionMethod Method,
     ReconstructionPreset Preset = ReconstructionPreset.Native)
 {
+    // The three Forge reconstruction adapters use the same zero-based ABI
+    // order, including Native = 0. Only XeSS exposes entries 5 and 6.
+    internal int ModeId=>(int)Preset;
     public bool IsValid => Enum.IsDefined(Method) && Enum.IsDefined(Preset) && Method switch {
         ReconstructionMethod.Off or ReconstructionMethod.Taa => Preset==ReconstructionPreset.Native,
         ReconstructionMethod.Xess => true,
@@ -25,15 +28,34 @@ public sealed class ReconstructionController : IDisposable
     readonly FrameRenderer renderer;
     readonly bool previousTemporal;
     ReconstructionSession? session;
-    ReconstructionSession.DlssLoad? loading;
+    ReconstructionSession.NativeLoad? loading;
 
     /// <summary>Prepare DLSS and rebuild presets on a worker. Select returns
     /// false with native TAA while PreparingDlss. Call Select again between frames
     /// when DlssReady is true. Poll on the render thread only. Dispose waits for
     /// outstanding GPU work and any unfinished initialization.</summary>
     public bool BackgroundDlss { get; init; }
-    public bool PreparingDlss { get; private set; }
-    public bool DlssReady=>PreparingDlss && loading!.Ready;
+    /// <summary>Prepare all standalone modules on a worker. Streamline must
+    /// stay synchronous. Poll PreparationReady between frames, then Select
+    /// again with the latest requested method, preset and output size.</summary>
+    public bool BackgroundReconstruction { get; init; }
+    public bool Preparing { get; private set; }
+    public bool PreparationReady=>Preparing && loading!.Ready;
+
+    /// <summary>Poll between frames after selecting a built-in method with
+    /// BackgroundReconstruction. Returns true once the old recorder has closed.
+    /// No need to wait before drawing, changing methods or disposing.</summary>
+    public bool PollRetirement()
+    {
+        CheckOwner();
+        if (!BackgroundReconstruction || Preparing || loading==null) return true;
+        if (!loading.TryClose()) return false;
+        loading.Dispose();
+        loading=null;
+        return true;
+    }
+    public bool PreparingDlss=>Preparing && Requested.Method==ReconstructionMethod.Dlss;
+    public bool DlssReady=>PreparingDlss && PreparationReady;
     Dx12Effect owned;
     string? path;
     Guid project;
@@ -110,7 +132,7 @@ public sealed class ReconstructionController : IDisposable
     public bool Select(ReconstructionSettings settings,int width,int height,string? module=null,Guid projectId=default)
     {
         CheckOwner();
-        var (method,preset)=settings;
+        var method=settings.Method;
         if (!settings.IsValid)
             throw new ArgumentException("Unsupported method or preset",nameof(settings));
         if (width is <1 or >8192 || height is <1 or >8192 || width*height>16_777_216)
@@ -124,15 +146,21 @@ public sealed class ReconstructionController : IDisposable
 
         bool reuse=session!=null && Requested.Method==method && module==path && projectId==project;
         bool? present=external ? module!=null && File.Exists(module) : null;
-        // A different native recorder must not submit into the DLSS pass
-        // while it is being retired. TAA and Off can present throughout.
-        if (external && method!=ReconstructionMethod.Dlss && loading is { Retiring:true })
+        bool asyncLoad=BackgroundReconstruction || (BackgroundDlss && method==ReconstructionMethod.Dlss);
+        // Never install a synchronous recorder over a retiring native pass.
+        if (external && !asyncLoad && loading is { Retiring:true })
         {
             loading.Dispose();
             loading=null;
         }
-        if (!reuse) Release();
-        PreparingDlss=false;
+        if (!reuse && BackgroundReconstruction && session!=null)
+        {
+            loading=new(Requested.Method,path!,project,OutputWidth,OutputHeight,Requested.ModeId,
+                renderer.ReversedZ,session);
+            session=null;
+        }
+        else if (!reuse) Release();
+        Preparing=false;
         bool ok=true;
         string reason="";
         if (external && !reuse && present!=true)
@@ -140,35 +168,37 @@ public sealed class ReconstructionController : IDisposable
             ok=false;
             reason="Reconstruction module missing";
         }
+        else if (external && asyncLoad && session?.Matches(width,height,settings.ModeId)!=true)
+        {
+            // One outstanding job per controller. A changed provider may take
+            // over only after the previous job and its retired frames finish.
+            bool changed=loading!=null && (loading.Closing || loading.Method!=method ||
+                loading.Library!=module || loading.Project!=projectId);
+            if (changed && (BackgroundReconstruction ? loading!.TryClose() : loading!.Ready))
+            {
+                loading.Dispose();
+                loading=null;
+                changed=false;
+            }
+            loading??=new(method,module!,projectId,width,height,settings.ModeId,renderer.ReversedZ,session);
+            session=null;
+            if (changed || !loading.PreparedFor(width,height,settings.ModeId,renderer.ReversedZ))
+            {
+                Preparing=true;
+                ok=false;
+            }
+            else
+            {
+                using var ready=loading;
+                loading=null;
+                session=ready.Take(renderer,out reason);
+                ok=session!=null;
+            }
+        }
         else if (method==ReconstructionMethod.Dlss)
         {
-            var mode=preset==ReconstructionPreset.Native ? DlssMode.Dlaa : Enum.Parse<DlssMode>(preset.ToString());
-            if (session is DlssSession nv && (!BackgroundDlss || nv.Matches(width,height,mode)))
-                ok=nv.TryConfigure(width,height,mode,out reason);
-            else if (BackgroundDlss)
-            {
-                // Retain the runtime for size, depth and quality changes.
-                if (loading is { Ready:true } && (loading.Library!=module || loading.Project!=projectId))
-                {
-                    loading.Dispose();
-                    loading=null;
-                }
-                loading??=new(module!,projectId,width,height,mode,renderer.ReversedZ,session as DlssSession);
-                session=null;
-                if (loading.Library!=module || loading.Project!=projectId ||
-                    !loading.PreparedFor(width,height,mode,renderer.ReversedZ))
-                {
-                    PreparingDlss=true;
-                    ok=false;
-                }
-                else
-                {
-                    using var ready=loading;
-                    loading=null;
-                    session=ready.Take(renderer,out reason);
-                    ok=session!=null;
-                }
-            }
+            var mode=(DlssMode)settings.ModeId;
+            if (session is DlssSession nv) ok=nv.TryConfigure(width,height,mode,out reason);
             else
             {
                 ok=DlssSession.TryEnable(renderer,module!,projectId,width,height,mode,out var next,out reason);
@@ -177,7 +207,7 @@ public sealed class ReconstructionController : IDisposable
         }
         else if (method==ReconstructionMethod.Xess)
         {
-            var mode=preset==ReconstructionPreset.Native ? XessMode.NativeAA : Enum.Parse<XessMode>(preset.ToString());
+            var mode=(XessMode)settings.ModeId;
             if (session is XessSession xe) ok=xe.TryConfigure(width,height,mode,out reason);
             else
             {
@@ -187,7 +217,7 @@ public sealed class ReconstructionController : IDisposable
         }
         else if (method==ReconstructionMethod.Fsr)
         {
-            var mode=preset==ReconstructionPreset.Native ? FsrMode.NativeAA : Enum.Parse<FsrMode>(preset.ToString());
+            var mode=(FsrMode)settings.ModeId;
             if (session is FsrSession amd) ok=amd.TryConfigure(width,height,mode,out reason);
             else
             {
@@ -211,6 +241,7 @@ public sealed class ReconstructionController : IDisposable
         path=module;
         project=projectId;
         configured=true;
+        PollRetirement();
         return ok;
     }
 
@@ -252,7 +283,7 @@ public sealed class ReconstructionController : IDisposable
         Release();
         loading?.Dispose();
         loading=null;
-        PreparingDlss=false;
+        Preparing=false;
         if (restore) renderer.TemporalReconstruction=previousTemporal;
         renderer.ReconstructionOwner=null;
         disposed=true;

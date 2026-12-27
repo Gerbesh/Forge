@@ -39,6 +39,6 @@ public sealed class DlssSession : ReconstructionSession
     /// On failure no native effect is installed. The host chooses its fallback.</summary>
     public static bool TryEnable(FrameRenderer renderer, string library, Guid project, int width, int height,
         DlssMode mode, [NotNullWhen(true)] out DlssSession? session, out string reason)
-        => Start(renderer,library,project,"forge_dlss_","nvngx_dlss.dll",width,height,mode,
+        => Start(renderer,library,project,ReconstructionMethod.Dlss,width,height,mode,
             static (r,b) => new DlssSession(r,b),out session,out reason);
 }

@@ -7,7 +7,7 @@ public enum XessMode { NativeAA, Quality, Balanced, Performance, UltraPerformanc
 /// <summary>Optional Intel XeSS-SR integration. Dispose before shutdown.</summary>
 public sealed class XessSession : ReconstructionSession
 {
-    XessSession(FrameRenderer renderer, Binding binding) : base(renderer,binding,"forge_xess_range") { }
+    internal XessSession(FrameRenderer renderer, Binding binding) : base(renderer,binding,"forge_xess_range") { }
 
     public XessMode Mode => (XessMode)ModeId;
 
@@ -20,6 +20,6 @@ public sealed class XessSession : ReconstructionSession
     /// On failure no native effect is installed. The host chooses its fallback.</summary>
     public static bool TryEnable(FrameRenderer renderer, string library, int width, int height,
         XessMode mode, [NotNullWhen(true)] out XessSession? session, out string reason)
-        => Start(renderer,library,null,"forge_xess_","libxess.dll",width,height,mode,
+        => Start(renderer,library,null,ReconstructionMethod.Xess,width,height,mode,
             static (r,b) => new XessSession(r,b),out session,out reason);
 }

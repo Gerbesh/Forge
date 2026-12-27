@@ -162,7 +162,7 @@ internal sealed class GraphicsMenu : IDisposable
     const string mint="#60E4C5", ink="#0C1922", pale="#ACC4D1";
     internal bool Update(UiRect panel,float scale,ReconstructionController control,int w,int h)
     {
-        var next=(control.Requested,control.Active,w,h,control.OutputWidth,control.OutputHeight,control.PreparingDlss);
+        var next=(control.Requested,control.Active,w,h,control.OutputWidth,control.OutputHeight,control.Preparing);
         if (!dirty && Layout!=null && display==next && Layout.Width==panel.Width && Layout.Height==panel.Height)
             return false;
         dirty=false;
@@ -189,7 +189,7 @@ internal sealed class GraphicsMenu : IDisposable
             Label(id,value,length,size,bold,color);
         bool builtin=choice.Method is ReconstructionMethod.Off or ReconstructionMethod.Taa;
         bool fallback=display.Active!=display.Mode.Method;
-        string status=display.Loading ? T("Loading DLSS","Загрузка DLSS") :
+        string status=display.Loading ? T("Loading ","Загрузка ")+Method(display.Mode.Method) :
             fallback ? T("Fallback to TAA","Резервный режим TAA") : T("Active","Сейчас")+"   ·   "+Name(display.Mode);
         string info=Checking ? T("Checking graphics modes…","Проверяем видеокарту…") :
             choice!=display.Mode ? T("Selected","Выбрано")+"   ·   "+Name(choice) :

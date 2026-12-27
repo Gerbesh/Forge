@@ -171,7 +171,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
         string pickMarker = "";
         while (!quit)
         {
-            if (direct?.DlssReady==true || direct?.Menu?.Poll(viewport)==true) redraw=true;
+            if (direct?.ReconstructionReady==true || direct?.Menu?.Poll(viewport)==true) redraw=true;
             // Coalesce input against the last presented scene before updating the
             // simulation. Never discard actions or block the window event pump.
             if (direct?.LimitQueue==true && frames>0 &&
