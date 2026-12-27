@@ -134,6 +134,61 @@ internal static class ReconstructionPolicy
     }
 
     // This check needs neither an adapter nor a vendor SDK.
+    static void Preferences(ReconstructionCatalog catalog)
+    {
+        static void Expect(bool ok)
+        {
+            if (!ok) throw new Exception("Invalid graphics profile or restore behavior");
+        }
+        string dir=Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N"));
+        Expect(GraphicsProfile.Read(dir,out _)==GraphicsProfileStatus.Missing && !Directory.Exists(dir));
+        try
+        {
+            var light=new RayLightingSettings(RayShadowMode.Soft,true,true,true);
+            var guided=new GraphicsProfile(new(ReconstructionMethod.Dlss) { RayReconstruction=true },light);
+            int count=0;
+            foreach (var method in Enum.GetValues<ReconstructionMethod>())
+            foreach (var preset in Enum.GetValues<ReconstructionPreset>())
+            foreach (bool rr in new[]{true,false})
+            {
+                var value=new GraphicsProfile(new(method,preset) { RayReconstruction=rr },light);
+                Expect(value.TrySave(dir)==value.IsValid);
+                if (!value.IsValid) continue;
+                count++;
+                Expect(GraphicsProfile.Read(dir,out var copy)==GraphicsProfileStatus.Loaded && copy==value);
+            }
+            Expect(count==24 && guided.TrySave(dir));
+            string file=Directory.GetFiles(dir).Single();
+            Expect(!(guided with { Light=default }).TrySave(dir));
+            Expect(!(guided with { Light=light with { Shadows=(RayShadowMode)7 } }).TrySave(dir));
+            Expect(!guided.TrySave(file));
+            Expect(GraphicsProfile.Read(dir,out var saved)==GraphicsProfileStatus.Loaded && saved==guided);
+            var taa=new ReconstructionSettings(ReconstructionMethod.Taa);
+            Expect(saved.Resolve(catalog,false,true,true)==new GraphicsProfile(taa,default));
+            Expect(saved.Resolve(catalog,true,true,true)==new GraphicsProfile(taa,light));
+            Expect(saved.Resolve(catalog,true,false,true)==new GraphicsProfile(taa,light with { Reflections=false }));
+            Expect(default(GraphicsProfile).Resolve(catalog,false,false,false)==default);
+            string valid=File.ReadAllText(file);
+            foreach (var bad in new[]{"","null","{}",valid[..^1],valid.Replace("Dlss","Other"),
+                valid.Replace("Native","UltraQuality"),valid.Replace("\"Soft\"","16"),
+                valid.Replace("{","{\"Library\":\"foreign.dll\","),
+                valid.Replace("{","{\"Method\":\"Dlss\","),valid+new string(' ',4096)})
+            {
+                File.WriteAllText(file,bad);
+                Expect(GraphicsProfile.Read(dir,out _)==GraphicsProfileStatus.Invalid);
+            }
+            Expect(guided.TrySave(dir) && File.ReadAllText(file)==valid);
+        }
+        finally
+        {
+            if (Directory.Exists(dir))
+            {
+                foreach (string file in Directory.GetFiles(dir)) File.Delete(file);
+                Directory.Delete(dir);
+            }
+        }
+    }
+
     internal static void Check()
     {
         foreach (var modes in new[]{Enum.GetNames<DlssMode>(),Enum.GetNames<XessMode>(),Enum.GetNames<FsrMode>()})
@@ -160,6 +215,7 @@ internal static class ReconstructionPolicy
             o.RenderWidth!=0 || o.RenderHeight!=0 || extended.Supports(o.Settings)))
             throw new Exception("Unavailable guided settings advertised to the host");
         var catalog=modules.Probe(1920,1080,true);
+        Preferences(catalog);
         if (!catalog.ReversedZ || catalog.OutputWidth!=1920 || catalog.OutputHeight!=1080 ||
             catalog.Options.Count!=19 || catalog.Options.Count(o=>o.Available)!=2 ||
             !catalog.Supports(new(ReconstructionMethod.Taa)) || !catalog.Supports(new(ReconstructionMethod.Off)) ||
