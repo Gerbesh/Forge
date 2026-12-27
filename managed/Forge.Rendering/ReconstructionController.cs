@@ -148,10 +148,13 @@ public sealed class ReconstructionController : IDisposable
             throw new ArgumentException("Only a DLSS module requires a stable project GUID",nameof(projectId));
 
         bool guided=settings.RayReconstruction;
-        bool reuse=session!=null && Requested.Method==method && Requested.RayReconstruction==guided &&
-            module==path && projectId==project;
         bool? present=external ? module!=null && File.Exists(module) : null;
         bool asyncLoad=BackgroundReconstruction || (BackgroundDlss && method==ReconstructionMethod.Dlss);
+        bool sameSession=session!=null && Requested.Method==method && module==path && projectId==project;
+        nint switchGuides=sameSession && asyncLoad && session is DlssSession nvSession &&
+            nvSession.RayReconstruction!=guided && present==true
+            ? nvSession.GuidanceSwitch(module!,guided) : 0;
+        bool reuse=sameSession && (Requested.RayReconstruction==guided || switchGuides!=0);
         // Never install a synchronous recorder over a retiring native pass.
         if (external && !asyncLoad && loading is { Retiring:true })
         {
@@ -173,7 +176,7 @@ public sealed class ReconstructionController : IDisposable
             ok=false;
             reason="Reconstruction module missing";
         }
-        else if (external && asyncLoad && session?.Matches(width,height,settings.ModeId)!=true)
+        else if (external && asyncLoad && (switchGuides!=0 || session?.Matches(width,height,settings.ModeId)!=true))
         {
             // One outstanding job per controller. A changed provider may take
             // over only after the previous job and its retired frames finish.
@@ -185,7 +188,7 @@ public sealed class ReconstructionController : IDisposable
                 loading=null;
                 changed=false;
             }
-            loading??=new(method,module!,projectId,width,height,settings.ModeId,renderer.ReversedZ,session,guided);
+            loading??=new(method,module!,projectId,width,height,settings.ModeId,renderer.ReversedZ,session,guided,switchGuides);
             session=null;
             if (changed || !loading.PreparedFor(width,height,settings.ModeId,renderer.ReversedZ))
             {

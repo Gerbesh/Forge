@@ -42,6 +42,8 @@ internal static class ScaledChecks
                    view.InputRange?.Contains(input.Width,input.Height)!=true ||
                    (input.Settings.Preset==ReconstructionPreset.Native)!=(scale==100 && !dynamic))
                     throw new Exception($"Guided switch {input} {view.LastFrame} {view.Reason} {view.RayFallbackReason}");
+                if(fresh==0)
+                    Console.WriteLine($"First applied {input.Settings.Preset} guided={guided} after {watch.Elapsed.TotalMilliseconds:F1} ms");
                 applied++;
                 fresh++;
             }

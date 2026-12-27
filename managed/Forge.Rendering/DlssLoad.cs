@@ -27,6 +27,11 @@ public abstract unsafe partial class ReconstructionSession
     internal bool Matches(int width,int height,int mode) =>
         width==OutputWidth && height==OutputHeight && mode==ModeId && renderer.ReversedZ==reversed;
 
+    internal nint GuidanceSwitch(string library,bool guided) =>
+        NativeLibrary.TryGetExport(module,"forge_dlss_switch",out var address) &&
+        File.Exists(Path.Combine(Path.GetDirectoryName(library)!,guided ? "nvngx_dlssd.dll" : "nvngx_dlss.dll"))
+            ? address : 0;
+
     // The controller owns this session exclusively. Retire queued work before
     // handing its module, device and native feature to the loader. No renderer
     // state, callbacks or borrowed strings are accessed by the worker.
@@ -51,12 +56,13 @@ public abstract unsafe partial class ReconstructionSession
         internal readonly string Library;
         internal readonly Guid Project;
         internal readonly bool Guided;
+        nint switchGuides;
         bool consumed;
         internal bool Retiring { get; private set; }
         internal bool Closing { get; private set; }
 
         internal NativeLoad(ReconstructionMethod method,string library,Guid project,int width,int height,
-            int mode,bool reversed,ReconstructionSession? active,bool guided=false)
+            int mode,bool reversed,ReconstructionSession? active,bool guided=false,nint switchGuides=0)
         {
             Guided=guided;
             Method=method;
@@ -64,6 +70,7 @@ public abstract unsafe partial class ReconstructionSession
             Project=project;
             if (active!=null)
             {
+                this.switchGuides=switchGuides;
                 task=Task.FromResult((active.DetachForLoad(),""));
                 Retiring=true;
                 return;
@@ -130,14 +137,21 @@ public abstract unsafe partial class ReconstructionSession
             var binding=task.GetAwaiter().GetResult().Binding;
             var previous=binding.Config;
             int depth=reversed ? 1 : 0;
-            if (binding.Library==0 || (previous.Width==width && previous.Height==height &&
+            if (binding.Library==0 || (switchGuides==0 && previous.Width==width && previous.Height==height &&
                 previous.Mode==mode && previous.Reversed==depth)) return true;
 
+            // A switch and a resize can arrive together. Switch exactly once,
+            // then use ordinary configure for subsequent pending resizes.
+            nint change=switchGuides;
+            switchGuides=0;
             task=Task.Run(() =>
             {
                 Config next=new() { Size=sizeof(Config), Session=binding.Config.Session,
                     Width=width, Height=height, Mode=mode, Reversed=depth };
-                if (((delegate* unmanaged[Cdecl]<Config*,int>)binding.Configure)(&next)!=0)
+                int ok=change!=0
+                    ? ((delegate* unmanaged[Cdecl]<Config*,int,int>)change)(&next,Guided ? 1 : 0)
+                    : ((delegate* unmanaged[Cdecl]<Config*,int>)binding.Configure)(&next);
+                if (ok!=0)
                     return (binding with { Config=next },"");
                 binding.CloseUnused();
                 return (default(Binding),next.State.Describe());

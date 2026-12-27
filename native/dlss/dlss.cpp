@@ -237,10 +237,9 @@ struct Session {
     const wchar_t* path = nullptr;
     NVSDK_NGX_FeatureCommonInfo common{};
     bool initialized = false;
-    bool guided = false;
     std::unique_ptr<Feature> feature;
 
-    bool configure(Config& cfg) {
+    bool configure(Config& cfg, bool guided) {
         auto next = std::make_unique<Feature>();
         next->guided = guided;
         bool active = next->prepare(cfg, device.Get());
@@ -249,7 +248,7 @@ struct Session {
         return active;
     }
 
-    bool prepare(Config& cfg, ID3D12Device* d) {
+    bool prepare(Config& cfg, ID3D12Device* d, bool guided) {
         device = d;
         directory = cfg.directory;
         path = directory.c_str();
@@ -259,7 +258,7 @@ struct Session {
         cfg.state.stage = 1;
         cfg.state.result = static_cast<uint32_t>(result);
         initialized = NVSDK_NGX_SUCCEED(result);
-        return initialized && configure(cfg);
+        return initialized && configure(cfg, guided);
     }
 
     ~Session() {
@@ -276,8 +275,7 @@ static void prepare(void* context, void* device, bool guided) noexcept {
     if (occupied.test_and_set()) { cfg->state.stage = 9; return; }
     try {
         auto session = std::make_unique<Session>();
-        session->guided = guided;
-        bool active = session->prepare(*cfg, static_cast<ID3D12Device*>(device));
+        bool active = session->prepare(*cfg, static_cast<ID3D12Device*>(device), guided);
         if (active) {
             cfg->session = session.release();
             return;
@@ -298,9 +296,20 @@ EXPORT void forge_dlss_prepare_ray(void* context, void* device) noexcept {
 // Only between frames, after draining the native pass queue.
 EXPORT int32_t forge_dlss_configure(Config* cfg) noexcept {
     if (!cfg || cfg->size != sizeof(Config) || cfg->mode >= std::size(modes) || !cfg->session) return 0;
-    try { return static_cast<Session*>(cfg->session)->configure(*cfg); }
+    auto* session = static_cast<Session*>(cfg->session);
+    try { return session->configure(*cfg, session->feature->guided); }
     catch (...) { cfg->state.stage = 10; return 0; }
 }
+#ifdef FORGE_RAY_RECONSTRUCTION
+// Keep the device, project and NGX initialization across SR <-> RR changes.
+// configure commits the new feature (including its guide mode) only on success.
+EXPORT int32_t forge_dlss_switch(Config* cfg, int32_t guided) noexcept {
+    if (!cfg || cfg->size != sizeof(Config) || cfg->mode >= std::size(modes) ||
+        !cfg->session || (guided != 0 && guided != 1)) return 0;
+    try { return static_cast<Session*>(cfg->session)->configure(*cfg, guided != 0); }
+    catch (...) { cfg->state.stage = 10; return 0; }
+}
+#endif
 EXPORT int32_t forge_dlss_record(void* context, const ForgeDx12Frame* frame) noexcept {
     try { return context && frame && static_cast<Session*>(context)->feature->record(*frame); }
     catch (...) { return 0; }
