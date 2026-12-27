@@ -597,6 +597,8 @@ pub struct Gpu {
     submitted: bool,
     present_timing: present_timing::Recorder,
     device: Device,
+    #[cfg(windows)]
+    vulkan_setup: bool,
     queue: Queue,
     uniform: Buffer,
     transforms: Buffer,
@@ -728,28 +730,34 @@ impl Gpu {
         {
             features |= adapter.features() & Features::MULTI_DRAW_INDIRECT;
         }
-        let (device, queue) = pollster::block_on(adapter.request_device(
-            &DeviceDescriptor {
-                label: Some("Forge offscreen renderer"),
-                required_features: features,
-                required_limits: Limits {
-                    max_color_attachment_bytes_per_sample: if adapter.get_info().backend
-                        == Backend::Dx12
-                        && features.contains(ray::FEATURES)
-                        && adapter.limits().max_color_attachment_bytes_per_sample
-                            >= ray::GUIDE_BYTES
-                    {
-                        ray::GUIDE_BYTES
-                    } else {
-                        Limits::default().max_color_attachment_bytes_per_sample
-                    },
-                    ..Limits::default()
+        let descriptor = DeviceDescriptor {
+            label: Some("Forge offscreen renderer"),
+            required_features: features,
+            required_limits: Limits {
+                max_color_attachment_bytes_per_sample: if adapter.get_info().backend
+                    == Backend::Dx12
+                    && features.contains(ray::FEATURES)
+                    && adapter.limits().max_color_attachment_bytes_per_sample >= ray::GUIDE_BYTES
+                {
+                    ray::GUIDE_BYTES
+                } else {
+                    Limits::default().max_color_attachment_bytes_per_sample
                 },
-                memory_hints: MemoryHints::Performance,
+                ..Limits::default()
             },
-            None,
-        ))
-        .map_err(|e| e.to_string())?;
+            memory_hints: MemoryHints::Performance,
+        };
+        #[cfg(windows)]
+        let native = window::vulkan_device::try_open(&adapter, &descriptor);
+        #[cfg(not(windows))]
+        let native = None;
+        #[cfg(windows)]
+        let vulkan_setup = native.is_some();
+        let (device, queue) = match native {
+            Some(pair) => pair,
+            None => pollster::block_on(adapter.request_device(&descriptor, None))
+                .map_err(|e| e.to_string())?,
+        };
         let ad = adapter.get_info();
         let info = format!("{} / {:?} / wgpu 24", ad.name, ad.backend);
         let parallel = parallel_shaders(ad.backend);
@@ -911,6 +919,8 @@ impl Gpu {
             repeat,
             lookup_key: None,
             mipmaps: Default::default(),
+            #[cfg(windows)]
+            vulkan_setup,
             queue,
             uniform,
             transforms,

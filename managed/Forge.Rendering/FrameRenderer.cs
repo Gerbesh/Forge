@@ -115,7 +115,7 @@ public sealed partial class FrameRenderer
     /// <summary>Milliseconds on the GPU for the last Draw, or -1 for skipped or unavailable timers.</summary>
     public static double PassMilliseconds(RenderPass pass) => forge_gpu_pass_ms((uint)pass);
     /// <summary>Release the shared native device after the last surface has stopped drawing.</summary>
-    public static void Shutdown() => ReflexSession.ShutdownDevice(forge_renderer_shutdown);
+    public static void Shutdown() => ReconstructionSession.ShutdownDevice(forge_renderer_shutdown);
 
     const int MaxVertices = 6_000_000;
     Vertex[] buffer = [];

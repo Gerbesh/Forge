@@ -31,7 +31,7 @@ pub(crate) struct NativePass {
 
 // Each v2 recorder sees its own last accepted output, before HUD. A gap,
 // different callback/context, cut, output resize or failed submit invalidates it.
-// v4 and v5 can read the prior depth at its original raster dimensions.
+// Dynamic versions can read the prior depth at its original raster dimensions.
 pub(super) struct History {
     pub colour: Image,
     pub depth: Image,
@@ -46,7 +46,7 @@ impl NativeEffect {
             self.record.unwrap() as usize,
             self.context as usize,
             reversed,
-            self.version == 8,
+            matches!(self.version, 8 | 11),
         )
     }
 }
@@ -111,11 +111,15 @@ impl NativePass {
         result
     }
     #[cfg(windows)]
-    pub(super) fn try_drain_dx12(&mut self) -> Result<bool, String> {
-        let Recorder::Dx12(p) = &self.recorder else {
+    pub(super) fn try_drain(&mut self, backend: Backend) -> Result<bool, String> {
+        if self.backend != backend {
             return Ok(true);
+        }
+        let idle = match &self.recorder {
+            Recorder::Dx12(p) => p.idle()?,
+            Recorder::Vulkan(p) => p.idle()?,
         };
-        if !p.idle()? {
+        if !idle {
             return Ok(false);
         }
         // Under the rendering lock, no newer submission can race this drain.
@@ -201,7 +205,7 @@ impl NativePass {
         if effect.version >= 2 {
             let size = depth.texture.size();
             if self.history.as_ref().is_none_or(|h| {
-                !matches!(effect.version, 4 | 5 | 9 | 10) && h.depth.texture.size() != size
+                !matches!(effect.version, 4 | 5 | 9 | 10 | 11) && h.depth.texture.size() != size
             }) {
                 self.history = Some(History {
                     colour: target(device, dst),

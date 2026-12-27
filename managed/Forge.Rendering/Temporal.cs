@@ -33,7 +33,8 @@ public sealed partial class FrameRenderer
     public bool DynamicTemporalResolution { get; set; }
     bool VariableRaster => temporal && (Dx12Effect.Record!=0
         ? Dx12Effect.Reconstruct && Dx12Effect.DynamicInput
-        : VulkanEffect.Record==0 && DynamicTemporalResolution);
+        : VulkanEffect.Record!=0 ? VulkanEffect.Reconstruct && VulkanEffect.DynamicInput
+        : DynamicTemporalResolution);
 
     // External reconstruction can require a longer cycle as the ratio of
     // output pixels to input pixels grows. Keep the normal eight taps intact.

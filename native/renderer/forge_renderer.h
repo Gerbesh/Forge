@@ -634,7 +634,26 @@ int32_t forge_renderer_display_geometry(uint64_t token, float *depth, uint16_t *
                                         uint32_t width, uint32_t height);
 #endif
 
-/* Trusted Vulkan world pass, ABI v1/v2. The same lifetime, synchronous
+#ifdef _WIN32
+/* Synchronous visitor on a dedicated setup queue. Only during this callback
+   may a plug-in submit and wait for its own commands on the borrowed queue.
+   The main render loop may continue. Do not retain extension pointers or call Forge. Release
+   all resources before renderer shutdown. Drain before reconfiguration. */
+typedef struct {
+    uint32_t size, family;
+    void *instance, *physical, *device, *queue;
+    void *get_instance_proc, *get_device_proc;
+    uint32_t instance_count, device_count;
+    const char *const *instance_extensions, *const *device_extensions;
+} ForgeVulkanDevice;
+typedef void (*ForgeVulkanVisitor)(void *context, const ForgeVulkanDevice *device);
+int32_t forge_renderer_visit_vulkan(ForgeVulkanVisitor visitor, void *context);
+/* Poll after detaching a recorder. 2 means still in flight, 0 drained. */
+int32_t forge_renderer_try_drain_vulkan(void);
+uint32_t forge_renderer_vulkan_setup_available(void);
+#endif
+
+/* Trusted Vulkan world pass, ABI v1/v2/v8/v11. The same lifetime, synchronous
    recording and decline contract as DX12 applies. The command buffer is
    primary, recording outside a render pass on the graphics queue. Never
    reset/end/submit it, call back into Forge, or retain any frame pointers.
@@ -676,13 +695,19 @@ typedef struct {
     ForgeVulkanReconstruction base;
     uint64_t mask, mask_image;
 } ForgeVulkanReactive;
+/* Version 11 preserves history across source resizes. Read previous depth
+   at prior_width x prior_height only if previous is nonzero. */
+typedef struct {
+    ForgeVulkanReactive reactive;
+    uint32_t prior_width, prior_height;
+} ForgeVulkanDynamic;
 typedef int32_t (*ForgeVulkanRecord)(void *context, const ForgeVulkanFrame *frame);
 enum ForgeVulkanStatus {
     FORGE_VULKAN_DISABLED, FORGE_VULKAN_UNSUPPORTED, FORGE_VULKAN_BUSY,
     FORGE_VULKAN_DECLINED, FORGE_VULKAN_APPLIED
 };
 typedef struct {
-    uint32_t size, version; /* sizeof(ForgeVulkanEffect), 1, 2 or 8 */
+    uint32_t size, version; /* sizeof(ForgeVulkanEffect), 1, 2, 8 or 11 */
     ForgeVulkanRecord record;
     void *context;
     uint32_t status;

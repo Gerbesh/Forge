@@ -139,7 +139,8 @@ internal sealed partial class DirectWindow : IDisposable
             DynamicTemporalResolution=budget!=null,
             MotionVectors=true, Grade=Encoding.UTF8.GetString(design.Grade), Bloom=design.Bloom,
             DeferredLighting=design.Overrides.Shading=="deferred",
-            Dx12SlotWaitMicros=(uint)args.Int("slot-wait-us",0)
+            Dx12SlotWaitMicros=(uint)args.Int("slot-wait-us",0),
+            VulkanSlotWaitMicros=(uint)args.Int("slot-wait-us",0)
         };
         design.Lighting.CopyTo(r.Lighting,0);
         FrameRenderer.Prepare(Reconstruct.Pipelines(r),r.Grade);

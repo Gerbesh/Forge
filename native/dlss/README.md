@@ -1,6 +1,6 @@
 # NVIDIA DLSS Super Resolution, DLAA и Ray Reconstruction
 
-Дополнительный модуль для Forge.Rendering, Windows x64, Direct3D 12 и совместимой видеокарты GeForce RTX. Приложение само выбирает режим. Базовые сборки Forge не зависят от NGX. Модуль работает в `Submit` → `PresentScaled` до наложения интерфейса. Он не меняет `Draw`, статические захваты CLI и окно Runner на SDL.
+Дополнительные модули Forge.Rendering для Windows x64 и совместимой видеокарты GeForce RTX. DLSS Super Resolution и DLAA работают через Direct3D 12 и Vulkan. Для Ray Reconstruction нужен Direct3D 12. Приложение само выбирает режим. Базовые сборки Forge не зависят от NGX. Модуль работает в `Submit` → `PresentScaled` до наложения интерфейса. Для окна Runner укажите `--method`, `--module` и `--app-id`. Вызов `Draw` остаётся независимым.
 
 ## Локальная сборка
 
@@ -15,6 +15,29 @@ $env:WGPU_BACKEND = 'dx12'
 ```
 
 Переменная `DLSS_SDK` должна указывать на корень SDK с каталогами `include`, `lib/Windows_x86_64/x64` и `lib/Windows_x86_64/rel`. Устанавливайте графический API до создания устройства.
+
+## Vulkan на Windows x64
+
+Для сборки нужны [Streamline SDK](https://github.com/NVIDIA-RTX/Streamline/releases) с каталогами `external/ngx-sdk`, `bin/x64` и [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers/tree/v1.3.281). Проверены Streamline 2.14.16 и заголовки 1.3.281. Переменная `VULKAN_HEADERS` указывает на корень с `include/vulkan/vulkan.h`. Модуль вызывает NGX напрямую. Он использует загрузчик Vulkan самого рендерера.
+
+```powershell
+cargo build --manifest-path native/renderer/Cargo.toml --release --locked
+./native/dlss/Build.ps1 -Sdk $env:STREAMLINE_SDK -VulkanHeaders $env:VULKAN_HEADERS -Output .work/vk
+$env:WGPU_BACKEND = 'vulkan'
+$module = '.work/vk/ForgeDlssVulkan.dll'
+dotnet run --project tests/Dlss -c Release -- $module .work/vulkan-fhd 1080
+dotnet run --project tests/Dlss -c Release -- $module .work/vulkan-qhd 1440
+dotnet run --project tests/Dlss -c Release -- $module .work/vk-catalog 1080 --vulkan
+dotnet run --project tests/Dlss -c Release -- $module .work/vk-resize 1440 --lifecycle
+dotnet run --project tests/Dlss -c Release -- $module .work/vk-dynamic 1440 --dynamic
+Copy-Item tests/Dlss/compare.html .work/
+```
+
+В тесте `--vulkan` движок продолжает рисовать во время проверки пяти режимов и переключения пресетов. Он проверяет движущуюся плоскость с маской, вывод интерфейса и выгрузку при смене режима. Для сравнения двух API сохраните рядом каталоги `live-fhd` и `live-qhd` из теста Direct3D 12 в конце документа.
+
+Для игры передавайте путь к `ForgeDlssVulkan.dll` в тот же `DlssSession.TryEnable`, `ReconstructionController` или `ReconstructionModules`. Подготовьте устройство через `FrameRenderer.Prepare`. Для фоновой загрузки используйте `BackgroundDlss` или `BackgroundReconstruction`, в Runner есть `--background-dlss on`. Меняйте пресет между кадрами. Пока идёт загрузка, показывайте TAA. Смотрите `LastNativeStatus`, `Statistics` и `LastFrame`. Установите `VulkanSlotWaitMicros` для ограниченного ожидания свободного слота.
+
+На совместимом адаптере NVIDIA Forge запрашивает вторую очередь в той же графической семье. Модуль сверяет необходимые расширения NGX со списками включённых расширений. Через выделенную очередь выполняется только подготовка. Вычисление DLSS идёт на основной очереди с кадром игры. Если нет нужных расширений или второй очереди, Forge сохраняет обычный рендерер Vulkan, а контроллер выбирает TAA. Сессии и фоновые операции нужно завершить до `FrameRenderer.Shutdown()`. Для динамического разрешения используется версия 11 ABI с маской и размером предыдущей карты глубины. Ray Reconstruction, Reflex и генерация кадров этим модулем не предоставляются.
 
 ## Ray Reconstruction для отражений и рассеянного освещения
 
@@ -85,8 +108,8 @@ FrameRenderer.Shutdown();
 * `Dlaa` работает с исходным разрешением дисплея. Для `Quality`, `Balanced`, `Performance` и `UltraPerformance` размеры сцены рекомендует NGX. Повторно считывайте их после каждого успешного `dlss.TryConfigure(width, height, mode, out reason)`. Вызывайте этот метод между кадрами, включая смену `ReversedZ`. Дождитесь окончания перетаскивания границы окна. При отказе сохранится прежняя конфигурация. Для перехода на встроенный TAA освободите сессию.
 * Используйте центрированную проекцию. Forge сам добавит смещение последовательности Холтона и передаст векторы в пикселях сцены с учётом этого смещения. Длина цикла зависит от соотношения площадей. Вызовите `renderer.ResetMotionHistory()` при смене ракурса скачком или загрузке мира.
 * Входной цвет — LDR после тональной коррекции. Для режима HDR потребуется отдельный тракт цвета. Сглаживание и масштабирование выполняет один алгоритм. Интерфейс рисуется в выходном разрешении. Для выбора объекта используйте координаты сцены.
-* `renderer.LastDx12Status` показывает результат прохода. При отказе или занятом слоте сработает встроенный TAA. При неподвижной сцене ранее принятый результат может использоваться повторно. Проверяйте число вычислений и сбросов через `dlss.Statistics`. Освобождайте сессию на потоке рендеринга до выключения устройства. Не сохраняйте и не переносите указатели эффекта.
-* Для управления задержкой подключите [NVIDIA Reflex](../reflex/README.md) отдельно. Генерация кадров DLSS доступна отдельно через [Streamline](../streamline/README.md). Путь NGX в этой сборке работает через Direct3D 12.
+* `renderer.LastNativeStatus` показывает результат прохода на обоих API. При отказе или занятом слоте сработает встроенный TAA. При неподвижной сцене ранее принятый результат может использоваться повторно. Проверяйте число вычислений и сбросов через `dlss.Statistics`. Освобождайте сессию на потоке рендеринга до выключения устройства. Не сохраняйте и не переносите указатели эффекта.
+* Для управления задержкой подключите [NVIDIA Reflex](../reflex/README.md) отдельно. Генерация кадров DLSS доступна отдельно через [Streamline](../streamline/README.md). Для этих двух дополнений нужен Direct3D 12.
 
 ## Динамический размер сцены
 
@@ -110,4 +133,4 @@ dotnet run --project tests/Dlss -c Release -- $module .work/dynamic 1440 --dynam
 Copy-Item tests/Dlss/compare.html .work/
 ```
 
-В каждом каталоге со снимками есть `report.json`. Поле `staticChange` показывает среднюю абсолютную разницу зелёного канала между соседними неподвижными кадрами на шкале 0–255. Измеряется восемь переходов после полного цикла. Поворот камеры включает 48 кадров прогрева и 64 замера. `gpuMs` — время мира и экранного прохода вместе, `screenMs` — экранный проход с реконструкцией и интерфейсом. Это метки GPU, не частота кадров на дисплее. Тест `--lifecycle` дополнительно проверяет резервный вывод, смену размера и выгрузку. На Vulkan он проверяет отказ без изменения рендерера.
+В каждом каталоге со снимками есть `report.json`. Поле `staticChange` показывает среднюю абсолютную разницу зелёного канала между соседними неподвижными кадрами на шкале 0–255. Измеряется восемь переходов после полного цикла. Поворот камеры включает 48 кадров прогрева и 64 замера. `gpuMs` — время мира и экранного прохода вместе, `screenMs` — экранный проход с реконструкцией и интерфейсом. Это метки GPU, не частота кадров на дисплее. Тест `--lifecycle` дополнительно проверяет резервный вывод, смену размера и выгрузку. При несовпадении API и модуля он проверяет отказ без изменения рендерера.

@@ -4,8 +4,8 @@ namespace Forge;
 
 public abstract unsafe partial class ReconstructionSession
 {
-    // One device reference spans the off-thread SDK initialization and its
-    // private D3D12 queue. The original visitor may only borrow the device.
+    // The D3D12 worker holds an AddRef across setup. Vulkan uses a dedicated
+    // setup queue and a synchronous device lease on the worker instead.
     [DllImport("forge_renderer", EntryPoint="forge_renderer_visit_dx12")]
     static extern int VisitDevice(delegate* unmanaged[Cdecl]<nint*,nint,void> visitor,nint* context);
 
@@ -34,17 +34,19 @@ public abstract unsafe partial class ReconstructionSession
 
     // The controller owns this session exclusively. Retire queued work before
     // handing its module, device and native feature to the loader. No renderer
-    // state, callbacks or borrowed strings are accessed by the worker.
+    // state or borrowed strings are accessed by the worker. Vulkan setup
+    // uses a separate queue and never submits on wgpu's graphics queue.
     Binding DetachForLoad()
     {
-        if (module==0 || renderer.Dx12Effect!=effect)
+        if (module==0 || !Installed)
             throw new InvalidOperationException("Reconstruction recorder is not active");
-        renderer.Dx12Effect=default;
+        if (vulkan) renderer.VulkanEffect=default;
+        else renderer.Dx12Effect=default;
         renderer.SetReconstructionJitter(0);
         Config cfg=new() { Size=sizeof(Config), Session=effect.Context, Mode=ModeId,
             Width=OutputWidth, Height=OutputHeight, Reversed=reversed ? 1 : 0,
             State=new() { Width=OptimalWidth, Height=OptimalHeight } };
-        Binding binding=new(module,cfg,effect.Record,(nint)read,(nint)close,(nint)configure);
+        Binding binding=new(module,cfg,effect.Record,(nint)read,(nint)close,configure) { Vulkan=vulkan };
         module=0; // CloseUnused or the next session now owns it.
         return binding;
     }
@@ -76,9 +78,9 @@ public abstract unsafe partial class ReconstructionSession
                 return;
             }
             nint device=AcquireDevice();
-            if (device==0)
+            if (device==0 && !FrameRenderer.VulkanSetupAvailable)
             {
-                task=Task.FromResult((default(Binding),"Requires a prepared Windows x64 DX12 device"));
+                task=Task.FromResult((default(Binding),"Requires a prepared Windows x64 DX12 or Vulkan device"));
                 return;
             }
             try
@@ -91,10 +93,10 @@ public abstract unsafe partial class ReconstructionSession
                             device,out var binding,out string reason,guided);
                         return (binding,reason);
                     }
-                    finally { Marshal.Release(device); }
+                    finally { if (device!=0) Marshal.Release(device); }
                 });
             }
-            catch { Marshal.Release(device); throw; }
+            catch { if (device!=0) Marshal.Release(device); throw; }
         }
 
         // Poll the old native fence between frames. The renderer is free to
@@ -105,7 +107,9 @@ public abstract unsafe partial class ReconstructionSession
             {
                 if (Retiring)
                 {
-                    if (!FrameRenderer.TryDrainDx12()) return false;
+                    bool drained=task.GetAwaiter().GetResult().Binding.Vulkan
+                        ? FrameRenderer.TryDrainVulkan() : FrameRenderer.TryDrainDx12();
+                    if (!drained) return false;
                     Retiring=false;
                 }
                 return task.IsCompleted;
@@ -148,7 +152,9 @@ public abstract unsafe partial class ReconstructionSession
             {
                 Config next=new() { Size=sizeof(Config), Session=binding.Config.Session,
                     Width=width, Height=height, Mode=mode, Reversed=depth };
-                int ok=change!=0
+                int ok=binding.Vulkan
+                    ? (forge_renderer_visit_vulkan(binding.Configure,&next)==0 && next.Session!=0 ? 1 : 0)
+                    : change!=0
                     ? ((delegate* unmanaged[Cdecl]<Config*,int,int>)change)(&next,Guided ? 1 : 0)
                     : ((delegate* unmanaged[Cdecl]<Config*,int>)binding.Configure)(&next);
                 if (ok!=0)
@@ -181,7 +187,11 @@ public abstract unsafe partial class ReconstructionSession
         public void Dispose()
         {
             if (consumed) return;
-            if (Retiring) FrameRenderer.DrainDx12();
+            if (Retiring)
+            {
+                if (task.GetAwaiter().GetResult().Binding.Vulkan) FrameRenderer.DrainVulkan();
+                else FrameRenderer.DrainDx12();
+            }
             consumed=true;
             // Exit may have arrived before the driver returned. Never unload
             // the module or tear down the renderer underneath the worker.

@@ -60,6 +60,7 @@ public sealed class ReconstructionController : IDisposable
     public bool PreparingDlss=>Preparing && Requested.Method==ReconstructionMethod.Dlss;
     public bool DlssReady=>PreparingDlss && PreparationReady;
     Dx12Effect owned;
+    VulkanEffect ownedVulkan;
     string? path;
     Guid project;
     ulong start;
@@ -78,7 +79,7 @@ public sealed class ReconstructionController : IDisposable
     void CheckOwner()
     {
         ObjectDisposedException.ThrowIf(disposed,this);
-        if (renderer.Dx12Effect!=owned || renderer.VulkanEffect.Record!=0)
+        if (renderer.Dx12Effect!=owned || renderer.VulkanEffect!=ownedVulkan)
             throw new InvalidOperationException("Another owner controls the native pass");
     }
 
@@ -105,6 +106,7 @@ public sealed class ReconstructionController : IDisposable
         CheckOwner();
         if (session==null || !session.TrySetRenderSize(width,height)) return false;
         owned=renderer.Dx12Effect;
+        ownedVulkan=renderer.VulkanEffect;
         RenderWidth=session.RenderWidth;
         RenderHeight=session.RenderHeight;
         return true;
@@ -237,6 +239,7 @@ public sealed class ReconstructionController : IDisposable
         }
         if (!ok) Release();
         owned=renderer.Dx12Effect;
+        ownedVulkan=renderer.VulkanEffect;
         renderer.TemporalReconstruction=method!=ReconstructionMethod.Off;
         Requested=settings;
         Active=ok ? method : ReconstructionMethod.Taa;
@@ -287,12 +290,13 @@ public sealed class ReconstructionController : IDisposable
         session?.Dispose();
         session=null;
         owned=default;
+        ownedVulkan=default;
     }
 
     public void Dispose()
     {
         if (disposed) return;
-        bool restore=renderer.Dx12Effect==owned && renderer.VulkanEffect.Record==0;
+        bool restore=renderer.Dx12Effect==owned && renderer.VulkanEffect==ownedVulkan;
         Release();
         loading?.Dispose();
         loading=null;

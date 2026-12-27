@@ -1,0 +1,114 @@
+using Forge;
+using System.Diagnostics;
+using System.Numerics;
+
+// Real NGX on a Vulkan-capable NVIDIA device. Keep presenting while the SDK
+// probes the hardware. A worker that holds the renderer lock fails this test.
+internal static class VulkanChecks
+{
+    internal static void Run(FrameRenderer renderer, Guid project, string module, int w, int h)
+    {
+        if (!FrameRenderer.Device.Contains("/ Vulkan /",StringComparison.Ordinal))
+            throw new Exception("Test requires a real Vulkan device");
+        var modules = new ReconstructionModules(module, project);
+        var focus = new Vector3(0,1.3f,0);
+        var offset = new Vector3(7,17,24);
+        var right = Vector3.Normalize(Vector3.Cross(Vector3.UnitY,offset));
+        var up = Vector3.Normalize(Vector3.Cross(offset,right));
+        var view = Matrix4x4.CreateLookAt(focus+offset,focus,Vector3.UnitY);
+        var lens = Matrix4x4.CreateOrthographic(27,27f*h/w,.1f,150);
+        var pixels = new byte[w*h*4];
+        var hud = new byte[pixels.Length];
+        for (int i=0;i<32;i++) hud[i*4+1]=hud[i*4+3]=255;
+        void Draw(int width,int height,int index,bool marked)
+        {
+            float x=index%7*.025f;
+            var plane=OverlayQuad.World(0,focus+offset*.7f+right*x,right*2,-up*2,new(.8f,0,.8f,1))
+                .TrackTranslation(focus+offset*.7f+right*(x-.025f),.5f,1);
+            renderer.Submit(width,height,view*lens);
+            renderer.PresentScaled(w,h,0,hud:hud,hudRevision:1,
+                quads:marked ? [plane] : [],pixelShader:"return a;");
+            renderer.Capture(pixels);
+            if (pixels[0]!=0 || pixels[1]!=255 || pixels[2]!=0)
+                throw new Exception("Vulkan reconstructed the HUD");
+            int mid=(w*(h/2)+w/2)*4;
+            if (marked && (pixels[mid]<160 || pixels[mid+1]>45 || pixels[mid+2]<160))
+                throw new Exception($"Missing tracked world plane at {index}");
+        }
+
+        renderer.TemporalReconstruction=true;
+        Draw(w,h,0,false);
+        var timer=Stopwatch.StartNew();
+        var probe=modules.ProbeWithRayReconstructionAsync(w,h);
+        int concurrent=0;
+        while (!probe.IsCompleted)
+        {
+            Draw(w,h,concurrent++,false);
+            if (renderer.LastNativeStatus!=NativePassStatus.Disabled) throw new Exception("Probe leaked");
+            if (timer.Elapsed.TotalSeconds>60) throw new TimeoutException("Vulkan catalog");
+        }
+        var catalog=probe.GetAwaiter().GetResult();
+        var options=catalog.Options.Where(o=>o.Settings.Method==ReconstructionMethod.Dlss && o.Available).ToArray();
+        if (options.Length!=5 || options.Any(o=>o.Settings.RayReconstruction) || concurrent<2)
+            throw new Exception($"Probed {options.Length} DLSS presets during {concurrent} built-in frames");
+        Console.WriteLine($"Vulkan catalog: {options.Length} DLSS modes, {concurrent} concurrent frames, {timer.ElapsedMilliseconds} ms");
+        renderer.TemporalReconstruction=false;
+        int applied=0, preparing=0;
+        using (var scale = new ScaledReconstruction(renderer,modules))
+        {
+            foreach (int percent in new[]{67,58,77,100,67,0})
+            {
+                bool off=percent==0;
+                var method=off ? ReconstructionMethod.Off : ReconstructionMethod.Dlss;
+                int sw=off?w:w*percent/100, sh=off?h:h*percent/100;
+                timer.Restart();
+                for(int i=0;i<12;)
+                {
+                    if (timer.Elapsed.TotalSeconds>60) throw new TimeoutException("Vulkan settings");
+                    var input=scale.Begin(method,w,h,sw,sh,!off && percent!=100);
+                    if (input.Width!=sw || input.Height!=sh) throw new Exception($"Unexpected input: {input}");
+                    Draw(sw,sh,i,!off && !scale.Preparing && i is >=1 and <=8);
+                    if (scale.Preparing)
+                    {
+                        if (scale.LastFrame!=new ReconstructionFrame(ReconstructionMethod.Taa,NativePassStatus.Disabled))
+                            throw new Exception("Loading lost TAA");
+                        preparing++;
+                        continue;
+                    }
+                    if (scale.LastFrame!=new ReconstructionFrame(method,off ? NativePassStatus.Disabled : NativePassStatus.Applied))
+                        throw new Exception($"{percent}% {scale.Reason} {scale.LastFrame}");
+                    if (!off) applied++;
+                    i++;
+                }
+            }
+        }
+        if (renderer.VulkanEffect.Record!=0 || renderer.TemporalReconstruction || preparing==0 || applied!=60)
+            throw new Exception("Activation or teardown failed");
+        // Leave evaluations in flight, request a preset change and immediately
+        // close the host. A retired feature must drain the Vulkan fences, even
+        // when there is no subsequent frame to poll PreparationReady.
+        using (var c = new ReconstructionController(renderer) { BackgroundDlss=true })
+        {
+            var quality=new ReconstructionSettings(ReconstructionMethod.Dlss,ReconstructionPreset.Quality);
+            timer.Restart();
+            while (!modules.Select(c,quality,w,h))
+            {
+                if (!c.Preparing || timer.Elapsed.TotalSeconds>60) throw new Exception(c.Reason);
+                Draw(w,h,0,false);
+                while (!c.PreparationReady)
+                {
+                    if (timer.Elapsed.TotalSeconds>60) throw new TimeoutException("Vulkan retirement");
+                    Draw(w,h,0,false);
+                }
+            }
+            renderer.Submit(c.RenderWidth,c.RenderHeight,view*lens);
+            renderer.PresentScaled(w,h,0);
+            if (c.LastFrame?.Status!=NativePassStatus.Applied) throw new Exception("No Vulkan evaluation");
+            modules.Select(c,new(ReconstructionMethod.Dlss),w,h);
+            if (!c.Preparing) throw new Exception("Vulkan did not retire the old preset");
+        }
+        if (renderer.VulkanEffect.Record!=0 || !FrameRenderer.TryDrainVulkan())
+            throw new Exception("Busy Vulkan recorder after controller disposal");
+        Console.WriteLine($"Vulkan scaled: {applied} applied, {preparing} concurrent during switches");
+    }
+}

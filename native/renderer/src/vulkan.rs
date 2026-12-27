@@ -112,6 +112,15 @@ impl NativePass {
             Err(e) => Err(err(e)),
         }
     }
+    #[cfg(windows)]
+    pub(super) fn idle(&self) -> Result<bool, String> {
+        for slot in &self.slots {
+            if slot.pending && !unsafe { self.device.get_fence_status(slot.fence) }.map_err(err)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
     pub(super) fn drain(&mut self) -> Result<(), String> {
         for slot in &mut self.slots {
             if slot.pending {
@@ -145,7 +154,9 @@ impl NativePass {
         } = *input;
         let commands = self.buffers[self.next];
         let frame = ForgeVulkanFrame {
-            size: if effect.version == 8 {
+            size: if effect.version == 11 {
+                size_of::<ForgeVulkanDynamic>()
+            } else if effect.version == 8 {
                 size_of::<ForgeVulkanReactive>()
             } else if prior.is_some() {
                 size_of::<ForgeVulkanReconstruction>()
@@ -217,7 +228,12 @@ impl NativePass {
                 .transpose()?
                 .unwrap_or_default(),
         };
-        let frame = &payload.base.frame;
+        let payload = ForgeVulkanDynamic {
+            reactive: payload,
+            prior_width: prior.map_or(0, |h| h.depth.texture.width()),
+            prior_height: prior.map_or(0, |h| h.depth.texture.height()),
+        };
+        let frame = &payload.reactive.base.frame;
         let slot = &mut self.slots[self.next];
         let dev = &self.device;
         let attachment = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
@@ -266,7 +282,7 @@ impl NativePass {
             );
             if effect.record.unwrap()(
                 effect.context,
-                (&payload as *const ForgeVulkanReactive).cast(),
+                (&payload as *const ForgeVulkanDynamic).cast(),
             ) != 1
             {
                 // A recorder may decline after recording some commands.

@@ -62,7 +62,7 @@ if (intel && amd) throw new ArgumentException("Choose one module");
 bool visual = args.Contains("--visual");
 args = args.Where(a=>a!="--xess" && a!="--fsr" && a!="--visual").ToArray();
 if (args.Length is not (3 or 4) || !int.TryParse(args[2], out var h) || h is not (1080 or 1440))
-    throw new ArgumentException("Expected module path, fresh output directory, 1080 or 1440, optional mode, --pressure, --switch, --scaled, --dynamic, --lifecycle or --interpolation (FSR only), optional --xess or --fsr, --rays, --ray-pairs, --reflections, --reflection-pairs, --ray-ao, --ambient-pairs, --ray-gi, --indirect-pairs, --night and --visual");
+    throw new ArgumentException("Expected module path, fresh output directory, 1080 or 1440, optional mode, --pressure, --vulkan, --switch, --scaled, --dynamic, --lifecycle or --interpolation (FSR only), optional --xess or --fsr, --rays, --ray-pairs, --reflections, --reflection-pairs, --ray-ao, --ambient-pairs, --ray-gi, --indirect-pairs, --night and --visual");
 if(new[]{pairs,mirrorPairs,ambientPairs,indirectPairs}.Count(p=>p)>1 || ((pairs || mirrorPairs || ambientPairs || indirectPairs) && (visual || args.Length!=4 || args[3].StartsWith("--"))))
     throw new ArgumentException("Choose one pair comparison and one reconstruction mode, without --visual");
 var module = Path.GetFullPath(args[0]);
@@ -183,6 +183,11 @@ try
         InterpolationChecks.Run(r,module,output,w,h);
         return;
     }
+    if (args is [_,_,_,"--vulkan"])
+    {
+        VulkanChecks.Run(r,project,module,w,h);
+        return;
+    }
     if (args.Length == 4 && args[3] == "--dynamic")
     {
         Dynamic();
@@ -223,7 +228,7 @@ try
     Require(session != null, "Reconstruction was never installed");
     session!.Dispose();
     session.Dispose();
-    Require(!r.TemporalReconstruction && r.Dx12Effect.Record==0, "Effect leaked after shutdown");
+    Require(!r.TemporalReconstruction && r.Dx12Effect.Record==0 && r.VulkanEffect.Record==0, "Effect leaked after shutdown");
     File.WriteAllText(Path.Combine(output,"report.json"),
         JsonSerializer.Serialize(new { device=FrameRenderer.Device, provider, w,h, rays, night, mirrors, ambient, indirect, reports }, new JsonSerializerOptions{WriteIndented=true}));
 }
@@ -253,11 +258,11 @@ void Pressure()
     var range=live.InputRange;
     Draw(-1);
     r.Capture(pixels);
-    Require(r.LastDx12Status==Dx12Status.Applied,"Warmup failed");
+    Require(r.LastNativeStatus==NativePassStatus.Applied,"Warmup failed");
     foreach (uint budget in new uint[]{0,500,4000,8000,0})
     {
         r.ResetMotionHistory();
-        r.Dx12SlotWaitMicros=budget;
+        r.Dx12SlotWaitMicros=r.VulkanSlotWaitMicros=budget;
         uint before=live.Statistics.Evaluations;
         const int submissions=32;
         int busy=0;
@@ -269,8 +274,8 @@ void Pressure()
                 Require(live.TrySetRenderSize(size.Width,size.Height),"Rejected alternating input size");
             }
             Draw(i);
-            if (r.LastDx12Status==Dx12Status.Busy) busy++;
-            else Require(r.LastDx12Status==Dx12Status.Applied,"Unexpected refusal under load");
+            if (r.LastNativeStatus==NativePassStatus.Busy) busy++;
+            else Require(r.LastNativeStatus==NativePassStatus.Applied,"Unexpected refusal under load");
         }
         r.Capture(pixels);
         Require(pixels[marker]==255 && pixels[marker+1]==0 && pixels[marker+2]==255,"Lost the UI");
@@ -278,7 +283,7 @@ void Pressure()
         Require(applied>0 && applied+busy==submissions,"Busy frame reached the recorder");
         Draw(submissions);
         r.Capture(pixels);
-        Require(r.LastDx12Status==Dx12Status.Applied,"No recovery after GPU completion");
+        Require(r.LastNativeStatus==NativePassStatus.Applied,"No recovery after GPU completion");
         Console.WriteLine($"{provider} {w}x{h} budget={budget} us applied={applied} busy={busy}");
     }
 }
@@ -315,8 +320,8 @@ void Dynamic()
             r.Submit(width,height,view*projection);
             r.PresentScaled(w,h,0,hud:hud,hudRevision:1);
             r.Capture(pixels);
-            Require(r.LastDx12Status==Dx12Status.Applied && live.Statistics.Evaluations==i+1 &&
-                live.Statistics.Resets==(cut ? 2 : 1),$"{mode} frame {i} {width}x{height}: {r.LastDx12Status}, {live.Statistics}");
+            Require(r.LastNativeStatus==NativePassStatus.Applied && live.Statistics.Evaluations==i+1 &&
+                live.Statistics.Resets==(cut ? 2 : 1),$"{mode} frame {i} {width}x{height}: {r.LastNativeStatus}, {live.Statistics}");
             Require(pixels[marker]==255 && pixels[marker+1]==0 && pixels[marker+2]==255,"Resampled HUD");
             Require(pixels.Where((_,j)=>j%1024==0).Distinct().Count()>40,"Empty reconstructed image");
             if (i==1 && (limits.CanReduce || limits.CanIncrease))
@@ -336,7 +341,8 @@ void Lifecycle()
 {
     Require(File.Exists(module), "Expected a compiled module");
     bool installed = Enable(module,"Quality",out string reason);
-    if (!FrameRenderer.Device.Contains("/ Dx12 /",StringComparison.Ordinal))
+    bool vk=Path.GetFileName(module).Equals("ForgeDlssVulkan.dll",StringComparison.OrdinalIgnoreCase);
+    if (!FrameRenderer.Device.Contains(vk ? "/ Vulkan /" : "/ Dx12 /",StringComparison.Ordinal))
     {
         Require(!installed && session == null && !r.TemporalReconstruction, "Unsupported API took ownership");
         Console.WriteLine($"Unsupported backend declined: {reason}");
@@ -344,9 +350,18 @@ void Lifecycle()
     }
     Require(installed && session != null, reason);
     var live = session!;
+    if (vk)
+    {
+        Require(r.VulkanEffect.Reconstruct && r.Dx12Effect.Record==0, "Vulkan recorder missing");
+        var other=new FrameRenderer();
+        Require(!DlssSession.TryEnable(other,module,project,w,h,DlssMode.Quality,out var second,out _) &&
+            second==null && other.VulkanEffect.Record==0,"A second Vulkan session took over the device");
+        try { FrameRenderer.Shutdown(); throw new Exception("Premature Vulkan shutdown succeeded"); }
+        catch (InvalidOperationException e) when (e.Message.Contains("Dispose Vulkan")) { }
+    }
     var camera = Matrix4x4.CreateLookAt(new(7,18.3f,24),new(0,1.3f,0),Vector3.UnitY)
         * Matrix4x4.CreateOrthographic(27,27*9f/16,.1f,150);
-    void Draw(int width, int height, int sw, int sh, Dx12Status expected, bool perspective=false)
+    void Draw(int width, int height, int sw, int sh, NativePassStatus expected, bool perspective=false)
     {
         if (session is not FsrSession || !perspective) PrepareFrame(width,height);
         r.Submit(sw,sh,camera);
@@ -354,14 +369,15 @@ void Lifecycle()
         var image=new byte[4*width*height];
         r.Capture(image);
         if (perspective) Require(image.Where((_,i)=>i%256==0).Distinct().Count()>60,"Empty perspective");
-        Require(r.LastDx12Status == expected, $"Unexpected {r.LastDx12Status}, wanted {expected}");
+        Require(r.LastNativeStatus == expected, $"Unexpected {r.LastNativeStatus}, wanted {expected}");
+        Require(r.LastDx12Status==(vk ? Dx12Status.Disabled : (Dx12Status)expected), "Wrong DX12 status");
     }
     if (live is FsrSession unconfigured)
     {
         r.Submit(live.RenderWidth,live.RenderHeight,camera);
         r.PresentScaled(w,h,0);
         r.Capture(pixels);
-        Require(r.LastDx12Status==Dx12Status.Declined && unconfigured.Statistics.Evaluations==0,
+        Require(r.LastNativeStatus==NativePassStatus.Declined && unconfigured.Statistics.Evaluations==0,
             "Uninitialized camera reached FSR");
         ReconstructionPolicy.CheckFrame(unconfigured);
         if (unconfigured.InterpolationProvider==null)
@@ -375,15 +391,15 @@ void Lifecycle()
             Require(refused,"Standard provider accepted interpolation");
         }
     }
-    Draw(w,h,live.RenderWidth,live.RenderHeight,Dx12Status.Applied);
-    Draw(w,h,w,h,Dx12Status.Declined);
+    Draw(w,h,live.RenderWidth,live.RenderHeight,NativePassStatus.Applied);
+    Draw(w,h,w,h,NativePassStatus.Declined);
     Require(live.Statistics.Evaluations==1, "Invalid source reached reconstruction");
-    Draw(w,h,live.RenderWidth,live.RenderHeight,Dx12Status.Applied);
+    Draw(w,h,live.RenderWidth,live.RenderHeight,NativePassStatus.Applied);
     Require(live.Statistics.Resets==2, "Fallback did not invalidate reconstruction history");
     int nextHeight = h==1080 ? 1440 : 1080;
     int nextWidth = nextHeight*16/9;
     Require(Configure(nextWidth,nextHeight,native,out reason), reason);
-    Draw(nextWidth,nextHeight,nextWidth,nextHeight,Dx12Status.Applied);
+    Draw(nextWidth,nextHeight,nextWidth,nextHeight,NativePassStatus.Applied);
     Require(live.Statistics.Evaluations==1 && live.Statistics.Resets==1, "No fresh session after resize");
     if (live is FsrSession fsr)
     {
@@ -392,11 +408,11 @@ void Lifecycle()
             * Matrix4x4.CreatePerspectiveFieldOfView(fov,16f/9,.1f,150);
         r.ResetMotionHistory();
         fsr.SetFrame(FsrCamera.Perspective(.1f,150,fov),1000f/60,.25f);
-        Draw(nextWidth,nextHeight,nextWidth,nextHeight,Dx12Status.Applied,true);
+        Draw(nextWidth,nextHeight,nextWidth,nextHeight,NativePassStatus.Applied,true);
         Require(fsr.Statistics.Resets==2 && fsr.Statistics.Evaluations==2, "FSR perspective cut failed");
     }
     live.Dispose();
-    Draw(w,h,w,h,Dx12Status.Disabled);
+    Draw(w,h,w,h,NativePassStatus.Disabled);
     Require(!r.TemporalReconstruction, "Effect leaked after shutdown");
     Console.WriteLine($"{provider} fallback, recovery, {native} resize and shutdown passed");
 }
@@ -450,8 +466,8 @@ void Run(string? mode, bool reversed=false)
             if(mirrors) Require(FrameRenderer.ActiveRayReflections==!r.Reflectors.IsEmpty,"Unexpected reflection mode");
             bool timed = !capture && r.TryRequestTiming(91);
             r.PresentScaled(w,h,0,hud:hud,hudRevision:1);
-            Require(r.LastDx12Status == (session == null ? Dx12Status.Disabled : Dx12Status.Applied),
-                $"{name}: {r.LastDx12Status} {session?.Statistics}");
+            Require(r.LastNativeStatus == (session == null ? NativePassStatus.Disabled : NativePassStatus.Applied),
+                $"{name}: {r.LastNativeStatus} {session?.Statistics}");
             if (timed)
             {
                 // Synchronize on the tiny query buffer, never a full image.
@@ -509,7 +525,7 @@ void Run(string? mode, bool reversed=false)
                 r.Reflectors=default;
                 r.Submit(sw,sh,Camera(.21f));
                 r.PresentScaled(w,h,0);
-                Require(r.LastDx12Status==Dx12Status.Declined && r.TemporalReconstruction && session.Statistics==ready,
+                Require(r.LastNativeStatus==NativePassStatus.Declined && r.TemporalReconstruction && session.Statistics==ready,
                     "No guides must use TAA and leave the module idle");
                 r.Capture(pixels);
                 r.Reflectors=water;

@@ -48,3 +48,11 @@ pub struct ForgeVulkanReactive {
     pub mask: vk::ImageView,
     pub mask_image: vk::Image,
 }
+
+/// v11 preserves history across source resolution changes.
+#[repr(C)]
+pub struct ForgeVulkanDynamic {
+    pub reactive: ForgeVulkanReactive,
+    pub prior_width: u32,
+    pub prior_height: u32,
+}

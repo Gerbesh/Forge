@@ -11,6 +11,9 @@ mod native;
 #[cfg(any(windows, target_os = "linux"))]
 #[path = "vulkan.rs"]
 mod vulkan;
+#[cfg(windows)]
+#[path = "vulkan_device.rs"]
+pub(super) mod vulkan_device;
 #[cfg(any(windows, target_os = "linux"))]
 pub(crate) use native::NativePass;
 #[path = "canvas.rs"]
@@ -972,7 +975,7 @@ impl Gpu {
         let native_mask = reconstruct
             && native
                 .as_ref()
-                .is_some_and(|(b, _, e, _)| *b == Backend::Dx12 || e.version == 8);
+                .is_some_and(|(b, _, e, _)| *b == Backend::Dx12 || matches!(e.version, 8 | 11));
         let masked = mask_requested && (builtin || native_mask);
         let tracked = motion_requested && self.motion.is_some() && self.motion_token != 0;
         if tracked
@@ -1855,11 +1858,21 @@ pub unsafe extern "C" fn forge_renderer_present_dx12_wait(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn forge_renderer_try_drain_dx12() -> i32 {
+    try_drain(Backend::Dx12)
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+pub extern "C" fn forge_renderer_try_drain_vulkan() -> i32 {
+    try_drain(Backend::Vulkan)
+}
+
+fn try_drain(_backend: Backend) -> i32 {
     #[cfg(windows)]
     {
         let mut gpu = crate::GPU.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(pass) = gpu.as_mut().and_then(|g| g.native.as_mut()) {
-            match pass.try_drain_dx12() {
+            match pass.try_drain(_backend) {
                 Ok(true) => {}
                 Ok(false) => return 2,
                 Err(e) => {
@@ -2008,7 +2021,7 @@ unsafe fn present_native(
             Some(e)
                 if (matches!(e.version, 1 | 2)
                     || (e.version == 4 && backend == Backend::Dx12)
-                    || (e.version == 8 && backend == Backend::Vulkan))
+                    || (matches!(e.version, 8 | 11) && backend == Backend::Vulkan))
                     && e.size as usize == size_of::<NativeEffect>() =>
             {
                 (effect.as_mut(), None)

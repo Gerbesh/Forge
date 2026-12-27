@@ -26,7 +26,7 @@ footer{justify-content:space-between;margin-top:12px}a{color:#8ce4c5}#error{colo
 @media(max-width:950px){header{height:auto;padding:14px 0}.group{gap:5px}button,select{font-size:14px;padding:7px}.tag{font-size:12px}}
 </style>
 <main>
-<header><b><span>FORGE</span>Линия 8</b><small>DirectX 12　/　Сравнение кадров</small></header>
+<header><b><span>FORGE</span>Линия 8</b><small id="api">Сравнение кадров</small></header>
 <nav>
 <div class="group"><select aria-label="Слева" id="a"></select><button id="swap" title="Поменять стороны" aria-label="Поменять стороны">⇄</button><select aria-label="Справа" id="b"></select></div>
 <div class="group"><select aria-label="Разрешение" id="size"><option value="live-qhd">2560 × 1440</option><option value="live-fhd">1920 × 1080</option></select>
@@ -50,20 +50,30 @@ const amd={NativeAA:"FSR Native AA",Quality:"FSR Quality",Balanced:"FSR Balanced
    UltraPerformance:"FSR Ultra Performance","Quality-reversed":"FSR Quality · Reverse Z"};
 const path=(key,mode)=>key+'/'+mode+'.png';
 const probe=url=>new Promise(resolve=>{const im=new Image();im.onload=()=>resolve(true);im.onerror=()=>resolve(false);im.src=url});
+if (location.hash.includes("fhd")) $('size').value="live-fhd";
+if (location.hash.includes("move")) $('pose').value="-move";
 let request=0;
 async function setup(){
   const job=++request,key=$('size').value;
-  const [nv,hasXe,hasFsr]=await Promise.all([probe(path(key,"Dlaa")),
-    probe(path(key.replace('live','xess'),"NativeAA")),probe(path(key.replace('live','fsr'),"NativeAA"))]);
+  const [nv,hasXe,hasFsr,vk]=await Promise.all([probe(path(key,"Dlaa")),
+    probe(path(key.replace('live','xess'),"NativeAA")),probe(path(key.replace('live','fsr'),"NativeAA")),
+    probe(path(key.replace('live','vulkan'),"Dlaa"))]);
   if(job!==request)return;
+  const dx=nv||hasXe||hasFsr;
+  $('api').textContent=(vk?(dx?"DirectX 12 и Vulkan":"Vulkan"):"DirectX 12")+"　/　Сравнение кадров";
   for(const s of [a,b]){
     const last=s.value;
-    s.replaceChildren(new Option("Forge TAA","TAA"));
-    if(nv)for(const [id,title] of Object.entries(labels))if(id!=="TAA")s.add(new Option(title,id));
+    s.replaceChildren();
+    if(dx||!vk)s.add(new Option(vk?"DirectX 12 · Forge TAA":"Forge TAA","TAA"));
+    if(nv)for(const [id,title] of Object.entries(labels))if(id!=="TAA")s.add(new Option(vk?"DirectX 12 · "+title:title,id));
     if(hasXe)for(const [id,title] of Object.entries(intel))s.add(new Option(title,'xe/'+id));
     if(hasFsr)for(const [id,title] of Object.entries(amd))s.add(new Option(title,'fsr/'+id));
+    if(vk)for(const [id,title] of Object.entries(labels))s.add(new Option("Vulkan · "+title,'vk/'+id));
     s.value=last;
-    if(s.selectedIndex<0)s.value=s===a?"TAA":nv?"Quality":hasXe?"xe/Quality":hasFsr?"fsr/Quality":"TAA";
+    if(s.selectedIndex<0){
+      s.value=s===a ? (nv&&vk?"Quality":vk&&!dx?"vk/TAA":"TAA")
+        : vk?"vk/Quality":nv?"Quality":hasXe?"xe/Quality":hasFsr?"fsr/Quality":"TAA";
+    }
   }
   load();
 }
@@ -73,7 +83,7 @@ function load(){
     $(side).textContent=s.selectedOptions[0].textContent;
     $(image).onerror=()=>$('error').textContent='Кадр отсутствует. Проверьте папки со снимками.';
     const family=(s.value==='TAA'?s.options[1]?.value:s.value)||'';
-    const dir=family.startsWith('xe/')?'xess':family.startsWith('fsr/')?'fsr':'live';
+    const dir=family.startsWith('vk/')?'vulkan':family.startsWith('xe/')?'xess':family.startsWith('fsr/')?'fsr':'live';
     const key=$('size').value.replace('live',dir);
     $(link).href=$(image).src=path(key,s.value.split('/').pop()+$('pose').value);
   }

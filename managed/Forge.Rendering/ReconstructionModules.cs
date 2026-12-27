@@ -85,14 +85,14 @@ public sealed class ReconstructionModules
     }
 
     /// <summary>Run during loading after FrameRenderer.Prepare, before starting
-    /// any reconstruction session. May load SDKs and drain DX12. Uses one
+    /// any reconstruction session. May load SDKs and drain the recorder. Uses one
     /// transient controller and releases all native resources before returning.
     /// For Streamline call after Attach on its presentation thread.</summary>
     public ReconstructionCatalog Probe(int width,int height,bool reversedZ=false) =>
         Probe(width,height,reversedZ,null,default,null);
 
     /// <summary>Start on the render thread with standalone modules. The worker
-    /// keeps its own reference to the prepared device. Use built-in TAA or Off
+    /// uses a private setup queue on the prepared device. Use built-in TAA or Off
     /// until completion. Join before enabling any SDK or shutting down. Checks
     /// cancellation between presets. Streamline requires synchronous Probe.</summary>
     public Task<ReconstructionCatalog> ProbeAsync(int width,int height,bool reversedZ=false,

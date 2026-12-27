@@ -4,7 +4,7 @@ using System.Text;
 
 namespace Forge;
 
-/// <summary>One optional reconstruction owner for a prepared Direct3D 12 renderer.
+/// <summary>One optional reconstruction owner for a prepared Direct3D 12 or Vulkan renderer.
 /// Enable during loading. Dispose on the render thread before replacing the effect
 /// or shutting down the renderer. Use TryConfigure after resizing or changing depth.</summary>
 public abstract unsafe partial class ReconstructionSession : IDisposable
@@ -25,7 +25,7 @@ public abstract unsafe partial class ReconstructionSession : IDisposable
                 9 => "another NGX session owns this device", 10 => "module initialization failed",
                 11 => "missing frame parameters", 12 => "frame generation context",
                 13 => "frame generation configuration", 14 => "frame generation inputs",
-                15 => "frame interpolation",
+                15 => "frame interpolation", 16 => "Vulkan setup", 17 => "Vulkan extensions",
                 _ => "invalid module configuration"
             };
             return $"{stage} (0x{Result:X8})";
@@ -46,12 +46,31 @@ public abstract unsafe partial class ReconstructionSession : IDisposable
     [DllImport("forge_renderer")]
     static extern int forge_renderer_visit_dx12(nint visitor, Config* context);
 
+    [DllImport("forge_renderer")]
+    static extern int forge_renderer_visit_vulkan(nint visitor, Config* context);
+
+    // VkDevice has no AddRef. Prevent shutdown from invalidating plug-in objects
+    // between setup and the final NGX shutdown, including a failed constructor.
+    static readonly object deviceLock = new();
+    static int vulkanOwners;
+    internal static void ShutdownDevice(Action shutdown)
+    {
+        lock (deviceLock)
+        {
+            if (vulkanOwners!=0) throw new InvalidOperationException("Dispose Vulkan reconstruction before shutdown");
+            ReflexSession.ShutdownDevice(shutdown);
+        }
+    }
+
     readonly FrameRenderer renderer;
+    readonly bool vulkan;
+    VulkanEffect vkEffect;
+    bool Installed => vulkan ? renderer.VulkanEffect==vkEffect : renderer.Dx12Effect==effect;
     Dx12Effect effect;
     readonly bool previousTemporal;
     readonly delegate* unmanaged[Cdecl]<nint, State*, void> read;
     readonly delegate* unmanaged[Cdecl]<nint, void> close;
-    readonly delegate* unmanaged[Cdecl]<Config*, int> configure;
+    readonly nint configure;
     bool reversed;
     nint module;
 
@@ -87,11 +106,13 @@ public abstract unsafe partial class ReconstructionSession : IDisposable
 
     internal readonly record struct Binding(nint Library, Config Config, nint Record, nint Read, nint Close, nint Configure)
     {
+        public bool Vulkan { get; init; }
         public void CloseUnused()
         {
             if (Library == 0) return;
             ((delegate* unmanaged[Cdecl]<nint,void>)Close)(Config.Session);
             NativeLibrary.Free(Library);
+            if (Vulkan) lock (deviceLock) vulkanOwners--;
         }
     }
 
@@ -101,17 +122,21 @@ public abstract unsafe partial class ReconstructionSession : IDisposable
         var (module, config, record, read, close, configure) = binding;
         this.renderer = renderer;
         this.module = module;
-        NativeLibrary.TryGetExport(module,rangeSymbol,out queryRange);
+        vulkan = binding.Vulkan;
+        NativeLibrary.TryGetExport(module,vulkan ? "forge_vk_dlss_range" : rangeSymbol,out queryRange);
         this.read = (delegate* unmanaged[Cdecl]<nint, State*, void>)read;
         this.close = (delegate* unmanaged[Cdecl]<nint, void>)close;
         effect = new Dx12Effect(record, config.Session) {
             Reconstruct = true, RayGuides=rayGuides
         };
-        this.configure = (delegate* unmanaged[Cdecl]<Config*, int>)configure;
+        this.configure = configure;
         previousTemporal = renderer.TemporalReconstruction;
         Apply(config);
         renderer.TemporalReconstruction = true;
-        renderer.Dx12Effect = effect;
+        if (vulkan)
+            renderer.VulkanEffect = vkEffect = new VulkanEffect(record,config.Session)
+                { Reconstruct=true, ReactiveMask=true };
+        else renderer.Dx12Effect = effect;
     }
 
     void Apply(Config config)
@@ -122,6 +147,7 @@ public abstract unsafe partial class ReconstructionSession : IDisposable
         OutputHeight = config.Height;
         OptimalWidth = config.State.Width;
         OptimalHeight = config.State.Height;
+        if (vkEffect.DynamicInput) renderer.VulkanEffect = vkEffect = vkEffect with { DynamicInput=false };
         if (effect.DynamicInput) renderer.Dx12Effect = effect = effect with { DynamicInput=false };
         UseSize(OptimalWidth,OptimalHeight,false);
     }
@@ -136,9 +162,10 @@ public abstract unsafe partial class ReconstructionSession : IDisposable
     {
         if (dynamicInput)
         {
-            if (renderer.Dx12Effect!=effect || renderer.ReversedZ!=reversed)
+            if (!Installed || renderer.ReversedZ!=reversed)
                 throw new InvalidOperationException("Reconfigure the native recorder first");
-            renderer.Dx12Effect = effect = effect with { DynamicInput=true };
+            if (vulkan) renderer.VulkanEffect = vkEffect = vkEffect with { DynamicInput=true };
+            else renderer.Dx12Effect = effect = effect with { DynamicInput=true };
         }
         RenderWidth = width;
         RenderHeight = height;
@@ -161,14 +188,21 @@ public abstract unsafe partial class ReconstructionSession : IDisposable
     {
         ObjectDisposedException.ThrowIf(module == 0, this);
         Validate(width,height,mode);
-        if (renderer.Dx12Effect != effect) throw new InvalidOperationException("Reconstruction effect was replaced");
+        if (!Installed) throw new InvalidOperationException("Reconstruction effect was replaced");
         reason = "";
         if (width == OutputWidth && height == OutputHeight && Convert.ToInt32(mode) == ModeId && renderer.ReversedZ == reversed)
             return true;
-        if (!renderer.ProbeDevice.HasValue) FrameRenderer.DrainDx12();
+        if (!renderer.ProbeDevice.HasValue)
+        {
+            if (vulkan) FrameRenderer.DrainVulkan();
+            else FrameRenderer.DrainDx12();
+        }
         Config cfg = new() { Size = sizeof(Config), Mode = Convert.ToInt32(mode), Width = width, Height = height,
             Reversed = renderer.ReversedZ ? 1 : 0, Session = effect.Context };
-        if (configure(&cfg) == 0) { reason = cfg.State.Describe(); return false; }
+        bool success = vulkan
+            ? forge_renderer_visit_vulkan(configure,&cfg)==0 && cfg.Session!=0
+            : ((delegate* unmanaged[Cdecl]<Config*, int>)configure)(&cfg)!=0;
+        if (!success) { reason = cfg.State.Describe(); return false; }
         Apply(cfg);
         return true;
     }
@@ -187,8 +221,8 @@ public abstract unsafe partial class ReconstructionSession : IDisposable
         { reason = "Requires Windows x64"; return false; }
         if (renderer.Dx12Effect.Record != 0 || renderer.VulkanEffect.Record != 0)
         { reason = "A native effect is already installed"; return false; }
-        if (renderer.ProbeDevice==0)
-        { reason = "Requires a prepared Windows x64 DX12 device"; return false; }
+        if (renderer.ProbeDevice==0 && !FrameRenderer.VulkanSetupAvailable)
+        { reason = "Requires a prepared Windows x64 DX12 or Vulkan device"; return false; }
         if (!Load(library,project,method,width,height,Convert.ToInt32(mode),renderer.ReversedZ,
             renderer.ProbeDevice.GetValueOrDefault(),
             out var binding,out reason,rayGuides)) return false;
@@ -213,6 +247,7 @@ public abstract unsafe partial class ReconstructionSession : IDisposable
         if (!File.Exists(library) || !File.Exists(Path.Combine(directory, runtime)))
         { reason = "Reconstruction module or runtime missing"; return false; }
         nint module = 0, close = 0;
+        bool vk = false;
         Config cfg = default;
         try
         {
@@ -220,6 +255,13 @@ public abstract unsafe partial class ReconstructionSession : IDisposable
                 "Forge", "NGX", project.Value.ToString("N")) : null;
             if (cache != null) Directory.CreateDirectory(cache);
             module = NativeLibrary.Load(library);
+            vk = method==ReconstructionMethod.Dlss && NativeLibrary.TryGetExport(module,"forge_vk_dlss_prepare",out _);
+            if (vk)
+            {
+                if (rayGuides || device!=0)
+                { reason = "Vulkan DLSS requires a Vulkan device without DX12 ray guides"; return false; }
+                prefix="forge_vk_dlss_";
+            }
             if (method==ReconstructionMethod.Fsr)
             {
                 NativeLibrary.GetExport(module,"forge_fsr_frame");
@@ -235,14 +277,27 @@ public abstract unsafe partial class ReconstructionSession : IDisposable
             {
                 cfg = new Config { Size = sizeof(Config), Mode = mode, Width = width, Height = height,
                     Reversed = reversed ? 1 : 0, Project = id, Directory = folder, Cache = data };
-                if (device != 0) ((delegate* unmanaged[Cdecl]<Config*,nint,void>)visitor)(&cfg,device);
+                if (vk)
+                {
+                    lock (deviceLock)
+                    {
+                        // NGX shutdown is device-wide, even when two modules
+                        // were loaded from different copies of the same DLL.
+                        if (vulkanOwners!=0)
+                        { reason="Another Vulkan reconstruction session owns this device"; return false; }
+                        if (forge_renderer_visit_vulkan(visitor,&cfg)!=0)
+                        { reason="Prepare Forge with WGPU_BACKEND=vulkan before enabling Vulkan DLSS"; return false; }
+                        if (cfg.Session!=0) vulkanOwners++;
+                    }
+                }
+                else if (device != 0) ((delegate* unmanaged[Cdecl]<Config*,nint,void>)visitor)(&cfg,device);
                 else if (forge_renderer_visit_dx12(visitor, &cfg) != 0)
                 { reason = "Prepare Forge with WGPU_BACKEND=dx12 before enabling reconstruction"; return false; }
             }
             if (cfg.Session == 0) { reason = cfg.State.Describe(); return false; }
             cfg.Project = null;
             cfg.Directory = cfg.Cache = null;
-            binding = new Binding(module, cfg, record, read, close, configure);
+            binding = new Binding(module, cfg, record, read, close, configure) { Vulkan=vk };
             module = 0;
             reason = "";
             return true;
@@ -254,7 +309,11 @@ public abstract unsafe partial class ReconstructionSession : IDisposable
         {
             if (module != 0)
             {
-                if (cfg.Session != 0) ((delegate* unmanaged[Cdecl]<nint,void>)close)(cfg.Session);
+                if (cfg.Session != 0)
+                {
+                    ((delegate* unmanaged[Cdecl]<nint,void>)close)(cfg.Session);
+                    if (vk) lock (deviceLock) vulkanOwners--;
+                }
                 NativeLibrary.Free(module);
             }
         }
@@ -263,15 +322,21 @@ public abstract unsafe partial class ReconstructionSession : IDisposable
     public void Dispose()
     {
         if (module == 0) return;
-        if (renderer.Dx12Effect == effect)
+        if (Installed)
         {
-            renderer.Dx12Effect = default;
+            if (vulkan) renderer.VulkanEffect = default;
+            else renderer.Dx12Effect = default;
             renderer.TemporalReconstruction = previousTemporal;
             renderer.SetReconstructionJitter(0);
         }
-        if (!renderer.ProbeDevice.HasValue) FrameRenderer.DrainDx12();
+        if (!renderer.ProbeDevice.HasValue)
+        {
+            if (vulkan) FrameRenderer.DrainVulkan();
+            else FrameRenderer.DrainDx12();
+        }
         close(effect.Context);
         NativeLibrary.Free(module);
+        if (vulkan) lock (deviceLock) vulkanOwners--;
         module = 0;
     }
 }
