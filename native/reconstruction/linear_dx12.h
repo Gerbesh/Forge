@@ -134,7 +134,7 @@ struct Conversion {
     // near/far distances in the order of device-depth values 0 and 1.
     template<class Dispatch>
     bool convert(const ForgeDx12Frame& f, Dispatch dispatch, float nearZ=0, float farZ=0) {
-        const bool compatible=f.version==4 ?
+        const bool compatible=(f.version==4 || (RemapDepth && f.version==5)) ?
             f.width>=minW && f.width<=maxW && f.height>=minH && f.height<=maxH :
             (f.version==2 || f.version==3) && f.width==state.width && f.height==state.height;
         if (!compatible || f.size<sizeof(ForgeDx12Reconstruction) ||

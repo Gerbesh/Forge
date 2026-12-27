@@ -110,9 +110,8 @@ struct Feature : forge::Conversion<true> {
             (cfg.mode==0 && (state.width!=width || state.height!=height))) return false;
 
         fixedSize();
-#ifndef FORGE_INTERPOLATION
-        // Bound the dynamic range by two SDK recommendations. Never reduce
-        // Native AA, or change the input grid of a paired presentation.
+        // Both contexts reserve the preset's maximum. A variable grid
+        // affects only the inputs, never the display or intermediate size.
         if (cfg.mode!=0 && modes[cfg.mode]!=FFX_UPSCALE_QUALITY_MODE_ULTRA_PERFORMANCE) {
             resolution.qualityMode=FFX_UPSCALE_QUALITY_MODE_ULTRA_PERFORMANCE;
             resolution.pOutRenderWidth=&minW;
@@ -122,7 +121,6 @@ struct Feature : forge::Conversion<true> {
                 desc.flags|=FFX_UPSCALE_ENABLE_DYNAMIC_RESOLUTION;
             else fixedSize();
         }
-#endif
         version.header.type=FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE_VERSION;
         version.version=FFX_UPSCALER_VERSION;
         backend.header.pNext=&version.header;
@@ -227,7 +225,9 @@ EXPORT int32_t forge_fsr_record(void* context, const ForgeDx12Frame* frame) noex
         if (!context || !frame) return 0;
         auto& feature=*static_cast<Session*>(context)->feature;
 #ifdef FORGE_INTERPOLATION
-        if (frame->version==3 && frame->size<sizeof(ForgeDx12Pair)) return 0;
+        if ((frame->version==3 || frame->version==5) && frame->size<sizeof(ForgeDx12Pair)) return 0;
+#else
+        if (frame->version==3 || frame->version==5) return 0;
 #endif
         if (!feature.record(*frame)) return 0;
 #ifdef FORGE_INTERPOLATION
@@ -259,6 +259,7 @@ EXPORT void forge_fsr_frame(void* context, const FrameInfo* frame) noexcept {
 #ifdef FORGE_INTERPOLATION
 // Capability marker for hosts that understand the paired presentation ABI.
 EXPORT int32_t forge_fsr_present_pair_v3() noexcept { return 1; }
+EXPORT int32_t forge_fsr_present_pair_v5() noexcept { return 1; }
 EXPORT const char* forge_fsr_interpolation_provider(void* context) noexcept {
     return static_cast<Session*>(context)->feature->interpolation.provider.c_str();
 }

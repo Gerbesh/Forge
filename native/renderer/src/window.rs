@@ -36,6 +36,12 @@ pub struct NativeEffect {
     status: u32,
 }
 
+impl NativeEffect {
+    fn paired(&self) -> bool {
+        matches!(self.version, 3 | 5)
+    }
+}
+
 #[repr(C)]
 struct PairTiming {
     target_us: u32,
@@ -689,7 +695,7 @@ impl Gpu {
             );
             screen.offset = offset;
         }
-        // v2 and v3 consume the jittered world before built-in TAA. On decline
+        // Reconstruction consumes the jittered world before built-in TAA. On decline
         // the temporal pass below still sees the original depth and colour.
         let reconstruct = native.as_ref().is_some_and(|(_, _, e)| e.version >= 2);
         #[cfg(any(windows, target_os = "linux"))]
@@ -1418,7 +1424,7 @@ unsafe fn present_native(
             {
                 (effect.as_mut(), None)
             }
-            Some(e) if e.version == 3 && e.size as usize == size_of::<PairEffect>() => {
+            Some(e) if e.paired() && e.size as usize == size_of::<PairEffect>() => {
                 let pair = &mut *effect.cast::<PairEffect>();
                 if pair.timing.target_us > 32000 {
                     return Err("Pair interval exceeds 32000 microseconds".into());
@@ -1433,7 +1439,7 @@ unsafe fn present_native(
         }
         let native = native.map(|e| (backend, wait_us, e));
         let f = frame.as_ref().ok_or("Missing frame")?;
-        if native.as_ref().is_some_and(|(_, _, e)| e.version == 3)
+        if native.as_ref().is_some_and(|(_, _, e)| e.paired())
             && (backend != Backend::Dx12
                 || f.handle.is_null()
                 || f.sync == 0

@@ -29,7 +29,7 @@ pub(crate) struct NativePass {
 
 // Each v2 recorder sees its own last accepted output, before HUD. A gap,
 // different callback/context, cut, output resize or failed submit invalidates it.
-// v4 can read the prior depth at its original raster dimensions.
+// v4 and v5 can read the prior depth at its original raster dimensions.
 pub(super) struct History {
     pub colour: Image,
     pub depth: Image,
@@ -189,7 +189,7 @@ impl NativePass {
         let motion = input.motion;
         let frame = input.temporal;
         let owner = effect.owner(input.reversed);
-        let middle = if effect.version == 3 {
+        let middle = if effect.paired() {
             Some(&*self.intermediate.get_or_insert_with(|| target(device, dst)))
         } else {
             self.intermediate = None;
@@ -200,7 +200,7 @@ impl NativePass {
             if self
                 .history
                 .as_ref()
-                .is_none_or(|h| effect.version != 4 && h.depth.texture.size() != size)
+                .is_none_or(|h| !matches!(effect.version, 4 | 5) && h.depth.texture.size() != size)
             {
                 self.history = Some(History {
                     colour: target(device, dst),

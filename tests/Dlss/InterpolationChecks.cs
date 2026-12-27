@@ -55,8 +55,8 @@ internal static class InterpolationChecks
             r.Capture(pixels);
             Check(r.LastDx12Status==Dx12Status.Applied,$"{step} {r.LastDx12Status} {fsr.Statistics}");
             Check(pixels[0]==255 && pixels[1]==0 && pixels[2]==255,"Lost final HUD");
-            if (name=="before") before=pixels.ToArray();
-            if (name=="after") after=pixels.ToArray();
+            if (name is "before" or "variable-before") before=pixels.ToArray();
+            if (name is "after" or "variable-after") after=pixels.ToArray();
             if (name!=null) Save(Path.Combine(output,name+".png"),w,h,pixels);
             Check(got==expectPair,$"Unexpected pair at {step} {fsr.Statistics}");
             Check(!fsr.TryCaptureIntermediate(generated),"Repeated readback");
@@ -69,7 +69,7 @@ internal static class InterpolationChecks
                 pixels[i+3]=255;
             }
             Check(pixels[0]!=255 || pixels[1]!=0 || pixels[2]!=255,"HUD leaked into interpolation");
-            if (name=="after") mid=pixels.ToArray();
+            if (name is "after" or "variable-after") mid=pixels.ToArray();
             if (name!=null) Save(Path.Combine(output,name+"-middle.png"),w,h,pixels);
         }
         static void Reject(Action call)
@@ -94,19 +94,55 @@ internal static class InterpolationChecks
         Render(-6.5f,true,null);
         for (int i=-5;i<=0;i++) Render(i-.5f,false,null);
         Render(.5f,false,"reference");
-        long old=0,current=0,blend=0,middle=0;
-        for (int i=4*w;i<pixels.Length;i++)
+        var reference=pixels.ToArray();
+        void Compare(string label)
         {
-            if ((i&3)==3) continue;
-            old+=Math.Abs(before[i]-pixels[i]);
-            current+=Math.Abs(after[i]-pixels[i]);
-            blend+=Math.Abs((before[i]+after[i]+1)/2-pixels[i]);
-            middle+=Math.Abs(mid[i]-pixels[i]);
+            long old=0,current=0,blend=0,middle=0;
+            for (int i=4*w;i<pixels.Length;i++)
+            {
+                if ((i&3)==3) continue;
+                old+=Math.Abs(before[i]-reference[i]);
+                current+=Math.Abs(after[i]-reference[i]);
+                blend+=Math.Abs((before[i]+after[i]+1)/2-reference[i]);
+                middle+=Math.Abs(mid[i]-reference[i]);
+            }
+            double count=w*(h-1)*3;
+            Console.WriteLine(FormattableString.Invariant(
+                $"{label} RGB MAE before={old/count:F3} after={current/count:F3} blend={blend/count:F3} middle={middle/count:F3}"));
+            Check(middle<Math.Min(Math.Min(old,current),blend),"Expected a reconstructed midpoint");
         }
-        double count=w*(h-1)*3;
-        Console.WriteLine(FormattableString.Invariant(
-            $"RGB MAE before={old/count:F3} after={current/count:F3} blend={blend/count:F3} middle={middle/count:F3}"));
-        Check(middle<Math.Min(Math.Min(old,current),blend),"Expected a reconstructed midpoint");
+        Compare("Fixed");
+
+        var range=fsr.InputRange;
+        if (range.CanReduce)
+        {
+            void Size(int percent)
+            {
+                var size=range.Scale(percent);
+                Check(fsr.TrySetRenderSize(size.Width,size.Height),"Rejected FSR input");
+                Console.WriteLine($"Input {size.Width}x{size.Height}");
+            }
+
+            r.ResetMotionHistory();
+            Render(-6,true,null);
+            for (int i=-5;i<0;i++) Render(i,false,null);
+            Render(0,false,"variable-before");
+            uint resets=fsr.Statistics.Resets;
+            Size(85);
+            Render(1,true,"variable-after",true);
+            Compare("Variable");
+            Size(67);
+            Render(2,true,null,true);
+            Size(100);
+            Render(3,true,null,true);
+            Check(fsr.Statistics.Resets==resets,"Input resize reset FSR history");
+            Size(77);
+            r.ResetMotionHistory();
+            Render(4,true,null);
+            Check(fsr.Statistics.Resets==resets+1,"Camera cut did not reset FSR");
+            Size(100);
+            Render(5,true,null,true);
+        }
         // Omitting a pose breaks the pair. Captures must not survive the gap.
         Render(1.5f,false,null,interpolate:false);
         Render(2.5f,true,null);

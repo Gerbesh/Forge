@@ -15,6 +15,9 @@ public readonly record struct Dx12Effect(nint Record, nint Context)
     /// <summary>ABI v4 accepts input resolution changes. The recorder must
     /// understand prior depth at the previous frame's dimensions.</summary>
     public bool DynamicInput { get; init; }
+    /// <summary>Allow ABI v5 only on an explicit opt-in recorder that supports
+    /// variable raster dimensions and a synchronized pair in the same frame.</summary>
+    public bool SupportsDynamicPairs { get; init; }
 }
 
 public enum Dx12Status : uint { Disabled, Unsupported, Busy, Declined, Applied }
@@ -38,7 +41,7 @@ public sealed partial class FrameRenderer
     public uint Dx12SlotWaitMicros { get; set; }
     public Dx12Status LastDx12Status { get; private set; }
 
-    /// <summary>Allow an additional swap for a v3 recorder on a synchronized
+    /// <summary>Allow an additional swap for a v3/v5 recorder on a synchronized
     /// window with a flat HUD and no presentation observer. Default false.</summary>
     public bool PresentIntermediates { get; set; }
     /// <summary>Requested gap between the intermediate and real present calls.
@@ -56,7 +59,7 @@ public sealed partial class FrameRenderer
     unsafe NativePair Descriptor(NativePass pass)
     {
         LastPairIntervalMicros=0;
-        if (pass.Version==3)
+        if (pass.Version is 3 or 5)
         {
             if (PairIntervalMicros>32000) throw new ArgumentOutOfRangeException(nameof(PairIntervalMicros));
             pass.Size=(uint)sizeof(NativePair);
@@ -71,16 +74,18 @@ public sealed partial class FrameRenderer
     {
         LastIntermediatePresented=false;
         if (!reconstruct) return 1;
-        if (Dx12Effect.Record!=0 && Dx12Effect.DynamicInput) return 4;
-        return PresentIntermediates && Dx12Effect.SupportsPairs && window!=0 && sync && simple &&
-            NextPresentationObserver==default ? 3u : 2u;
+        bool paired=PresentIntermediates && Dx12Effect.SupportsPairs && window!=0 && sync && simple &&
+            NextPresentationObserver==default;
+        if (Dx12Effect.Record!=0 && Dx12Effect.DynamicInput)
+            return paired && Dx12Effect.SupportsDynamicPairs ? 5u : 4u;
+        return paired ? 3u : 2u;
     }
 
     void RecordPassResult(NativePair descriptor,bool vk)
     {
         var pass=descriptor.Pass;
         LastPairIntervalMicros=descriptor.Measured;
-        LastIntermediatePresented=!vk && pass.Version==3 && (uint)pass.Status==5;
+        LastIntermediatePresented=!vk && pass.Version is 3 or 5 && (uint)pass.Status==5;
         var status=LastIntermediatePresented ? Dx12Status.Applied : pass.Status;
         LastNativeStatus=(NativePassStatus)status;
         if (!vk) LastDx12Status=status;

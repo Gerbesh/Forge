@@ -83,7 +83,8 @@ internal sealed class DirectWindow : IDisposable
     long movedVertices;
     int animatedFrames;
     Matrix4x4 projection,viewMatrix;
-    int intermediates, pacedPairs;
+    int intermediates, pacedPairs, scaledPairs, transitionPairs;
+    bool scaleTransition;
     ulong pairMicros;
     uint minPair=uint.MaxValue,maxPair;
     bool moving;
@@ -339,7 +340,9 @@ internal sealed class DirectWindow : IDisposable
     internal bool Prepare(IGame game,UiRect view,uint selected,float angle,float zoom)
     {
         Configure(view);
+        int priorScale=budget?.Percent ?? 100;
         (sourceWidth,sourceHeight)=budget?.Begin(control) ?? (control.RenderWidth,control.RenderHeight);
+        scaleTransition=budget!=null && budget.Percent!=priorScale;
         var shot=game.Info.Camera;
         var key=(game.Tick,selected,angle,zoom,shot);
         moving=dirty || prior!=key;
@@ -461,6 +464,8 @@ internal sealed class DirectWindow : IDisposable
         if (r.LastIntermediatePresented)
         {
             intermediates++;
+            if (budget is { Percent:not 100 }) scaledPairs++;
+            if (scaleTransition) transitionPairs++;
             if (gapMicros>0)
             {
                 pacedPairs++;
@@ -518,7 +523,7 @@ internal sealed class DirectWindow : IDisposable
         backgroundDlss=control.BackgroundDlss, preparingFrames, preparingDlss=control.PreparingDlss,
         renderAhead, queueLimitedFrames, queueWaits, queueEvents, longestPumpMs,
         timings=new { firstConfigureMs, maxReconfigureMs, maxDlssPollMs, firstAppliedMs, gpuRequests, gpuResolved },
-        generationRequested=r.PresentIntermediates,generator,intermediates,
+        generationRequested=r.PresentIntermediates,generator,intermediates,scaledPairs,transitionPairs,
         pairIntervals= pacedPairs==0 ? null : new {
             count=pacedPairs,minimumUs=minPair,meanUs=(double)pairMicros/pacedPairs,maximumUs=maxPair
         },

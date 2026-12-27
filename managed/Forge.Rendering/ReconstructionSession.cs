@@ -95,7 +95,8 @@ public abstract unsafe partial class ReconstructionSession : IDisposable
         }
     }
 
-    private protected ReconstructionSession(FrameRenderer renderer, Binding binding,string rangeSymbol,bool supportsPairs=false)
+    private protected ReconstructionSession(FrameRenderer renderer, Binding binding,string rangeSymbol,
+        bool supportsPairs=false,bool supportsDynamicPairs=false)
     {
         var (module, config, record, read, close, configure) = binding;
         this.renderer = renderer;
@@ -103,7 +104,9 @@ public abstract unsafe partial class ReconstructionSession : IDisposable
         NativeLibrary.TryGetExport(module,rangeSymbol,out queryRange);
         this.read = (delegate* unmanaged[Cdecl]<nint, State*, void>)read;
         this.close = (delegate* unmanaged[Cdecl]<nint, void>)close;
-        effect = new Dx12Effect(record, config.Session) { Reconstruct = true, SupportsPairs = supportsPairs };
+        effect = new Dx12Effect(record, config.Session) {
+            Reconstruct = true, SupportsPairs = supportsPairs, SupportsDynamicPairs = supportsDynamicPairs
+        };
         this.configure = (delegate* unmanaged[Cdecl]<Config*, int>)configure;
         previousTemporal = renderer.TemporalReconstruction;
         Apply(config);

@@ -273,7 +273,14 @@ def exercise(work, size, method, module, app_id, resize, reflex, unavailable, ge
     elif method not in ("taa","off"):
         assert direct["reason"] and direct["active"]=="Taa"
     assert direct["generationRequested"]==bool(generation)
+    assert 0<=direct["transitionPairs"]<=direct["intermediates"]
+    assert 0<=direct["scaledPairs"]<=direct["intermediates"]
+    if budget is None or generation!="on":
+        assert direct["transitionPairs"]==direct["scaledPairs"]==0
     if generation=="on":
+        if require_reduction:
+            assert 0<direct["transitionPairs"]<=drs["changes"],direct
+            assert direct["scaledPairs"]>0,direct
         assert direct["generator"] and 0<direct["intermediates"]<=direct["applied"],direct
         intervals=direct["pairIntervals"]
         assert 0<intervals["count"]<=direct["intermediates"]

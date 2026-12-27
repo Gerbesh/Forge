@@ -16,10 +16,9 @@ internal sealed class ResolutionBudget(double milliseconds)
     {
         if (args.Get("gpu-budget-ms") is not string value) return null;
         if (args.Get("method") is not ("taa" or "dlaa" or "dlss" or "fsr" or "xess") ||
-            args.Get("frame-generation")=="on" ||
             !double.TryParse(value,NumberStyles.Float,CultureInfo.InvariantCulture,out double ms) ||
             !double.IsFinite(ms) || ms<=0)
-            throw new ArgumentException("Expected --method taa|dlaa|dlss|fsr|xess and a positive --gpu-budget-ms without frame generation");
+            throw new ArgumentException("Expected --method taa|dlaa|dlss|fsr|xess and a positive --gpu-budget-ms");
         return new(ms);
     }
 

@@ -416,6 +416,8 @@ typedef struct {
     float prior_offset[2];
 } ForgeDx12Reconstruction;
 /* Version 3 extends v2 for paired, synchronized window presentation.
+   Version 5 extends v4 identically and allows prior_depth at the old size.
+   Both targets remain at output size. Require explicit recorder support.
    intermediate has the same format, size and state contract as output.
    Return 2 to present intermediate then output, 1 for output alone, or 0
    to decline. Only return 2 with valid history. Neither image contains UI. */
@@ -429,12 +431,12 @@ enum ForgeDx12Status {
     FORGE_DX12_DECLINED, FORGE_DX12_APPLIED, FORGE_DX12_PAIRED
 };
 typedef struct {
-    uint32_t size, version; /* v1/v2/v4 sizeof(ForgeDx12Effect), v3 sizeof(ForgeDx12PairEffect) */
+    uint32_t size, version; /* v1/v2/v4 sizeof(ForgeDx12Effect), v3/v5 sizeof(ForgeDx12PairEffect) */
     ForgeDx12Record record;
     void *context;
     uint32_t status; /* output ForgeDx12Status */
 } ForgeDx12Effect;
-/* v3 only: pass &pair.base with size=sizeof(ForgeDx12PairEffect).
+/* v3/v5: pass &pair.base with size=sizeof(ForgeDx12PairEffect).
    target_us requests a minimum delay (0..32000 us) between present calls.
    measured_us reports the actual interval, not display scan-out. */
 typedef struct {

@@ -174,7 +174,7 @@ struct Interpolation {
             transition(middle.Get(),D3D12_RESOURCE_STATE_COPY_SOURCE,forge::write);
             ready=true;
         }
-        if (frame.version==3 && !reset && gen.numGeneratedFrames==1) {
+        if ((frame.version==3 || frame.version==5) && !reset && gen.numGeneratedFrames==1) {
             auto* target=static_cast<ID3D12Resource*>(reinterpret_cast<const ForgeDx12Pair&>(frame).intermediate);
             if (!target) return false;
             transition(middle.Get(),forge::write,forge::read);
