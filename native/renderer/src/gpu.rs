@@ -4,6 +4,8 @@ mod culling;
 mod deferred;
 #[path = "layers.rs"]
 mod layers;
+#[path = "mipmaps.rs"]
+mod mipmaps;
 #[path = "motion.rs"]
 pub mod motion;
 #[path = "particles.rs"]
@@ -28,8 +30,16 @@ const CULLING: u32 = 128;
 const PARTICLES: u32 = 256;
 const RAY_SHADOWS: u32 = 512;
 const RAY_REFLECTIONS: u32 = 1024;
-pub const OPTIONAL: u32 =
-    15 | TEMPORAL | SPATIAL | DEFERRED | CULLING | PARTICLES | RAY_SHADOWS | RAY_REFLECTIONS;
+const MATERIAL_MIPMAPS: u32 = 2048;
+pub const OPTIONAL: u32 = 15
+    | TEMPORAL
+    | SPATIAL
+    | DEFERRED
+    | CULLING
+    | PARTICLES
+    | RAY_SHADOWS
+    | RAY_REFLECTIONS
+    | MATERIAL_MIPMAPS;
 use crate::Phase;
 use crate::graph::{FrameGraph, NO_TIMES, PASS_COUNT, Profile, Stage};
 use glam::{Mat4, Vec3};
@@ -597,6 +607,7 @@ pub struct Gpu {
     lookup: Image,
     repeat: Sampler,
     lookup_key: Option<u64>,
+    mipmaps: mipmaps::Chain,
     shadow_map: Image,
     shadow: Pass,
     scene: [Pass; 2],
@@ -626,6 +637,10 @@ impl Gpu {
             let parallel = parallel_shaders(self.adapter.get_info().backend);
             self.motion_programs
                 .compile(&self.device, mask & 15, parallel)?;
+        }
+        if mask & MATERIAL_MIPMAPS != 0 {
+            Phase::Grade.publish();
+            self.mipmaps.prepare(&self.device);
         }
         if mask & TEMPORAL != 0 {
             Phase::Temporal.publish();
@@ -666,6 +681,7 @@ impl Gpu {
         self.motion_programs.mask()
             | self.scalers.mask()
             | (u32::from(self.deferred.is_some()) * DEFERRED)
+            | (u32::from(self.mipmaps.program.is_some()) * MATERIAL_MIPMAPS)
             | (u32::from(self.culler.is_some()) * CULLING)
             | (u32::from(self.particles.is_some()) * PARTICLES)
             | (u32::from(self.rays.is_some()) * RAY_SHADOWS)
@@ -872,13 +888,7 @@ impl Gpu {
             TextureFormat::Rgba8Unorm,
             TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
         );
-        let repeat = device.create_sampler(&SamplerDescriptor {
-            address_mode_u: AddressMode::Repeat,
-            address_mode_v: AddressMode::Repeat,
-            min_filter: FilterMode::Linear,
-            mag_filter: FilterMode::Linear,
-            ..Default::default()
-        });
+        let repeat = mipmaps::sampler(&device, 0);
         Ok(Self {
             #[cfg(any(windows, target_os = "linux"))]
             native: None,
@@ -900,6 +910,7 @@ impl Gpu {
             lookup,
             repeat,
             lookup_key: None,
+            mipmaps: Default::default(),
             queue,
             uniform,
             transforms,
@@ -932,54 +943,6 @@ impl Gpu {
 
     // Keep the installed pipeline and its auto-layout bind group until the
     // candidate compiles and validates. A rejected edit must be recoverable.
-    pub fn set_texture(&mut self, w: u32, h: u32, bytes: &[u8], key: u64) {
-        if bytes.is_empty() {
-            // A thumbnail with no texture must not see the previous surface's texels.
-            if self.lookup_key.is_none() {
-                return;
-            }
-            self.lookup_key = None;
-            self.retained.invalidate();
-            self.queue.write_texture(
-                self.lookup.texture.as_image_copy(),
-                &vec![0; (self.lookup.texture.width() * self.lookup.texture.height() * 4) as usize],
-                TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(self.lookup.texture.width() * 4),
-                    rows_per_image: None,
-                },
-                self.lookup.texture.size(),
-            );
-            return;
-        }
-        if self.lookup.texture.width() != w || self.lookup.texture.height() != h {
-            self.lookup = Image::new(
-                &self.device,
-                "grade texture",
-                w,
-                h,
-                TextureFormat::Rgba8Unorm,
-                TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-            );
-            self.surface = None;
-            self.small_surface = None;
-        } else if key != 0 && self.lookup_key == Some(key) {
-            return;
-        }
-        self.retained.invalidate();
-        self.queue.write_texture(
-            self.lookup.texture.as_image_copy(),
-            bytes,
-            TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(w * 4),
-                rows_per_image: None,
-            },
-            self.lookup.texture.size(),
-        );
-        self.lookup_key = Some(key);
-    }
-
     pub fn configure(&mut self, flags: u32, grade: &str) -> Result<(), String> {
         let (grade, coverage) = material_bodies(grade)?;
         if self.coverage != coverage {

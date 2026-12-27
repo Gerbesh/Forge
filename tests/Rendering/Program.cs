@@ -11,6 +11,16 @@ var moduleIndex=Array.IndexOf(args,"--dx12-module");
 string module=moduleIndex<0 ? null : args[moduleIndex+1];
 var vkIndex=Array.IndexOf(args,"--vulkan-module");
 string vkModule=vkIndex<0 ? null : args[vkIndex+1];
+if(args.Contains("--texture-only"))
+{
+    try
+    {
+        foreach(var (w,h) in new[] { (1920,1080), (2560,1440) })
+            TextureFilterTests.Check(w,h,args.Contains("--require-anisotropy"));
+    }
+    finally { FrameRenderer.Shutdown(); }
+    return;
+}
 if(args.Contains("--temporal-only"))
 {
     try
@@ -86,6 +96,7 @@ var shot = new Shot(center, new(3,8,7), 36);
 try
 {
     PrepareTests.Check();
+    TextureFilterTests.Check(1920,1080,false);
     FrameArchiveTests.Check(renderer,shot,actor);
     foreach (var (w,h) in new[] { (1920,1080), (2560,1440) })
     {

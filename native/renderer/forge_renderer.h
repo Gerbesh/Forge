@@ -55,6 +55,7 @@ int32_t forge_render_ui(uint32_t width, uint32_t height, const ForgeUiItem *item
 #define FORGE_WARM_PARTICLES             256u
 #define FORGE_WARM_RAY_SHADOWS           512u /* includes deferred, skipped if unsupported */
 #define FORGE_WARM_RAY_REFLECTIONS      1024u /* includes shadow queries and deferred */
+#define FORGE_WARM_MATERIAL_MIPMAPS     2048u
 int32_t forge_renderer_prepare_pipelines(const uint8_t *grade, uint32_t grade_len,
         const uint8_t *pixel, uint32_t pixel_len, uint32_t mask, uint32_t *created);
 /* Same cold-start contract, with an optional post-HUD filter body (UTF-8,
@@ -368,6 +369,27 @@ int32_t forge_render_indirect_lighting(uint32_t width, uint32_t height,
                          const ForgeReflector *materials, uint32_t material_count,
                          float ambient_radius, float ambient_strength,
                          float indirect_radius, float indirect_strength);
+
+/* Same arguments plus texture_filter. 0 keeps the single-level sampler.
+   1 generates trilinear mips, 2/4/8/16 additionally request anisotropic
+   filtering. RGBA8 channels are linear and filtered independently. */
+int32_t forge_render_filtered_lighting(uint32_t width, uint32_t height,
+                         const ForgeVertex *vertices, uint32_t vertex_count,
+                         const float *view_projection, uint8_t *bgra,
+                         uint32_t *ids, float *depth, const float *lighting,
+                         uint32_t flags, const uint8_t *grade, uint32_t grade_len,
+                         const float *origin_scale, const float *sun,
+                         const float *points, uint32_t point_count,
+                         uint32_t fixed_count, uint64_t revision, const float *grade_parameters,
+                         uint32_t tex_width, uint32_t tex_height, const uint8_t *rgba, uint64_t texture_revision,
+                         const ForgeRigidTransform *transforms, uint32_t transform_count, const float *lens,
+                         const uint32_t (*ranges)[2], uint32_t range_count,
+                         uint8_t *normal_visibility, uint16_t *diffuse_peak,
+                         const ForgeMotion *motion,
+                         const ForgeParticleEmitter *emitters, uint32_t emitter_count,
+                         const ForgeReflector *materials, uint32_t material_count,
+                         float ambient_radius, float ambient_strength,
+                         float indirect_radius, float indirect_strength, uint32_t texture_filter);
 /* Explicit synchronous capture. RGBA16Float: previous minus current XY
    (render pixels, Y down), previous depth, validity. Expires on next draw. */
 int32_t forge_renderer_read_motion(uint64_t token, uint32_t width, uint32_t height, uint16_t *out);

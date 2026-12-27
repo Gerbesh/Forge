@@ -19,7 +19,7 @@ internal static class PrepareTests
         Expect(WarmupPipelines.None);
         try
         {
-            FrameRenderer.Prepare((WarmupPipelines)2048);
+            FrameRenderer.Prepare((WarmupPipelines)4096);
             throw new Exception("Unknown warmup bit accepted");
         }
         catch(InvalidOperationException failure) when(failure.Message.Contains("mask")) { }
@@ -58,7 +58,7 @@ internal static class PrepareTests
         Expect(WarmupPipelines.None);
 
         const WarmupPipelines selected=WarmupPipelines.ForwardMotion|WarmupPipelines.ForwardMotionReversed|
-            WarmupPipelines.Temporal|WarmupPipelines.Spatial;
+            WarmupPipelines.Temporal|WarmupPipelines.Spatial|WarmupPipelines.MaterialMipmaps;
         var first=Task.Run(()=>FrameRenderer.Prepare(selected,Grade,Pixel,Filter));
         var second=Task.Run(()=>FrameRenderer.Prepare(selected,Grade,Pixel,Filter));
         while(!Task.WaitAll([first,second],5))

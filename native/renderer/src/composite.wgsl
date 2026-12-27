@@ -33,6 +33,23 @@ fn to_world(uv: vec2f, depth: f32) -> vec3f {
     return v.xyz / v.w;
 }
 
+// World-space footprint of one raster pixel on the local tangent plane.
+// Works inside divergent material branches, including at a depth discontinuity.
+// Columns are the world offsets for +X and +Y in the current raster.
+fn surface_footprint(uv:vec2f, depth:f32, normal:vec3f) -> mat2x3f {
+    let v = scene.world * vec4f(uv*vec2f(2.,-2.)+vec2f(-1.,1.),depth,1.);
+    let p = v.xyz/v.w;
+    let dx = scene.world[0].xyz-p*scene.world[0].w;
+    let dy = scene.world[1].xyz-p*scene.world[1].w;
+    let dz = scene.world[2].xyz-p*scene.world[2].w;
+    let facing = dot(normal,dz);
+    // Bound the footprint at a grazing angle or a zero normal.
+    let safe = max(abs(facing),max(1e-12,length(dz)*1e-4));
+    let ray = dz/select(-safe,safe,facing>=0.);
+    let pixel = vec2f(2.,-2.)/(vec2f(textureDimensions(depths))*v.w*scene.origin_scale.w);
+    return mat2x3f((dx-ray*dot(normal,dx))*pixel.x,(dy-ray*dot(normal,dy))*pixel.y);
+}
+
 fn contact(uv: vec2f, q: vec2i, dims: vec2f, normal: vec4f) -> f32 {
     if (normal.w < 0.5) {return 1.;}
     // The DXR/Vulkan ray pass has already attenuated the sky term before

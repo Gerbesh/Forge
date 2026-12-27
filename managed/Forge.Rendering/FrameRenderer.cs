@@ -60,18 +60,26 @@ public readonly record struct RigidTransform(Matrix4x4 Model, Vector3 Tint, uint
 public readonly record struct DepthOfField(float NearLimit, float NearTransition,
     float FarLimit, float FarTransition, float Radius);
 
+/// <summary>Filtering for linear, repeating material textures. Anisotropy
+/// is the requested maximum, subject to adapter support.</summary>
+public enum GradeTextureFilter : uint
+{
+    Linear = 0, Trilinear = 1, Anisotropic2 = 2, Anisotropic4 = 4,
+    Anisotropic8 = 8, Anisotropic16 = 16
+}
+
 /// <summary>Offscreen wgpu surface for a native C# host. Calls and readbacks belong on one thread.
 /// Returned pixel buffers are valid until Draw is called again. Pixel coordinates start at the top left.</summary>
 public sealed partial class FrameRenderer
 {
-    [DllImport("forge_renderer")] static extern unsafe int forge_render_indirect_lighting(uint w, uint h,
+    [DllImport("forge_renderer")] static extern unsafe int forge_render_filtered_lighting(uint w, uint h,
         Vertex* v, uint count, float* camera, byte* pixels, uint* ids, float* depth,
         float* light, uint flags, byte* grade, uint gradeLength, float* originScale,
         float* sun, PointLight* lamps, uint lampCount,uint fixedCount,ulong revision,Vector4* parameters,
         uint texWidth, uint texHeight, byte* rgba, ulong textureRevision, RigidTransform* transforms, uint transformCount, DepthOfField* lens,
         DrawRange* ranges,uint rangeCount, NormalVisibility* normals, DiffusePeak* lightMap,MotionDescriptor* motion,
         ParticleEmitter* emitters, uint emitterCount, Reflector* materials, uint materialCount, float ambientRadius, float ambientStrength,
-        float indirectRadius, float indirectStrength);
+        float indirectRadius, float indirectStrength, GradeTextureFilter filter);
     [DllImport("forge_renderer")] static extern uint forge_renderer_ray_status();
     /// <summary>Query after Prepare or Draw on the shared device.</summary>
     public static bool SupportsRayShadows => (forge_renderer_ray_status() & 1) != 0;
@@ -200,6 +208,7 @@ public sealed partial class FrameRenderer
     byte[] texture = [];
     uint texWidth, texHeight;
     ulong textureRevision;
+    GradeTextureFilter textureFilter;
     /// <summary>Reuse the source's current immutable lookup map when alternating views.
     /// Call again to adopt a subsequent replacement on the source.</summary>
     public void ShareGradeTexture(FrameRenderer source)
@@ -210,17 +219,26 @@ public sealed partial class FrameRenderer
         texWidth = source.texWidth;
         texHeight = source.texHeight;
         textureRevision = source.textureRevision;
+        textureFilter = source.textureFilter;
         canReplay = false;
     }
     /// <summary>Copy a linear RGBA8 lookup map for textureSampleLevel(grade_texture,
     /// grade_sampler, uv, 0.) in the grade. The sampler uses linear filtering and repeat.
     /// Pass zero dimensions and an empty span to clear. scene.options.z indicates presence.</summary>
-    public void SetGradeTexture(int width, int height, ReadOnlySpan<byte> rgba)
+    public void SetGradeTexture(int width, int height, ReadOnlySpan<byte> rgba) =>
+        SetGradeTexture(width,height,rgba,GradeTextureFilter.Linear);
+
+    /// <summary>Build a mip chain on the GPU once per upload. Use textureSampleGrad
+    /// with continuous UV gradients for surfaces. For packed data use textureLoad
+    /// at level zero. RGBA are independent linear channels.</summary>
+    public void SetGradeTexture(int width, int height, ReadOnlySpan<byte> rgba, GradeTextureFilter filter)
     {
+        if (!Enum.IsDefined(filter)) throw new ArgumentOutOfRangeException(nameof(filter));
         if (width is < 0 or > 4096 || height is < 0 or > 4096 ||
             (width==0)!=(height==0) || rgba.Length!=width*height*4)
             throw new ArgumentException("Expected tightly packed RGBA8 up to 4096 per side");
         texture=rgba.ToArray();
+        textureFilter=filter;
         texWidth=(uint)width;
         texHeight=(uint)height;
         textureRevision=(ulong)System.Threading.Interlocked.Increment(ref nextRevision);
@@ -514,7 +532,7 @@ public sealed partial class FrameRenderer
         {
             motion.Models=models;
             motion.Positions=positions;
-            if (forge_render_indirect_lighting((uint)width, (uint)height, v, (uint)count, (float*)&vp, direct ? null : px,
+            if (forge_render_filtered_lighting((uint)width, (uint)height, v, (uint)count, (float*)&vp, direct ? null : px,
                     picking ? map : null, picking ? z : null, light,
                     (uint)View | (uint)RayShadows | (DirectionalShadows ? 0u : 32u) | (GpuCulling ? 64u : 0u) | (!SpatialSmoothing || direct && temporal ? 128u : 0u) |
                     (RayPointShadows ? 2048u : 0u) | (DeferredLighting ? 32768u : 0u) | (ReversedZ ? 16384u : 0u) |
@@ -524,7 +542,7 @@ public sealed partial class FrameRenderer
                     (uint)staticCount, revision, &parameters, texWidth, texHeight, rgba, textureRevision,
                     transform, (uint)transforms.Length, &lens,runs,(uint)ranges.Count,
                     capture ? normal : null, capture ? hdr : null,prior==null?null:&motion,sources,(uint)emitters.Length,materials,(uint)mirrors.Length,
-                    RayAmbient.Radius,RayAmbient.SignedStrength,RayIndirect.Radius,RayIndirect.Strength) != 0)
+                    RayAmbient.Radius,RayAmbient.SignedStrength,RayIndirect.Radius,RayIndirect.Strength,textureFilter) != 0)
                 throw new InvalidOperationException(Marshal.PtrToStringUTF8(forge_renderer_error()));
         }
         prior?.Commit(vp,normalization,ReversedZ,transforms,!TransformKeys.IsEmpty);
