@@ -135,7 +135,7 @@ public abstract unsafe partial class ReconstructionSession : IDisposable
         renderer.TemporalReconstruction = true;
         if (vulkan)
             renderer.VulkanEffect = vkEffect = new VulkanEffect(record,config.Session)
-                { Reconstruct=true, ReactiveMask=true };
+                { Reconstruct=true, ReactiveMask=true, RayGuides=rayGuides };
         else renderer.Dx12Effect = effect;
     }
 
@@ -258,8 +258,10 @@ public abstract unsafe partial class ReconstructionSession : IDisposable
             vk = method==ReconstructionMethod.Dlss && NativeLibrary.TryGetExport(module,"forge_vk_dlss_prepare",out _);
             if (vk)
             {
-                if (rayGuides || device!=0)
-                { reason = "Vulkan DLSS requires a Vulkan device without DX12 ray guides"; return false; }
+                if (device!=0)
+                { reason = "Vulkan DLSS requires a Vulkan device"; return false; }
+                if (rayGuides && !FrameRenderer.VulkanGuidesAvailable)
+                { reason = "Vulkan ray guides require renderer ABI v12"; return false; }
                 prefix="forge_vk_dlss_";
             }
             if (method==ReconstructionMethod.Fsr)

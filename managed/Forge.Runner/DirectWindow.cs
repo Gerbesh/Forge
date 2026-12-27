@@ -538,7 +538,7 @@ internal sealed partial class DirectWindow : IDisposable
         {
             bool builtIn=requested.Method is ReconstructionMethod.Taa or ReconstructionMethod.Off;
             bool appliedMode=result.Actual==requested.Method &&
-                (builtIn || result.Status==NativePassStatus.Applied && r.Dx12Effect.RayGuides==requested.RayReconstruction);
+                (builtIn || result.Status==NativePassStatus.Applied && r.UsesRayGuides==requested.RayReconstruction);
             slot.Confirm(new(requested,Lighting),appliedMode &&
                 Lighting==new RayLightingSettings(activeRays,rayAmbientActive,rayIndirectActive,reflectionsActive));
         }
@@ -550,7 +550,7 @@ internal sealed partial class DirectWindow : IDisposable
         {
             firstAppliedMs??=Stopwatch.GetElapsedTime(firstSelect).TotalMilliseconds;
             applied++;
-            if (r.Dx12Effect.RayGuides) guidedFrames++;
+            if (r.UsesRayGuides) guidedFrames++;
         }
         if (outstanding>0) outstanding--;
         string label=result.Actual switch {
@@ -561,7 +561,7 @@ internal sealed partial class DirectWindow : IDisposable
             ReconstructionMethod.Taa=>"TAA",
             _=>"Off"
         };
-        if (r.Dx12Effect.RayGuides && result.Status==NativePassStatus.Applied) label+=" RR";
+        if (r.UsesRayGuides && result.Status==NativePassStatus.Applied) label+=" RR";
         Title="   /   "+label+(control.Preparing ? requested.Method switch {
             ReconstructionMethod.Fsr=>" (loading FSR)",
             ReconstructionMethod.Xess=>" (loading XeSS)",
@@ -602,7 +602,7 @@ internal sealed partial class DirectWindow : IDisposable
         rayIndirectRequested=r.RayIndirect.Radius>0, rayIndirectActive,
         reflectionsRequested=useReflections, reflectionsActive, reflectorCount=coatings.Length,
         rayReconstructionRequested=requested.RayReconstruction, guidedFrames,
-        rayReconstructionActive=r.Dx12Effect.RayGuides && control.LastFrame?.Status==NativePassStatus.Applied,
+        rayReconstructionActive=r.UsesRayGuides && control.LastFrame?.Status==NativePassStatus.Applied,
         rayShadowsRequested=r.RayShadows.ToString(), rayShadowsActive=activeRays.ToString(),
         graphics=Menu?.Report(),backgroundReconstruction=control.BackgroundReconstruction,
         preparing=control.Preparing,backgroundDlss=control.BackgroundDlss, preparingFrames, preparingDlss=control.PreparingDlss,

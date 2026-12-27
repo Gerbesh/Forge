@@ -39,7 +39,7 @@ internal static class ScaledChecks
                     continue;
                 }
                 if(view.LastFrame!=new ReconstructionFrame(ReconstructionMethod.Dlss,NativePassStatus.Applied) ||
-                   input.Settings.RayReconstruction!=guided || renderer.Dx12Effect.RayGuides!=guided ||
+                   input.Settings.RayReconstruction!=guided || renderer.UsesRayGuides!=guided ||
                    (view.RayFallbackReason.Length!=0)!=(requested&&!available) ||
                    FrameRenderer.ActiveRayReflections!=!renderer.Reflectors.IsEmpty ||
                    FrameRenderer.ActiveRayIndirect!=(renderer.RayIndirect.Radius>0) ||
@@ -73,6 +73,7 @@ internal static class ScaledChecks
         view.RayReconstruction=false;
         Settle(67);
         view.RayReconstruction=true;
+        Settle(67);
         renderer.Reflectors=default;
         Settle(67);
         Console.WriteLine($"Guided support {available}, {applied} applied frames in {frames} presentations, {w}x{h}");

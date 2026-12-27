@@ -15,6 +15,9 @@ public readonly record struct VulkanEffect(nint Record, nint Context)
     public bool ReactiveMask { get; init; }
     /// <summary>With Reconstruct, use ABI v11 with the v8 mask and prior depth dimensions.</summary>
     public bool DynamicInput { get; init; }
+    /// <summary>With Reconstruct, request ABI v12 including the v11 prefix,
+    /// ray guides and unjittered RayCamera. Requires reflections or indirect light.</summary>
+    public bool RayGuides { get; init; }
 }
 
 public enum NativePassStatus : uint { Disabled, Unsupported, Busy, Declined, Applied }
@@ -55,6 +58,16 @@ public sealed partial class FrameRenderer
         }
     }
 
+    internal static bool VulkanGuidesAvailable
+    {
+        get
+        {
+            try { return forge_renderer_vulkan_guides()!=0; }
+            catch (EntryPointNotFoundException) { return false; }
+        }
+    }
+
+    [DllImport("forge_renderer")] static extern uint forge_renderer_vulkan_guides();
     [DllImport("forge_renderer")] static extern uint forge_renderer_vulkan_setup_available();
     [DllImport("forge_renderer")] static extern int forge_renderer_try_drain_vulkan();
     [DllImport("forge_renderer")] static extern int forge_renderer_drain_vulkan();

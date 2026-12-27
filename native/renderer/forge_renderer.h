@@ -704,6 +704,16 @@ typedef struct {
     ForgeVulkanReactive reactive;
     uint32_t prior_width, prior_height;
 } ForgeVulkanDynamic;
+/* Version 12 includes v11. Four sampled images at scene size, in
+   SHADER_READ_ONLY_OPTIMAL. In order: diffuse and specular albedo
+   (RGBA8_UNORM), world normal and roughness (RGBA16_SFLOAT), specular
+   hit distance (R16_SFLOAT). Borrowed for this submission only. */
+typedef struct {
+    ForgeVulkanDynamic base;
+    uint64_t views[4], images[4];
+    float world_to_view[16], view_to_clip[16];
+} ForgeVulkanGuided;
+uint32_t forge_renderer_vulkan_guides(void);
 typedef int32_t (*ForgeVulkanRecord)(void *context, const ForgeVulkanFrame *frame);
 enum ForgeVulkanStatus {
     FORGE_VULKAN_DISABLED, FORGE_VULKAN_UNSUPPORTED, FORGE_VULKAN_BUSY,
@@ -715,6 +725,12 @@ typedef struct {
     void *context;
     uint32_t status;
 } ForgeVulkanEffect;
+/* Version 12. Set base.size to the extended size. Supply the unjittered
+   matrices used for this frame, in the same convention as ForgeDx12Guided. */
+typedef struct {
+    ForgeVulkanEffect base;
+    float world_to_view[16], view_to_clip[16];
+} ForgeVulkanGuidedEffect;
 int32_t forge_renderer_present_vulkan(const ForgeWindowFrame *frame,
         uint32_t world_width, uint32_t world_height, uint64_t hud_revision,
         const uint8_t *code, uint32_t length, const uint8_t *foreground, const float params[16],

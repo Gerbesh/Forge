@@ -139,7 +139,7 @@ bool Enable(string library, string mode, out string reason)
     {
         bool ok = DlssSession.TryEnableRayReconstruction(r,library,project,w,h,Enum.Parse<DlssMode>(mode),out var rr,out reason);
         session=rr;
-        if (ok) Require(rr!.RayReconstruction && r.Dx12Effect.RayGuides,"Guided mode was not installed");
+        if (ok) Require(rr!.RayReconstruction && r.UsesRayGuides,"Guided mode was not installed");
         return ok;
     }
     bool installed = DlssSession.TryEnable(r,library,project,w,h,Enum.Parse<DlssMode>(mode),out var nv,out reason);
@@ -185,7 +185,7 @@ try
     }
     if (args is [_,_,_,"--vulkan"])
     {
-        VulkanChecks.Run(r,project,module,w,h);
+        VulkanChecks.Run(r,project,module,w,h,guided);
         return;
     }
     if (args.Length == 4 && args[3] == "--dynamic")

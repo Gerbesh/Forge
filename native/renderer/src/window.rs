@@ -137,6 +137,11 @@ pub extern "C" fn forge_renderer_dynamic_guides() -> u32 {
     1
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn forge_renderer_vulkan_guides() -> u32 {
+    u32::from(cfg!(any(windows, target_os = "linux")))
+}
+
 const BGRA: TextureFormat = TextureFormat::Bgra8Unorm;
 const MAX_QUADS: usize = 65536;
 const RECORD: usize = 112;
@@ -973,9 +978,9 @@ impl Gpu {
                     .is_some_and(|(h, t)| h.can_reuse(t, src))
                 && same_planes(screen));
         let native_mask = reconstruct
-            && native
-                .as_ref()
-                .is_some_and(|(b, _, e, _)| *b == Backend::Dx12 || matches!(e.version, 8 | 11));
+            && native.as_ref().is_some_and(|(b, _, e, _)| {
+                *b == Backend::Dx12 || matches!(e.version, 8 | 11 | 12)
+            });
         let masked = mask_requested && (builtin || native_mask);
         let tracked = motion_requested && self.motion.is_some() && self.motion_token != 0;
         if tracked
@@ -2027,8 +2032,8 @@ unsafe fn present_native(
                 (effect.as_mut(), None)
             }
             Some(e)
-                if matches!(e.version, 6 | 9)
-                    && backend == Backend::Dx12
+                if ((matches!(e.version, 6 | 9) && backend == Backend::Dx12)
+                    || (e.version == 12 && backend == Backend::Vulkan))
                     && e.size as usize == size_of::<RayEffect>() =>
             {
                 let ray = &mut *effect.cast::<RayEffect>();

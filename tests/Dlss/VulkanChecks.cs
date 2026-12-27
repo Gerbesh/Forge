@@ -6,7 +6,7 @@ using System.Numerics;
 // probes the hardware. A worker that holds the renderer lock fails this test.
 internal static class VulkanChecks
 {
-    internal static void Run(FrameRenderer renderer, Guid project, string module, int w, int h)
+    internal static void Run(FrameRenderer renderer, Guid project, string module, int w, int h, bool guided)
     {
         if (!FrameRenderer.Device.Contains("/ Vulkan /",StringComparison.Ordinal))
             throw new Exception("Test requires a real Vulkan device");
@@ -17,6 +17,7 @@ internal static class VulkanChecks
         var up = Vector3.Normalize(Vector3.Cross(offset,right));
         var view = Matrix4x4.CreateLookAt(focus+offset,focus,Vector3.UnitY);
         var lens = Matrix4x4.CreateOrthographic(27,27f*h/w,.1f,150);
+        if (guided) renderer.RayCamera=(view,lens);
         var pixels = new byte[w*h*4];
         var hud = new byte[pixels.Length];
         for (int i=0;i<32;i++) hud[i*4+1]=hud[i*4+3]=255;
@@ -49,12 +50,13 @@ internal static class VulkanChecks
         }
         var catalog=probe.GetAwaiter().GetResult();
         var options=catalog.Options.Where(o=>o.Settings.Method==ReconstructionMethod.Dlss && o.Available).ToArray();
-        if (options.Length!=5 || options.Any(o=>o.Settings.RayReconstruction) || concurrent<2)
+        if (options.Count(o=>!o.Settings.RayReconstruction)!=5 ||
+            options.Count(o=>o.Settings.RayReconstruction)!=(guided?5:0) || concurrent<2)
             throw new Exception($"Probed {options.Length} DLSS presets during {concurrent} built-in frames");
         Console.WriteLine($"Vulkan catalog: {options.Length} DLSS modes, {concurrent} concurrent frames, {timer.ElapsedMilliseconds} ms");
         renderer.TemporalReconstruction=false;
         int applied=0, preparing=0;
-        using (var scale = new ScaledReconstruction(renderer,modules))
+        using (var scale = new ScaledReconstruction(renderer,modules) { RayReconstruction=guided })
         {
             foreach (int percent in new[]{67,58,77,100,67,0})
             {
@@ -75,7 +77,8 @@ internal static class VulkanChecks
                         preparing++;
                         continue;
                     }
-                    if (scale.LastFrame!=new ReconstructionFrame(method,off ? NativePassStatus.Disabled : NativePassStatus.Applied))
+                    if (renderer.UsesRayGuides!=(guided && !off) ||
+                        scale.LastFrame!=new ReconstructionFrame(method,off ? NativePassStatus.Disabled : NativePassStatus.Applied))
                         throw new Exception($"{percent}% {scale.Reason} {scale.LastFrame}");
                     if (!off) applied++;
                     i++;
@@ -89,7 +92,8 @@ internal static class VulkanChecks
         // when there is no subsequent frame to poll PreparationReady.
         using (var c = new ReconstructionController(renderer) { BackgroundDlss=true })
         {
-            var quality=new ReconstructionSettings(ReconstructionMethod.Dlss,ReconstructionPreset.Quality);
+            var quality=new ReconstructionSettings(ReconstructionMethod.Dlss,ReconstructionPreset.Quality)
+                { RayReconstruction=guided };
             timer.Restart();
             while (!modules.Select(c,quality,w,h))
             {

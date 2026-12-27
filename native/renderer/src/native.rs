@@ -37,16 +37,17 @@ pub(super) struct History {
     pub depth: Image,
     pub offset: [f32; 2],
     pub token: u64,
-    owner: (usize, usize, bool, bool),
+    owner: (usize, usize, bool, bool, bool),
 }
 
 impl NativeEffect {
-    fn owner(&self, reversed: bool) -> (usize, usize, bool, bool) {
+    fn owner(&self, reversed: bool) -> (usize, usize, bool, bool, bool) {
         (
             self.record.unwrap() as usize,
             self.context as usize,
             reversed,
-            matches!(self.version, 8 | 11),
+            matches!(self.version, 8 | 11 | 12),
+            matches!(self.version, 6 | 7 | 9 | 10 | 12),
         )
     }
 }
@@ -208,7 +209,8 @@ impl NativePass {
         if effect.version >= 2 {
             let size = depth.texture.size();
             if self.history.as_ref().is_none_or(|h| {
-                !matches!(effect.version, 4 | 5 | 9 | 10 | 11) && h.depth.texture.size() != size
+                !matches!(effect.version, 4 | 5 | 9 | 10 | 11 | 12)
+                    && h.depth.texture.size() != size
             }) {
                 self.history = Some(History {
                     colour: target(device, dst),

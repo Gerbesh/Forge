@@ -111,7 +111,12 @@ public sealed partial class FrameRenderer
         return true;
     }
 
-    /// <summary>Unjittered world-to-view and view-to-clip for a guided DX12 pass.
+    /// <summary>Whether the current native recorder requests ray guides.
+    /// Check LastNativeStatus after Present to verify that the frame was accepted.</summary>
+    public bool UsesRayGuides => Dx12Effect.Record!=0 && Dx12Effect.RayGuides ||
+        VulkanEffect.Record!=0 && VulkanEffect.Reconstruct && VulkanEffect.RayGuides;
+
+    /// <summary>Unjittered world-to-view and view-to-clip for a guided DX12 or Vulkan pass.
     /// Set before Submit. Their product must be the submitted world-space matrix.</summary>
     public (Matrix4x4 View, Matrix4x4 Projection)? RayCamera { get; set; }
     (Matrix4x4 View,Matrix4x4 Projection) submittedRayCamera;
@@ -156,7 +161,7 @@ public sealed partial class FrameRenderer
         if (pass.Version is 3 or 5 or 7 or 10 && PairIntervalMicros>32000)
             throw new ArgumentOutOfRangeException(nameof(PairIntervalMicros));
         var descriptor=new NativePair { Pass=pass };
-        if (pass.Version is 6 or 7 or 9 or 10)
+        if (pass.Version is 6 or 7 or 9 or 10 or 12)
         {
             descriptor.Pass.Size+=128;
             descriptor.Data.View=submittedRayCamera.View;
@@ -191,7 +196,8 @@ public sealed partial class FrameRenderer
     {
         LastIntermediatePresented=false;
         if (!reconstruct) return 1;
-        if (VulkanEffect.Record!=0) return VulkanEffect.DynamicInput ? 11u : VulkanEffect.ReactiveMask ? 8u : 2u;
+        if (VulkanEffect.Record!=0) return VulkanEffect.RayGuides ? 12u :
+            VulkanEffect.DynamicInput ? 11u : VulkanEffect.ReactiveMask ? 8u : 2u;
         bool paired=CanPresentPair(window,sync,simple);
         if (Dx12Effect.Record!=0 && Dx12Effect.RayGuides)
         {

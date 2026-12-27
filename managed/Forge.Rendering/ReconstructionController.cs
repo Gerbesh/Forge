@@ -8,7 +8,7 @@ public enum ReconstructionPreset { Native, Quality, Balanced, Performance, Ultra
 public readonly record struct ReconstructionSettings(ReconstructionMethod Method,
     ReconstructionPreset Preset = ReconstructionPreset.Native)
 {
-    /// <summary>Use the reflection-guided NVIDIA feature. Requires DXR reflectors or indirect light, RayCamera
+    /// <summary>Use the reflection-guided NVIDIA feature. Requires ray-traced reflectors or indirect light, RayCamera
     /// and the dual-runtime module. This changes the feature even at the same preset.</summary>
     public bool RayReconstruction { get; init; }
     // The three Forge reconstruction adapters use the same zero-based ABI

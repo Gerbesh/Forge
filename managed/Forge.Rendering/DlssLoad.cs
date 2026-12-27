@@ -28,7 +28,8 @@ public abstract unsafe partial class ReconstructionSession
         width==OutputWidth && height==OutputHeight && mode==ModeId && renderer.ReversedZ==reversed;
 
     internal nint GuidanceSwitch(string library,bool guided) =>
-        NativeLibrary.TryGetExport(module,"forge_dlss_switch",out var address) &&
+        (!vulkan || !guided || FrameRenderer.VulkanGuidesAvailable) &&
+        NativeLibrary.TryGetExport(module,vulkan ? "forge_vk_dlss_switch" : "forge_dlss_switch",out var address) &&
         File.Exists(Path.Combine(Path.GetDirectoryName(library)!,guided ? "nvngx_dlssd.dll" : "nvngx_dlss.dll"))
             ? address : 0;
 
@@ -153,7 +154,7 @@ public abstract unsafe partial class ReconstructionSession
                 Config next=new() { Size=sizeof(Config), Session=binding.Config.Session,
                     Width=width, Height=height, Mode=mode, Reversed=depth };
                 int ok=binding.Vulkan
-                    ? (forge_renderer_visit_vulkan(binding.Configure,&next)==0 && next.Session!=0 ? 1 : 0)
+                    ? (forge_renderer_visit_vulkan(change!=0 ? change : binding.Configure,&next)==0 && next.Session!=0 ? 1 : 0)
                     : change!=0
                     ? ((delegate* unmanaged[Cdecl]<Config*,int,int>)change)(&next,Guided ? 1 : 0)
                     : ((delegate* unmanaged[Cdecl]<Config*,int>)binding.Configure)(&next);

@@ -154,7 +154,9 @@ impl NativePass {
         } = *input;
         let commands = self.buffers[self.next];
         let frame = ForgeVulkanFrame {
-            size: if effect.version == 11 {
+            size: if effect.version == 12 {
+                size_of::<ForgeVulkanGuided>()
+            } else if effect.version == 11 {
                 size_of::<ForgeVulkanDynamic>()
             } else if effect.version == 8 {
                 size_of::<ForgeVulkanReactive>()
@@ -233,7 +235,22 @@ impl NativePass {
             prior_width: prior.map_or(0, |h| h.depth.texture.width()),
             prior_height: prior.map_or(0, |h| h.depth.texture.height()),
         };
-        let frame = &payload.reactive.base.frame;
+        // The v12 payload owns the entire prefix so a C recorder may
+        // safely inspect the suffix using the original pointer provenance.
+        let mut payload = ForgeVulkanGuided {
+            base: payload,
+            views: Default::default(),
+            images: Default::default(),
+            camera: [0.; 32],
+        };
+        if let Some((camera, guides)) = input.guides {
+            payload.camera = *camera;
+            for (i, plane) in guides.iter().enumerate() {
+                payload.views[i] = view(&plane.view)?;
+                payload.images[i] = image(&plane.texture)?;
+            }
+        }
+        let frame = &payload.base.reactive.base.frame;
         let slot = &mut self.slots[self.next];
         let dev = &self.device;
         let attachment = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
@@ -282,7 +299,7 @@ impl NativePass {
             );
             if effect.record.unwrap()(
                 effect.context,
-                (&payload as *const ForgeVulkanDynamic).cast(),
+                (&payload as *const ForgeVulkanGuided).cast(),
             ) != 1
             {
                 // A recorder may decline after recording some commands.
@@ -311,6 +328,11 @@ impl NativePass {
             ]);
             for m in [motion, mask].into_iter().flatten() {
                 slot.held.push((m.view.clone(), m.texture.clone()));
+            }
+            if let Some((_, guides)) = input.guides {
+                for plane in guides {
+                    slot.held.push((plane.view.clone(), plane.texture.clone()));
+                }
             }
             if let Some(h) = prior {
                 for plane in [&h.colour, &h.depth] {

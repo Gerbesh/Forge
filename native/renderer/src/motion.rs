@@ -25,7 +25,7 @@ fn guided_reflection_reports_primary_material_and_world_hit() {
     if !gpu.device.features().contains(ray::FEATURES)
         || gpu.device.limits().max_color_attachment_bytes_per_sample < ray::GUIDE_BYTES
     {
-        eprintln!("No guided DXR pipeline");
+        eprintln!("No guided ray pipeline");
         return;
     }
     gpu.configure(DIRECT, "").unwrap();

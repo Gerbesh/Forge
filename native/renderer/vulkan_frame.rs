@@ -56,3 +56,13 @@ pub struct ForgeVulkanDynamic {
     pub prior_width: u32,
     pub prior_height: u32,
 }
+
+/// v12 appends scene-resolution sampled images, in the order specified by
+/// ForgeVulkanGuided, and the two unjittered camera matrices.
+#[repr(C)]
+pub struct ForgeVulkanGuided {
+    pub base: ForgeVulkanDynamic,
+    pub views: [vk::ImageView; 4],
+    pub images: [vk::Image; 4],
+    pub camera: [f32; 32],
+}

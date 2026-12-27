@@ -734,9 +734,10 @@ impl Gpu {
             label: Some("Forge offscreen renderer"),
             required_features: features,
             required_limits: Limits {
-                max_color_attachment_bytes_per_sample: if adapter.get_info().backend
-                    == Backend::Dx12
-                    && features.contains(ray::FEATURES)
+                max_color_attachment_bytes_per_sample: if matches!(
+                    adapter.get_info().backend,
+                    Backend::Vulkan | Backend::Dx12
+                ) && features.contains(ray::FEATURES)
                     && adapter.limits().max_color_attachment_bytes_per_sample >= ray::GUIDE_BYTES
                 {
                     ray::GUIDE_BYTES

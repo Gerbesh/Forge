@@ -4,6 +4,10 @@
 #include <vulkan/vulkan.h>
 #include <nvsdk_ngx_helpers.h>
 #include <nvsdk_ngx_helpers_vk.h>
+#ifdef FORGE_RAY_RECONSTRUCTION
+#include <nvsdk_ngx_helpers_dlssd_d3d.h>
+#include <nvsdk_ngx_helpers_dlssd_vk.h>
+#endif
 #include <atomic>
 #include <cstring>
 #include <iterator>
@@ -86,7 +90,7 @@ struct Feature {
     NVSDK_NGX_Parameter* params = nullptr;
     NVSDK_NGX_Handle* handle = nullptr;
     uint32_t width = 0, height = 0, minW = 0, minH = 0, maxW = 0, maxH = 0;
-    bool reversed = false;
+    bool reversed = false, guided = false;
     uint64_t previous = 0;
 
     ~Feature() {
@@ -100,12 +104,22 @@ struct Feature {
     }
     bool create(const ForgeVulkanDevice& gpu, const Config& cfg) {
         if (!ok(2, NVSDK_NGX_VULKAN_GetCapabilityParameters(&params))) return false;
+        auto capability = NVSDK_NGX_Parameter_SuperSampling_Available;
+        auto failure = NVSDK_NGX_Parameter_SuperSampling_FeatureInitResult;
+        auto optimal = NGX_DLSS_GET_OPTIMAL_SETTINGS;
+#ifdef FORGE_RAY_RECONSTRUCTION
+        if (guided) {
+            capability = NVSDK_NGX_Parameter_SuperSamplingDenoising_Available;
+            failure = NVSDK_NGX_Parameter_SuperSamplingDenoising_FeatureInitResult;
+            optimal = NGX_DLSSD_GET_OPTIMAL_SETTINGS;
+        }
+#endif
         int available = 0;
-        if (!ok(3, NVSDK_NGX_Parameter_GetI(params, NVSDK_NGX_Parameter_SuperSampling_Available, &available)))
+        if (!ok(3, NVSDK_NGX_Parameter_GetI(params, capability, &available)))
             return false;
         if (!available) {
             int error = 0;
-            NVSDK_NGX_Parameter_GetI(params, NVSDK_NGX_Parameter_SuperSampling_FeatureInitResult, &error);
+            NVSDK_NGX_Parameter_GetI(params, failure, &error);
             state.result = static_cast<uint32_t>(error);
             return false;
         }
@@ -114,7 +128,7 @@ struct Feature {
         reversed = cfg.reversed != 0;
         float sharpness = 0;
         const auto mode = modes[cfg.mode];
-        if (!ok(4, NGX_DLSS_GET_OPTIMAL_SETTINGS(params, width, height, mode,
+        if (!ok(4, optimal(params, width, height, mode,
             &state.width, &state.height, &maxW, &maxH, &minW, &minH, &sharpness))) return false;
         if (!state.width || !state.height || state.width > width || state.height > height ||
             (!cfg.mode && (state.width != width || state.height != height))) return false;
@@ -134,14 +148,30 @@ struct Feature {
         p.InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_MVLowRes |
             NVSDK_NGX_DLSS_Feature_Flags_MVJittered | NVSDK_NGX_DLSS_Feature_Flags_AutoExposure;
         if (reversed) p.InFeatureCreateFlags |= NVSDK_NGX_DLSS_Feature_Flags_DepthInverted;
-        return ok(6, NGX_VULKAN_CREATE_DLSS_EXT1(setup.device, setup.cmd, 1, 1, &handle, params, &p)) &&
-            setup.finish(static_cast<VkQueue>(gpu.queue));
+#ifdef FORGE_RAY_RECONSTRUCTION
+        if (guided) {
+            NVSDK_NGX_DLSSD_Create_Params ray{};
+            ray.InWidth = state.width;
+            ray.InHeight = state.height;
+            ray.InTargetWidth = width;
+            ray.InTargetHeight = height;
+            ray.InPerfQualityValue = mode;
+            ray.InFeatureCreateFlags = p.InFeatureCreateFlags & ~NVSDK_NGX_DLSS_Feature_Flags_AutoExposure;
+            ray.InDenoiseMode = NVSDK_NGX_DLSS_Denoise_Mode_DLUnified;
+            ray.InRoughnessMode = NVSDK_NGX_DLSS_Roughness_Mode_Packed;
+            ray.InUseHWDepth = NVSDK_NGX_DLSS_Depth_Type_HW;
+            if (!ok(6, NGX_VULKAN_CREATE_DLSSD_EXT1(setup.device, setup.cmd, 1, 1, &handle, params, &ray))) return false;
+        } else
+#endif
+        if (!ok(6, NGX_VULKAN_CREATE_DLSS_EXT1(setup.device, setup.cmd, 1, 1, &handle, params, &p))) return false;
+        return setup.finish(static_cast<VkQueue>(gpu.queue));
     }
     bool record(const ForgeVulkanFrame& f) {
         const bool fixed = f.version == 8 && f.size >= sizeof(ForgeVulkanReactive) &&
             f.width == state.width && f.height == state.height;
         const bool dynamic = f.version == 11 && f.size >= sizeof(ForgeVulkanDynamic);
-        if ((!fixed && !dynamic) ||
+        const bool guides = f.version == 12 && f.size >= sizeof(ForgeVulkanGuided);
+        if ((guided ? !guides : !fixed && !dynamic) ||
             !(f.flags & FORGE_VULKAN_RECONSTRUCT) || !f.motion || !f.motion_image ||
             f.width < minW || f.width > maxW || f.height < minH || f.height > maxH ||
             f.output_width != width || f.output_height != height ||
@@ -172,7 +202,43 @@ struct Feature {
         p.InJitterOffsetY = f.offset[1];
         p.InMVScaleX = p.InMVScaleY = 1.f;
         p.InReset = !previous || previous != f.previous;
-        if (!ok(8, NGX_VULKAN_EVALUATE_DLSS_EXT(static_cast<VkCommandBuffer>(f.commands), handle, params, &p))) {
+        const auto cmd = static_cast<VkCommandBuffer>(f.commands);
+        NVSDK_NGX_Result result;
+#ifdef FORGE_RAY_RECONSTRUCTION
+        if (guided) {
+            const auto& g = reinterpret_cast<const ForgeVulkanGuided&>(f);
+            for (size_t i = 0; i < std::size(g.views); ++i) {
+                if (!g.views[i] || !g.images[i]) {
+                    state.stage = 7; state.result = 0; previous = 0;
+                    return false;
+                }
+            }
+            auto diffuse = image(g.views[0], g.images[0], VK_FORMAT_R8G8B8A8_UNORM);
+            auto specular = image(g.views[1], g.images[1], VK_FORMAT_R8G8B8A8_UNORM);
+            auto normal = image(g.views[2], g.images[2], VK_FORMAT_R16G16B16A16_SFLOAT);
+            auto distance = image(g.views[3], g.images[3], VK_FORMAT_R16_SFLOAT);
+            NVSDK_NGX_VK_DLSSD_Eval_Params ray{};
+            ray.pInColor = &colour;
+            ray.pInOutput = &output;
+            ray.pInDepth = &depth;
+            ray.pInMotionVectors = &motion;
+            ray.pInBiasCurrentColorMask = p.pInBiasCurrentColorMask;
+            ray.InRenderSubrectDimensions = p.InRenderSubrectDimensions;
+            ray.InJitterOffsetX = p.InJitterOffsetX;
+            ray.InJitterOffsetY = p.InJitterOffsetY;
+            ray.InMVScaleX = ray.InMVScaleY = 1.f;
+            ray.InReset = p.InReset;
+            ray.pInDiffuseAlbedo = &diffuse;
+            ray.pInSpecularAlbedo = &specular;
+            ray.pInNormals = &normal;
+            ray.pInSpecularHitDistance = &distance;
+            ray.pInWorldToViewMatrix = const_cast<float*>(g.world_to_view);
+            ray.pInViewToClipMatrix = const_cast<float*>(g.view_to_clip);
+            result = NGX_VULKAN_EVALUATE_DLSSD_EXT(cmd, handle, params, &ray);
+        } else
+#endif
+        result = NGX_VULKAN_EVALUATE_DLSS_EXT(cmd, handle, params, &p);
+        if (!ok(8, result)) {
             previous = 0;
             return false;
         }
@@ -185,7 +251,8 @@ struct Feature {
 
 struct Session {
     VkDevice device{};
-    std::wstring directory;
+    std::wstring directory, cache;
+    std::string project;
     const wchar_t* path = nullptr;
     NVSDK_NGX_FeatureCommonInfo common{};
     bool initialized = false;
@@ -194,26 +261,24 @@ struct Session {
         feature.reset();
         if (initialized) NVSDK_NGX_VULKAN_Shutdown1(device);
     }
-    bool configure(Config& cfg, const ForgeVulkanDevice& gpu) {
+    bool configure(Config& cfg, const ForgeVulkanDevice& gpu, bool guided) {
+        if (feature && guided != feature->guided && !supports(cfg, gpu, guided)) return false;
         auto next = std::make_unique<Feature>();
+        next->guided = guided;
         bool active = next->create(gpu, cfg);
         cfg.state = next->state;
         if (active) feature = std::move(next);
         return active;
     }
-    bool prepare(Config& cfg, const ForgeVulkanDevice& gpu) {
-        device = static_cast<VkDevice>(gpu.device);
+    bool supports(Config& cfg, const ForgeVulkanDevice& gpu, bool guided) {
         auto instance = static_cast<VkInstance>(gpu.instance);
         auto physical = static_cast<VkPhysicalDevice>(gpu.physical);
-        directory = cfg.directory;
-        path = directory.c_str();
-        common.PathListInfo = { &path, 1 };
         NVSDK_NGX_FeatureDiscoveryInfo di{};
         di.SDKVersion = NVSDK_NGX_Version_API;
-        di.FeatureID = NVSDK_NGX_Feature_SuperSampling;
+        di.FeatureID = guided ? NVSDK_NGX_Feature_RayReconstruction : NVSDK_NGX_Feature_SuperSampling;
         di.Identifier.IdentifierType = NVSDK_NGX_Application_Identifier_Type_Project_Id;
-        di.Identifier.v.ProjectDesc = {cfg.project, NVSDK_NGX_ENGINE_TYPE_CUSTOM, "Forge 0.4"};
-        di.ApplicationDataPath = cfg.cache;
+        di.Identifier.v.ProjectDesc = {project.c_str(), NVSDK_NGX_ENGINE_TYPE_CUSTOM, "Forge 0.4"};
+        di.ApplicationDataPath = cache.c_str();
         di.FeatureInfo = &common;
         uint32_t count = 0;
         VkExtensionProperties* list = nullptr;
@@ -225,27 +290,37 @@ struct Session {
         list = nullptr;
         r = NVSDK_NGX_VULKAN_GetFeatureDeviceExtensionRequirements(instance, physical, &di, &count, &list);
         cfg.state.result = static_cast<uint32_t>(r);
-        if (!NVSDK_NGX_SUCCEED(r) || !extensions(list, count, gpu.device_extensions, gpu.device_count)) return false;
-
-        r = NVSDK_NGX_VULKAN_Init_with_ProjectID(cfg.project, NVSDK_NGX_ENGINE_TYPE_CUSTOM, "Forge 0.4",
-            cfg.cache, instance, physical, device, reinterpret_cast<PFN_vkGetInstanceProcAddr>(gpu.get_instance_proc),
+        return NVSDK_NGX_SUCCEED(r) && extensions(list, count, gpu.device_extensions, gpu.device_count);
+    }
+    bool prepare(Config& cfg, const ForgeVulkanDevice& gpu, bool guided) {
+        device = static_cast<VkDevice>(gpu.device);
+        auto instance = static_cast<VkInstance>(gpu.instance);
+        auto physical = static_cast<VkPhysicalDevice>(gpu.physical);
+        directory = cfg.directory;
+        cache = cfg.cache;
+        project = cfg.project;
+        path = directory.c_str();
+        common.PathListInfo = { &path, 1 };
+        if (!supports(cfg, gpu, guided)) return false;
+        auto r = NVSDK_NGX_VULKAN_Init_with_ProjectID(project.c_str(), NVSDK_NGX_ENGINE_TYPE_CUSTOM, "Forge 0.4",
+            cache.c_str(), instance, physical, device, reinterpret_cast<PFN_vkGetInstanceProcAddr>(gpu.get_instance_proc),
             reinterpret_cast<PFN_vkGetDeviceProcAddr>(gpu.get_device_proc), &common);
         cfg.state.stage = 1;
         cfg.state.result = static_cast<uint32_t>(r);
         initialized = NVSDK_NGX_SUCCEED(r);
-        return initialized && configure(cfg, gpu);
+        return initialized && configure(cfg, gpu, guided);
     }
 };
 }
 
-EXPORT void forge_vk_dlss_prepare(void* context, const ForgeVulkanDevice* gpu) noexcept {
+static void prepare(void* context, const ForgeVulkanDevice* gpu, bool guided) noexcept {
     auto* cfg = static_cast<Config*>(context);
     if (!cfg || cfg->size != sizeof(Config) || cfg->mode >= std::size(modes) ||
         !gpu || gpu->size != sizeof(*gpu) || !cfg->directory || !cfg->cache || !cfg->project) return;
     if (occupied.test_and_set()) { cfg->state.stage = 9; return; }
     try {
         auto session = std::make_unique<Session>();
-        if (session->prepare(*cfg, *gpu)) {
+        if (session->prepare(*cfg, *gpu, guided)) {
             cfg->session = session.release();
             return;
         }
@@ -253,18 +328,37 @@ EXPORT void forge_vk_dlss_prepare(void* context, const ForgeVulkanDevice* gpu) n
     occupied.clear();
 }
 
+EXPORT void forge_vk_dlss_prepare(void* context, const ForgeVulkanDevice* gpu) noexcept {
+    prepare(context, gpu, false);
+}
+#ifdef FORGE_RAY_RECONSTRUCTION
+EXPORT void forge_vk_dlss_prepare_ray(void* context, const ForgeVulkanDevice* gpu) noexcept {
+    prepare(context, gpu, true);
+}
+#endif
+
 // Reconfiguration also uses the dedicated setup queue. Only the renderer
 // submits the evaluation command buffer, on its own graphics queue.
-EXPORT void forge_vk_dlss_configure(void* context, const ForgeVulkanDevice* gpu) noexcept {
+static void configure(void* context, const ForgeVulkanDevice* gpu, bool toggle) noexcept {
     auto* cfg = static_cast<Config*>(context);
     if (!cfg || !cfg->session || !gpu || cfg->size != sizeof(Config) || gpu->size != sizeof(*gpu)) return;
     auto* session = static_cast<Session*>(cfg->session);
     cfg->session = nullptr;
     if (gpu->device != session->device || cfg->mode >= std::size(modes)) return;
     try {
-        if (session->configure(*cfg, *gpu)) cfg->session = session;
+        if (session->configure(*cfg, *gpu, session->feature->guided != toggle)) cfg->session = session;
     } catch (...) { cfg->state.stage = 10; }
 }
+
+EXPORT void forge_vk_dlss_configure(void* context, const ForgeVulkanDevice* gpu) noexcept {
+    configure(context, gpu, false);
+}
+#ifdef FORGE_RAY_RECONSTRUCTION
+// The host requests this visitor exactly once when crossing between SR and RR.
+EXPORT void forge_vk_dlss_switch(void* context, const ForgeVulkanDevice* gpu) noexcept {
+    configure(context, gpu, true);
+}
+#endif
 
 EXPORT int32_t forge_vk_dlss_record(void* context, const ForgeVulkanFrame* frame) noexcept {
     auto* session = static_cast<Session*>(context);

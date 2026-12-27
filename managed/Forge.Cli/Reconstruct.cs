@@ -149,7 +149,7 @@ internal static class Reconstruct
                 rayIndirectRequested=indirect.Radius>0, rayIndirectActive=FrameRenderer.ActiveRayIndirect,
                 reflectionsRequested=reflections, reflectionsActive=FrameRenderer.ActiveRayReflections,
                 reflectorCount=design.Reflectors.Length, rayReconstructionRequested=settings.RayReconstruction,
-                rayReconstructionActive=r.Dx12Effect.RayGuides && control.LastFrame?.Status==NativePassStatus.Applied,
+                rayReconstructionActive=r.UsesRayGuides && control.LastFrame?.Status==NativePassStatus.Applied,
                 actual=Label(control.LastFrame!.Value.Actual), fallbackFrames=fallback, frames, output };
         }
         finally { FrameRenderer.Shutdown(); }
