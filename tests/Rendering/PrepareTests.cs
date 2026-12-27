@@ -66,6 +66,10 @@ internal static class PrepareTests
                 throw new Exception("Unknown preparation phase");
         if(first.Result==second.Result)throw new Exception("Concurrent startup installed the wrong number of devices");
         Expect(selected);
+        string published=FrameRenderer.Device;
+        if(string.IsNullOrEmpty(published) || published=="Not initialized" ||
+            Task.Run(()=>FrameRenderer.Device).Result!=published)
+            throw new Exception($"Host cannot see the background device: {published}");
 
         var r=new FrameRenderer{Grade=Grade};
         var camera=Matrix4x4.CreateOrthographic(16,9,.5f,25);
@@ -136,7 +140,9 @@ internal static class PrepareTests
             }
             r.TemporalReconstruction=r.DebugTemporal=false;
         }
-        FrameRenderer.Shutdown();
+        if(FrameRenderer.Device!=published)throw new Exception("Device changed after first draw");
+        Task.Run(FrameRenderer.Shutdown).GetAwaiter().GetResult();
+        if(FrameRenderer.Device!="Not initialized")throw new Exception("Device survived worker shutdown");
         Expect(WarmupPipelines.None);
         const WarmupPipelines deferred=WarmupPipelines.DeferredMotion|WarmupPipelines.DeferredMotionReversed|
             WarmupPipelines.Deferred|WarmupPipelines.Particles;

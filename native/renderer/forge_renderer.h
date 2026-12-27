@@ -800,8 +800,10 @@ void forge_renderer_detach(void);
    On success, *ready is 0 while pending or 1 when the pixels were copied. */
 int32_t forge_renderer_queue_preview(uint32_t width, uint32_t height);
 int32_t forge_renderer_poll_preview(uint8_t *rgba, uint32_t width, uint32_t height, uint32_t *ready);
-/* Copy these thread-local strings before the next render or shutdown. */
+/* Shared adapter after preparation or lazy initialization, including from
+   another thread. Copy before the next info query on the calling thread. */
 const char *forge_renderer_info(void);
+/* Thread-local. Copy before the next rendering call on this thread. */
 const char *forge_renderer_error(void);
 /* 1 if the most recent render on this thread reused a retained direct scene.
    The screen pass is still run for each presentation. No GPU query or wait. */

@@ -6,10 +6,18 @@ use glam::Mat4;
 use std::cell::{Cell, RefCell};
 use std::ffi::{CString, c_char};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
 static GPU: Mutex<Option<gpu::Gpu>> = Mutex::new(None);
+// Published under the GPU lock, queried independently by hosts loading on
+// another thread. Never wait for a draw or shader compilation to read this.
+static DEVICE_INFO: Mutex<Option<Arc<CString>>> = Mutex::new(None);
+
+fn publish_device(gpu: Option<&gpu::Gpu>) {
+    *DEVICE_INFO.lock().unwrap_or_else(|e| e.into_inner()) =
+        gpu.map(|g| Arc::new(message(&g.info)));
+}
 // Only the cold initializer publishes a phase, under the GPU lock. The
 // loading screen can sample this independently while the driver compiles.
 static PREPARATION: AtomicU32 = AtomicU32::new(0);
@@ -46,7 +54,7 @@ pub extern "C" fn forge_renderer_preparation_stage() -> u32 {
 }
 thread_local! {
     static ERROR:RefCell<CString>=RefCell::new(CString::default());
-    static INFO:RefCell<CString>=RefCell::new(CString::new("Not initialized").unwrap());
+    static INFO: Cell<Option<Arc<CString>>> = const { Cell::new(None) };
     static PROFILE:Cell<graph::Profile>=const {Cell::new(graph::NO_TIMES)};
     static VISIBILITY: Cell<Visibility> = const { Cell::new(Visibility::OFF) };
     static REUSED:Cell<bool>=const {Cell::new(false)};
@@ -94,7 +102,16 @@ const _: () = assert!(std::mem::size_of::<Vertex>() == 40);
 
 #[unsafe(no_mangle)]
 pub extern "C" fn forge_renderer_info() -> *const c_char {
-    INFO.with_borrow(|s| s.as_ptr())
+    let snapshot = DEVICE_INFO
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let ptr = snapshot
+        .as_ref()
+        .map_or(c"Not initialized".as_ptr(), |s| s.as_ptr());
+    // Pin the bytes until this thread queries again, even across a shutdown.
+    INFO.set(snapshot);
+    ptr
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn forge_renderer_error() -> *const c_char {
@@ -117,7 +134,7 @@ pub extern "C" fn forge_renderer_shutdown() {
     let _ = catch_unwind(|| {
         let mut gpu = GPU.lock().unwrap_or_else(|e| e.into_inner());
         *gpu = None;
-        INFO.set(CString::new("Not initialized").unwrap());
+        publish_device(None);
         PROFILE.set(graph::NO_TIMES);
         VISIBILITY.set(Visibility::OFF);
         REUSED.set(false);
@@ -227,8 +244,8 @@ pub unsafe extern "C" fn forge_renderer_prepare_with_filter(
             gpu.prepare_filter(filter)?;
         }
         gpu.warm_pipelines(mask)?;
-        INFO.set(message(&gpu.info));
         *slot = Some(gpu);
+        publish_device(slot.as_ref());
         *installed = 1;
         Ok(())
     }));
@@ -1512,6 +1529,7 @@ pub unsafe extern "C" fn forge_render_filtered_lighting(
         if gpu.is_none() {
             let _cold = ColdStart;
             *gpu = Some(gpu::Gpu::new(grade)?);
+            publish_device(gpu.as_ref());
         }
         let gpu = gpu.as_mut().unwrap();
         gpu.configure(flags, grade)?;
@@ -1567,7 +1585,6 @@ pub unsafe extern "C" fn forge_render_filtered_lighting(
                 diffuse_peak.cast(),
             ],
         )?;
-        INFO.set(message(&gpu.info));
         PROFILE.set(profile);
         Ok(())
     }));

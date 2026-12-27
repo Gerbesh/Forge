@@ -107,6 +107,8 @@ public sealed partial class FrameRenderer
     [DllImport("forge_renderer")] static extern VisibilityStats forge_gpu_visibility();
     /// <summary>Visibility for the last render on the calling thread. Never waits for the GPU.</summary>
     public static VisibilityStats LastVisibility => forge_gpu_visibility();
+    /// <summary>Shared adapter and backend after preparation or lazy initialization
+    /// on any thread. Returns "Not initialized" before startup and after shutdown.</summary>
     public static string Device => Marshal.PtrToStringUTF8(forge_renderer_info()) ?? "";
     public static double GpuMilliseconds => forge_gpu_ms();
     /// <summary>True when the last submission on this thread reused scene colour and depth.
