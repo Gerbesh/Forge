@@ -118,7 +118,17 @@ struct Feature : forge::Conversion<true> {
             resolution.pOutRenderHeight=&minH;
             if (api.Query(nullptr,&resolution.header)==FFX_API_RETURN_OK &&
                 minW && minH && minW<maxW && minH<maxH)
+            {
                 desc.flags|=FFX_UPSCALE_ENABLE_DYNAMIC_RESOLUTION;
+#ifdef FORGE_FSR_FULL_RANGE
+                // Keep the SDK recommendation as the initial size. Only the
+                // Quality context needs additional headroom for host scaling.
+                if (modes[cfg.mode]==FFX_UPSCALE_QUALITY_MODE_QUALITY) {
+                    maxW=width;
+                    maxH=height;
+                }
+#endif
+            }
             else fixedSize();
         }
         version.header.type=FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE_VERSION;
@@ -126,13 +136,14 @@ struct Feature : forge::Conversion<true> {
         backend.header.pNext=&version.header;
         desc.header.type=FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
         desc.header.pNext=&backend.header;
-        desc.maxRenderSize={state.width,state.height};
+        desc.maxRenderSize={maxW,maxH};
         desc.maxUpscaleSize={width,height};
         if (reversed) desc.flags|=FFX_UPSCALE_ENABLE_DEPTH_INVERTED;
         auto code=api.CreateContext(&context,&desc.header,nullptr);
         if (code!=FFX_API_RETURN_OK && !context && (desc.flags&FFX_UPSCALE_ENABLE_DYNAMIC_RESOLUTION)) {
             // A provider with fixed input can still service the original preset.
             fixedSize();
+            desc.maxRenderSize={maxW,maxH};
             desc.flags&=~uint32_t(FFX_UPSCALE_ENABLE_DYNAMIC_RESOLUTION);
             code=api.CreateContext(&context,&desc.header,nullptr);
         }

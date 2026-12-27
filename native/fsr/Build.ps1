@@ -1,12 +1,14 @@
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$Sdk,
       [string]$Output,
-      [switch]$Interpolation)
+      [switch]$Interpolation,
+      [switch]$FullRange)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $Sdk 'Kits/FidelityFX')).Path
 $headers = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../renderer')).Path
 $modules = @('amd_fidelityfx_loader_dx12.dll','amd_fidelityfx_upscaler_dx12.dll')
 $defines = @()
+if ($FullRange) { $defines += '/DFORGE_FSR_FULL_RANGE' }
 if ($Interpolation) {
     $defines += '/DFORGE_INTERPOLATION'
     $modules += 'amd_fidelityfx_framegeneration_dx12.dll'

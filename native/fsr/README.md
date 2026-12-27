@@ -41,7 +41,9 @@ using (fsr)
 
 ## Динамический размер сцены
 
-Обе сборки включают [динамическое разрешение FSR](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/upscalers/include/ffx_upscale.h) для Quality, Balanced и Performance. Forge ограничивает вход снизу рекомендацией SDK для Ultra Performance, сверху рекомендацией выбранного режима. При отказе провайдера создать динамический контекст модуль пробует фиксированный размер. Native AA и Ultra Performance сохраняют фиксированный вход. Старые модули без `forge_fsr_range` или с поддержкой только пар v3 также сохраняют исходный размер.
+Обе сборки включают [динамическое разрешение FSR](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/upscalers/include/ffx_upscale.h) для Quality, Balanced и Performance. Нижняя граница совпадает с рекомендацией SDK для Ultra Performance. Верхняя по умолчанию совпадает с рекомендацией выбранного режима. При отказе провайдера создать динамический контекст модуль пробует фиксированный размер. Native AA и Ultra Performance сохраняют фиксированный вход. Старые модули без `forge_fsr_range` или с поддержкой только пар v3 также сохраняют исходный размер.
+
+Если у игры свой регулятор масштаба вплоть до 100%, добавьте `-FullRange` при сборке модуля. Тогда для Quality верхняя граница запрашивается в разрешении вывода, начальный размер остаётся рекомендованным. Проверьте `InputRange.MaxWidth` и `MaxHeight` после выбора режима. Опция совместима с `-Interpolation`. Оба контекста резервируют ресурсы под увеличенный максимум, поэтому расход видеопамяти может вырасти.
 
 Между кадрами получите размеры через `fsr.InputRange.Scale(85)`, примените их через `fsr.TrySetRenderSize(w,h)`. Сохраните проекцию по размеру вывода и продолжайте передавать `SetFrame`. Проверьте `RenderWidth` и `RenderHeight` перед отправкой сцены. Для проверки используйте `--fsr --dynamic` в тесте ниже.
 

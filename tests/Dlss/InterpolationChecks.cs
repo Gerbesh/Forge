@@ -216,6 +216,14 @@ internal static class InterpolationChecks
             Render(2,true,null,true);
             Size(100);
             Render(3,true,null,true);
+            if (range.CanIncrease)
+            {
+                Check(range.MaxWidth==w && range.MaxHeight==h,"Incomplete FSR full range");
+                Check(fsr.TrySetRenderSize(w,h),"Rejected full-resolution input");
+                Render(3.25f,true,null,true);
+                Check(fsr.TrySetRenderSize(w*85/100,h*85/100),"Rejected 85% input");
+                Render(3.5f,true,null,true);
+            }
             Check(fsr.Statistics.Resets==resets,"Input resize reset FSR history");
             Size(77);
             r.ResetMotionHistory();

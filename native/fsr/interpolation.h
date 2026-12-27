@@ -34,7 +34,7 @@ struct Interpolation {
         desc.header.type=FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION;
         desc.header.pNext=&backend.header;
         desc.displaySize={source.width,source.height};
-        desc.maxRenderSize={source.state.width,source.state.height};
+        desc.maxRenderSize={source.maxW,source.maxH};
         desc.backBufferFormat=FFX_API_SURFACE_FORMAT_R16G16B16A16_FLOAT;
         if (source.reversed) desc.flags|=FFX_FRAMEGENERATION_ENABLE_DEPTH_INVERTED;
         auto& state=source.state;
