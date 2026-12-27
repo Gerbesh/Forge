@@ -20,7 +20,7 @@ public abstract unsafe partial class ReconstructionSession : IDisposable
         {
             string stage = Stage switch {
                 1 => "runtime initialization", 2 => "capability query", 3 => "feature availability",
-                4 => "resolution query", 5 => "D3D12 resources", 6 => "feature creation",
+                4 => "resolution query", 5 => "GPU resources", 6 => "feature creation",
                 7 => "incompatible frame or depth convention", 8 => "evaluation",
                 9 => "another NGX session owns this device", 10 => "module initialization failed",
                 11 => "missing frame parameters", 12 => "frame generation context",
@@ -123,7 +123,9 @@ public abstract unsafe partial class ReconstructionSession : IDisposable
         this.renderer = renderer;
         this.module = module;
         vulkan = binding.Vulkan;
-        NativeLibrary.TryGetExport(module,vulkan ? "forge_vk_dlss_range" : rangeSymbol,out queryRange);
+        // Vulkan DLSS shares the same range query for SR and ray guides.
+        if (vulkan) rangeSymbol = rangeSymbol=="forge_xess_range" ? "forge_vk_xess_range" : "forge_vk_dlss_range";
+        NativeLibrary.TryGetExport(module,rangeSymbol,out queryRange);
         this.read = (delegate* unmanaged[Cdecl]<nint, State*, void>)read;
         this.close = (delegate* unmanaged[Cdecl]<nint, void>)close;
         effect = new Dx12Effect(record, config.Session) {
@@ -255,14 +257,16 @@ public abstract unsafe partial class ReconstructionSession : IDisposable
                 "Forge", "NGX", project.Value.ToString("N")) : null;
             if (cache != null) Directory.CreateDirectory(cache);
             module = NativeLibrary.Load(library);
-            vk = method==ReconstructionMethod.Dlss && NativeLibrary.TryGetExport(module,"forge_vk_dlss_prepare",out _);
+            string vkPrefix = prefix.Replace("forge_", "forge_vk_");
+            vk = method is ReconstructionMethod.Dlss or ReconstructionMethod.Xess &&
+                NativeLibrary.TryGetExport(module,vkPrefix+"prepare",out _);
             if (vk)
             {
                 if (device!=0)
-                { reason = "Vulkan DLSS requires a Vulkan device"; return false; }
+                { reason = "Vulkan reconstruction requires a Vulkan device"; return false; }
                 if (rayGuides && !FrameRenderer.VulkanGuidesAvailable)
                 { reason = "Vulkan ray guides require renderer ABI v12"; return false; }
-                prefix="forge_vk_dlss_";
+                prefix=vkPrefix;
             }
             if (method==ReconstructionMethod.Fsr)
             {
@@ -288,7 +292,7 @@ public abstract unsafe partial class ReconstructionSession : IDisposable
                         if (vulkanOwners!=0)
                         { reason="Another Vulkan reconstruction session owns this device"; return false; }
                         if (forge_renderer_visit_vulkan(visitor,&cfg)!=0)
-                        { reason="Prepare Forge with WGPU_BACKEND=vulkan before enabling Vulkan DLSS"; return false; }
+                        { reason="Prepare Forge with WGPU_BACKEND=vulkan before enabling Vulkan reconstruction"; return false; }
                         if (cfg.Session!=0) vulkanOwners++;
                     }
                 }

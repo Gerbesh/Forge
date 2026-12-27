@@ -2,15 +2,16 @@ using Forge;
 using System.Diagnostics;
 using System.Numerics;
 
-// Real NGX on a Vulkan-capable NVIDIA device. Keep presenting while the SDK
+// Real NGX or XeSS on a compatible Vulkan device. Keep presenting while the SDK
 // probes the hardware. A worker that holds the renderer lock fails this test.
 internal static class VulkanChecks
 {
-    internal static void Run(FrameRenderer renderer, Guid project, string module, int w, int h, bool guided)
+    internal static void Run(FrameRenderer renderer, Guid project, string module, int w, int h, bool guided, bool intel)
     {
         if (!FrameRenderer.Device.Contains("/ Vulkan /",StringComparison.Ordinal))
             throw new Exception("Test requires a real Vulkan device");
-        var modules = new ReconstructionModules(module, project);
+        var vendor = intel ? ReconstructionMethod.Xess : ReconstructionMethod.Dlss;
+        var modules = intel ? new ReconstructionModules(xess:module) : new ReconstructionModules(module,project);
         var focus = new Vector3(0,1.3f,0);
         var offset = new Vector3(7,17,24);
         var right = Vector3.Normalize(Vector3.Cross(Vector3.UnitY,offset));
@@ -31,7 +32,8 @@ internal static class VulkanChecks
                 quads:marked ? [plane] : [],pixelShader:"return a;");
             renderer.Capture(pixels);
             if (pixels[0]!=0 || pixels[1]!=255 || pixels[2]!=0)
-                throw new Exception("Vulkan reconstructed the HUD");
+                throw new Exception($"Vulkan HUD at {width}x{height}, step {index}, marked={marked}, " +
+                    $"{renderer.LastNativeStatus}: BGRA {Convert.ToHexString(pixels.AsSpan(0,16))}");
             int mid=(w*(h/2)+w/2)*4;
             if (marked && (pixels[mid]<160 || pixels[mid+1]>45 || pixels[mid+2]<160))
                 throw new Exception($"Missing tracked world plane at {index}");
@@ -49,11 +51,11 @@ internal static class VulkanChecks
             if (timer.Elapsed.TotalSeconds>60) throw new TimeoutException("Vulkan catalog");
         }
         var catalog=probe.GetAwaiter().GetResult();
-        var options=catalog.Options.Where(o=>o.Settings.Method==ReconstructionMethod.Dlss && o.Available).ToArray();
-        if (options.Count(o=>!o.Settings.RayReconstruction)!=5 ||
+        var options=catalog.Options.Where(o=>o.Settings.Method==vendor && o.Available).ToArray();
+        if (options.Count(o=>!o.Settings.RayReconstruction)!=(intel?7:5) ||
             options.Count(o=>o.Settings.RayReconstruction)!=(guided?5:0) || concurrent<2)
-            throw new Exception($"Probed {options.Length} DLSS presets during {concurrent} built-in frames");
-        Console.WriteLine($"Vulkan catalog: {options.Length} DLSS modes, {concurrent} concurrent frames, {timer.ElapsedMilliseconds} ms");
+            throw new Exception($"Probed {options.Length} {vendor} presets during {concurrent} built-in frames");
+        Console.WriteLine($"Vulkan catalog: {options.Length} {vendor} modes, {concurrent} concurrent frames, {timer.ElapsedMilliseconds} ms");
         renderer.TemporalReconstruction=false;
         int applied=0, preparing=0;
         using (var scale = new ScaledReconstruction(renderer,modules) { RayReconstruction=guided })
@@ -61,8 +63,9 @@ internal static class VulkanChecks
             foreach (int percent in new[]{67,58,77,100,67,0})
             {
                 bool off=percent==0;
-                var method=off ? ReconstructionMethod.Off : ReconstructionMethod.Dlss;
+                var method=off ? ReconstructionMethod.Off : vendor;
                 int sw=off?w:w*percent/100, sh=off?h:h*percent/100;
+                Console.WriteLine($"Vulkan switch: {method} {sw}x{sh}");
                 timer.Restart();
                 for(int i=0;i<12;)
                 {
@@ -90,9 +93,9 @@ internal static class VulkanChecks
         // Leave evaluations in flight, request a preset change and immediately
         // close the host. A retired feature must drain the Vulkan fences, even
         // when there is no subsequent frame to poll PreparationReady.
-        using (var c = new ReconstructionController(renderer) { BackgroundDlss=true })
+        using (var c = new ReconstructionController(renderer) { BackgroundDlss=!intel, BackgroundReconstruction=intel })
         {
-            var quality=new ReconstructionSettings(ReconstructionMethod.Dlss,ReconstructionPreset.Quality)
+            var quality=new ReconstructionSettings(vendor,ReconstructionPreset.Quality)
                 { RayReconstruction=guided };
             timer.Restart();
             while (!modules.Select(c,quality,w,h))
@@ -108,7 +111,7 @@ internal static class VulkanChecks
             renderer.Submit(c.RenderWidth,c.RenderHeight,view*lens);
             renderer.PresentScaled(w,h,0);
             if (c.LastFrame?.Status!=NativePassStatus.Applied) throw new Exception("No Vulkan evaluation");
-            modules.Select(c,new(ReconstructionMethod.Dlss),w,h);
+            modules.Select(c,new(vendor),w,h);
             if (!c.Preparing) throw new Exception("Vulkan did not retire the old preset");
         }
         if (renderer.VulkanEffect.Record!=0 || !FrameRenderer.TryDrainVulkan())

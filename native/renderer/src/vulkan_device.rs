@@ -3,15 +3,34 @@ use super::*;
 use ash::vk;
 use std::ffi::c_char;
 
-// Ask wgpu for its normal extensions and feature chain, adding only extensions
-// advertised by this NVIDIA adapter. On any failure use request_device instead.
-// Plug-ins must still check their actual requirements against the enabled lists.
+// Keep the normal wgpu feature chain. Bind the small, known XeSS 2.0
+// feature set only as a unit. The module checks the live SDK requirements
+// against that set again before creating a context.
+unsafe fn supports_xess(instance: &ash::Instance, physical: vk::PhysicalDevice) -> bool {
+    let mut mutable = vk::PhysicalDeviceMutableDescriptorTypeFeaturesEXT::default();
+    let mut scalar = vk::PhysicalDeviceScalarBlockLayoutFeatures::default();
+    let mut dot = vk::PhysicalDeviceShaderIntegerDotProductFeatures::default();
+    let mut int8 = vk::PhysicalDeviceShaderFloat16Int8Features::default();
+    let mut query = vk::PhysicalDeviceFeatures2::default()
+        .push_next(&mut mutable)
+        .push_next(&mut scalar)
+        .push_next(&mut dot)
+        .push_next(&mut int8);
+    unsafe { instance.get_physical_device_features2(physical, &mut query) };
+    query.features.shader_storage_image_write_without_format != 0
+        && query.features.shader_storage_image_extended_formats != 0
+        && mutable.mutable_descriptor_type != 0
+        && scalar.scalar_block_layout != 0
+        && dot.shader_integer_dot_product != 0
+        && int8.shader_int8 != 0
+}
+
 pub(in crate::gpu) fn try_open(
     adapter: &Adapter,
     desc: &DeviceDescriptor<'_>,
 ) -> Option<(Device, Queue)> {
     let info = adapter.get_info();
-    if info.backend != Backend::Vulkan || info.vendor != 0x10de {
+    if info.backend != Backend::Vulkan {
         return None;
     }
     let features = desc.required_features;
@@ -31,33 +50,68 @@ pub(in crate::gpu) fn try_open(
             {
                 return None;
             }
-            let mut extensions = a.required_device_extensions(features);
-            for name in [
+            let caps = a.physical_device_capabilities();
+            let ngx_names = [
                 c"VK_NVX_binary_import",
                 c"VK_NVX_image_view_handle",
                 ash::khr::push_descriptor::NAME,
                 ash::khr::buffer_device_address::NAME,
-            ] {
-                if !a.physical_device_capabilities().supports_extension(name) {
-                    return None;
-                }
-                if !extensions.contains(&name) {
-                    extensions.push(name)
-                }
-            }
-            let names = extensions.iter().map(|s| s.as_ptr()).collect::<Vec<_>>();
-            let mut flags = a.physical_device_features(&extensions, features);
+            ];
+            let ngx = info.vendor == 0x10de && ngx_names.iter().all(|name| caps.supports_extension(name));
+            let xess_name = ash::ext::mutable_descriptor_type::NAME;
+            let xess = caps.supports_extension(xess_name)
+                && a.shared_instance().instance_api_version() >= vk::API_VERSION_1_3
+                && instance.get_physical_device_properties(physical).api_version >= vk::API_VERSION_1_3
+                // wgpu would otherwise add the same Float16Int8 feature struct.
+                && !features.contains(Features::SHADER_F16)
+                && supports_xess(instance,physical);
             let queues = [vk::DeviceQueueCreateInfo::default()
                 .queue_family_index(0)
                 .queue_priorities(&[1., 0.5])];
-            let create = flags.add_to_device_create(
-                vk::DeviceCreateInfo::default()
-                    .queue_create_infos(&queues)
-                    .enabled_extension_names(&names),
-            );
-            let raw = instance.create_device(physical, &create, None).ok()?;
-            a.device_from_raw(raw, None, &extensions, features, &desc.memory_hints, 0, 0)
-                .ok()
+            // If combined device creation fails, keep the previously working
+            // NGX-only path, then let the caller request a normal wgpu device.
+            for with_xess in [true, false] {
+                if (with_xess && !xess) || (!with_xess && !ngx) {
+                    continue;
+                }
+                let mut extensions = a.required_device_extensions(features);
+                if ngx {
+                    for name in ngx_names {
+                        if !extensions.contains(&name) {
+                            extensions.push(name)
+                        }
+                    }
+                }
+                if with_xess {
+                    extensions.push(xess_name);
+                }
+                let names = extensions.iter().map(|s| s.as_ptr()).collect::<Vec<_>>();
+                let mut flags = a.physical_device_features(&extensions, features);
+                let mut mutable = vk::PhysicalDeviceMutableDescriptorTypeFeaturesEXT::default().mutable_descriptor_type(true);
+                let mut scalar = vk::PhysicalDeviceScalarBlockLayoutFeatures::default().scalar_block_layout(true);
+                let mut dot = vk::PhysicalDeviceShaderIntegerDotProductFeatures::default().shader_integer_dot_product(true);
+                let mut int8 = vk::PhysicalDeviceShaderFloat16Int8Features::default().shader_int8(true);
+                let core;
+                let mut create = flags.add_to_device_create(
+                    vk::DeviceCreateInfo::default()
+                        .queue_create_infos(&queues)
+                        .enabled_extension_names(&names),
+                );
+                if with_xess {
+                    core = create.p_enabled_features.as_ref().copied().unwrap_or_default()
+                        .shader_storage_image_write_without_format(true)
+                        .shader_storage_image_extended_formats(true);
+                    create = create.enabled_features(&core)
+                        .push_next(&mut mutable)
+                        .push_next(&mut scalar)
+                        .push_next(&mut dot)
+                        .push_next(&mut int8);
+                }
+                if let Ok(raw) = instance.create_device(physical, &create, None) {
+                    return a.device_from_raw(raw, None, &extensions, features, &desc.memory_hints, 0, 0).ok();
+                }
+            }
+            None
         })
     }?;
     unsafe { adapter.create_device_from_hal::<hal::api::Vulkan>(open, desc, None) }.ok()

@@ -191,7 +191,7 @@ try
     }
     if (args is [_,_,_,"--vulkan"])
     {
-        VulkanChecks.Run(r,project,module,w,h,guided);
+        VulkanChecks.Run(r,project,module,w,h,guided,intel);
         return;
     }
     if (args.Length == 4 && args[3] == "--dynamic")
@@ -377,7 +377,7 @@ void Lifecycle()
 {
     Require(File.Exists(module), "Expected a compiled module");
     bool installed = Enable(module,"Quality",out string reason);
-    bool vk=Path.GetFileName(module).Equals("ForgeDlssVulkan.dll",StringComparison.OrdinalIgnoreCase);
+    bool vk=Path.GetFileName(module).Equals(intel ? "ForgeXessVulkan.dll" : "ForgeDlssVulkan.dll",StringComparison.OrdinalIgnoreCase);
     if (!FrameRenderer.Device.Contains(vk ? "/ Vulkan /" : "/ Dx12 /",StringComparison.Ordinal))
     {
         Require(!installed && session == null && !r.TemporalReconstruction, "Unsupported API took ownership");
@@ -390,8 +390,10 @@ void Lifecycle()
     {
         Require(r.VulkanEffect.Reconstruct && r.Dx12Effect.Record==0, "Vulkan recorder missing");
         var other=new FrameRenderer();
-        Require(!DlssSession.TryEnable(other,module,project,w,h,DlssMode.Quality,out var second,out _) &&
-            second==null && other.VulkanEffect.Record==0,"A second Vulkan session took over the device");
+        bool occupied = intel
+            ? !XessSession.TryEnable(other,module,w,h,XessMode.Quality,out var xe,out _) && xe==null
+            : !DlssSession.TryEnable(other,module,project,w,h,DlssMode.Quality,out var dl,out _) && dl==null;
+        Require(occupied && other.VulkanEffect.Record==0,"A second Vulkan session took over the device");
         try { FrameRenderer.Shutdown(); throw new Exception("Premature Vulkan shutdown succeeded"); }
         catch (InvalidOperationException e) when (e.Message.Contains("Dispose Vulkan")) { }
     }

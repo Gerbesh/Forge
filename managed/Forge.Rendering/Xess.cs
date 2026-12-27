@@ -15,7 +15,7 @@ public sealed class XessSession : ReconstructionSession
     public bool TryConfigure(int width, int height, XessMode mode, out string reason)
         => Configure(width,height,mode,out reason);
 
-    /// <summary>Use the absolute path of a trusted ForgeXess.dll module beside the signed
+    /// <summary>Use the absolute path of a trusted ForgeXess.dll or ForgeXessVulkan.dll beside the signed
     /// libxess.dll runtime.
     /// On failure no native effect is installed. The host chooses its fallback.</summary>
     public static bool TryEnable(FrameRenderer renderer, string library, int width, int height,
