@@ -11,6 +11,19 @@ var moduleIndex=Array.IndexOf(args,"--dx12-module");
 string module=moduleIndex<0 ? null : args[moduleIndex+1];
 var vkIndex=Array.IndexOf(args,"--vulkan-module");
 string vkModule=vkIndex<0 ? null : args[vkIndex+1];
+if(args.Contains("--temporal-only"))
+{
+    try
+    {
+        foreach(var (w,h) in new[] { (1920,1080), (2560,1440) })
+        {
+            TemporalTests.Check(w,h);
+            AdaptiveResolutionTests.Gpu(w,h);
+        }
+    }
+    finally { FrameRenderer.Shutdown(); }
+    return;
+}
 if(args.Contains("--rays-only"))
 {
     try

@@ -28,10 +28,15 @@ public sealed partial class FrameRenderer
     int PhaseCount => customJitter?.Length ?? Pattern.Length/2;
     int accumulationFrames => cycles*PhaseCount;
 
+    /// <summary>Keep built-in TAA history across source resizes at constant output.
+    /// The projection must follow the display aspect. Native effects opt in separately.</summary>
+    public bool DynamicTemporalResolution { get; set; }
+    bool VariableRaster => temporal && (Dx12Effect.Record!=0
+        ? Dx12Effect.Reconstruct && Dx12Effect.DynamicInput
+        : VulkanEffect.Record==0 && DynamicTemporalResolution);
+
     // External reconstruction can require a longer cycle as the ratio of
     // output pixels to input pixels grows. Keep the normal eight taps intact.
-    bool VariableRaster => temporal && Dx12Effect.Record!=0 && Dx12Effect.Reconstruct && Dx12Effect.DynamicInput;
-
     internal void SetReconstructionJitter(int count,bool preserveHistory=false)
     {
         static float RadicalInverse(int sample,int radix)
@@ -96,7 +101,8 @@ public sealed partial class FrameRenderer
         if(DebugMotion)throw new InvalidOperationException("Use DebugTemporal or disable temporal reconstruction for DebugMotion");
         var old=history!;
         bool resized=Width!=width || Height!=height || old.Reversed!=ReversedZ;
-        if(resized && (!VariableRaster || old.Reversed!=ReversedZ))phase=0;
+        bool discontinuity=resized && (!VariableRaster || old.Reversed!=ReversedZ);
+        if(discontinuity)phase=0;
         // After complete cycles hold the last sample on static geometry.
         // This only selects the raster displacement. The renderer still checks
         // *all* inputs (including lighting and grade) before reusing a surface.
@@ -115,6 +121,6 @@ public sealed partial class FrameRenderer
         var offset=stableFrames>=accumulationFrames ? SampleOffset :
             customJitter?[phase] ?? new Vector2(Pattern[phase*2],Pattern[phase*2+1])/16;
         vp*=Matrix4x4.CreateTranslation(2*offset.X/width,-2*offset.Y/height,0);
-        return new(){Previous=old.Origin.W>0?submittedTemporal.Current:0,Offset=offset};
+        return new(){Previous=!discontinuity && old.Origin.W>0?submittedTemporal.Current:0,Offset=offset};
     }
 }

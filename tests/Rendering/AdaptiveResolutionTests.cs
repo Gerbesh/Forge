@@ -64,7 +64,7 @@ internal static class AdaptiveResolutionTests
         // Deliberately extreme targets: even fast adapters must resize. Use
         // real GPU timestamps, never a CPU sleep or a fabricated time.
         var a=new AdaptiveResolution(.00001);
-        var r=new FrameRenderer { TemporalReconstruction=true,Bloom=true };
+        var r=new FrameRenderer { TemporalReconstruction=true,DynamicTemporalResolution=true,Bloom=true };
         Vertex V(float x,float y)=>new(new(x,y,-4),Vector3.UnitZ,Vector3.One,73);
         r.SetScene([V(-7,-3),V(7,-3),V(0,4)]);
         var pixels=new byte[4*width*height];

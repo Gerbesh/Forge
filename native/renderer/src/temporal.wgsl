@@ -39,7 +39,11 @@ fn visible(p:vec2i,id:u32,z:f32,tolerance:f32,limit:vec2i)->bool {
     let spot=centre+params.shift;
     let at=clamp(vec2i(spot),vec2i(0),limit);
     let v=textureLoad(motion,at,0);
-    let delta=v.xy+params.shift-params.last_shift;
+    // Velocity includes jitter and is in current pixels. Previous jitter,
+    // visibility and depth use the previous frame's independent raster.
+    let last_size=vec2f(textureDimensions(last_depth));
+    let prior_limit=vec2i(last_size)-1;
+    let delta=v.xy+params.shift-params.last_shift*(size/last_size);
     let prev_uv=(centre+delta)/size;
     let tolerance=max(.000002,.00099*v.z)+min(.0006,.65*fwidth(v.z));
     let id=textureLoad(current_id,at,0).r;
@@ -63,14 +67,14 @@ fn visible(p:vec2i,id:u32,z:f32,tolerance:f32,limit:vec2i)->bool {
     }
     // Depth and ID were saved in the jittered input grid. A second surface
     // with an identical picking ID must still fail the depth test.
-    let old_sample=vec2f(at)+.5+v.xy;
-    var good=visible(vec2i(floor(old_sample)),id,v.z,tolerance,limit);
+    let old_sample=(vec2f(at)+.5+v.xy)*(last_size/size);
+    var good=visible(vec2i(floor(old_sample)),id,v.z,tolerance,prior_limit);
     if(!good && dot(delta,delta)<.04) {
         // A static silhouette can alternate coverage as the sample moves.
         // Check the other bilinear taps, never an unrelated distant pixel.
         let b=vec2i(floor(old_sample-.5));
-        good=visible(b,id,v.z,tolerance,limit) || visible(b+vec2i(1,0),id,v.z,tolerance,limit)
-          || visible(b+vec2i(0,1),id,v.z,tolerance,limit) || visible(b+vec2i(1),id,v.z,tolerance,limit);
+        good=visible(b,id,v.z,tolerance,prior_limit) || visible(b+vec2i(1,0),id,v.z,tolerance,prior_limit)
+          || visible(b+vec2i(0,1),id,v.z,tolerance,prior_limit) || visible(b+vec2i(1),id,v.z,tolerance,prior_limit);
     }
     if(!good){return vec4f(spatial,.1);}
 

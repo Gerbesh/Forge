@@ -148,10 +148,6 @@ impl Reconstruction {
             frame,
             start,
         } = inputs;
-        if self.visibility.size != src {
-            self.visibility = Visibility::new(device, src);
-            self.token = 0;
-        }
         let valid = self.token != 0 && self.token == frame.previous;
         let output = &self.history[1];
         let params = [
@@ -190,6 +186,11 @@ impl Reconstruction {
             pass.set_pipeline(&self.programs.pipe);
             pass.set_bind_group(0, &group, &[]);
             pass.draw(0..3, 0..1);
+        }
+        // The resolve above still samples the old grid. Only replace it when
+        // recording the copy for the next submission.
+        if self.visibility.size != src {
+            self.visibility = Visibility::new(device, src);
         }
         for (now, old) in [
             (&surface.depth, &self.visibility.depth),

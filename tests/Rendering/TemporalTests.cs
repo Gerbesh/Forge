@@ -128,6 +128,35 @@ internal static class TemporalTests
                 History("recovered ownership",true);
             }
 
+            if(percent==100)
+            {
+                sw=w*67/100; sh=h*67/100;
+                Frame(r);
+                History("ordinary input resize",false);
+                r.DynamicTemporalResolution=true;
+                sw=w; sh=h;
+                Frame(r);
+                History("upshift",true);
+                sw=w*77/100; sh=h*77/100;
+                r.SetScene(Scene(true,reversed));
+                Frame(r);
+                History("downshift with occlusion and ID change",true,false);
+                sw=w; sh=h;
+                r.SetScene(exposed);
+                Frame(r);
+                History("upshift with disocclusion",true,false);
+                Frame(r);
+                History("recovered at full resolution",true);
+                r.ResetMotionHistory();
+                sw=w*85/100; sh=h*85/100;
+                Frame(r);
+                History("cut while changing scale",false);
+                sw=w; sh=h;
+                r.DynamicTemporalResolution=false;
+                Frame(r);
+                History("disabled on return",false);
+            }
+
             r.DebugTemporal=false;
             // Compare against the same sampling phases without a HUD. Individual
             // neighbouring scene colours can differ by one display code.
