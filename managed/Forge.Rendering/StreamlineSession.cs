@@ -26,6 +26,19 @@ public sealed partial class FrameRenderer
         (motionToken, submittedTemporal.Current==0 ? previousMotionToken : submittedTemporal.Previous,
             projection, lastReversedZ);
 
+    /// <summary>Set to zero to defer the viewport HUD to the external DX12 presenter,
+    /// or to a positive count to include that many trailing screen-space quads below
+    /// the HUD. With a post-filter only its sharp foreground can be moved (zero).
+    /// Null keeps legacy composition. Consumed on entry to native presentation.
+    /// Clear on cancellation. Capture and CaptureCanvas omit the deferred layer.</summary>
+    public int? NextDisplayUiQuads { get; set; }
+
+    [DllImport("forge_renderer")]
+    static extern unsafe int forge_renderer_present_display(WindowFrame* frame, int width, int height,
+        ulong revision, byte* code, int codeLength, byte* front, void* parameters,
+        TemporalFrame* temporal, NativePass* effect, uint waitMicros, Canvas* canvas,
+        PresentationObserver* observer, PresentationTiming* timing, uint uiQuads);
+
     [DllImport("forge_renderer")]
     static extern unsafe int forge_renderer_display_dx12(ulong token, byte* overlay, int width, int height,
         nint display, nint context);
@@ -42,6 +55,22 @@ public sealed partial class FrameRenderer
             throw new ArgumentException("Expected full-window RGBA8 output.");
         fixed (byte* ptr = rgba)
             CheckWindow(forge_renderer_display_capture(motionToken, ptr, width, height));
+    }
+
+    [DllImport("forge_renderer")]
+    static extern unsafe int forge_renderer_display_layers(ulong token, byte* scene, byte* ui, int width, int height);
+
+    /// <summary>Synchronous diagnostics for the two full-size RGBA8 images sent
+    /// to the external presenter. UI includes any final overlay and is premultiplied.</summary>
+    public unsafe void CaptureDisplayLayers(int width, int height, Span<byte> scene, Span<byte> ui)
+    {
+        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+        if (width is < 1 or > 8192 || height is < 1 or > 8192 ||
+            scene.Length != width * height * 4 || ui.Length != scene.Length || scene.Overlaps(ui))
+            throw new ArgumentException("Expected separate full-window RGBA8 scene and UI buffers.");
+        fixed (byte* a = scene)
+        fixed (byte* b = ui)
+            CheckWindow(forge_renderer_display_layers(motionToken, a, b, width, height));
     }
 
     [DllImport("forge_renderer")]
@@ -244,7 +273,8 @@ public sealed unsafe class StreamlineSession : IDisposable
     }
 
     /// <summary>Pass the view matrix used for Submit. Resolve with HWND 0
-    /// and keep the last UI layer separate so generated frames retain it.</summary>
+    /// and keep the last UI layer separate so generated frames retain it.
+    /// The full-window overlay goes over any deferred viewport UI.</summary>
     public void Present(FrameRenderer renderer, int width, int height, Matrix4x4 view,
         float near, float far, bool enabled, ReadOnlySpan<byte> overlay = default)
     {

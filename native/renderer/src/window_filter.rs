@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) struct Effect {
     pub(super) under: Image,
-    front: Image,
+    pub(super) front: Image,
     uniform: Buffer,
     filter: Pass,
 }
@@ -67,7 +67,7 @@ impl Effect {
         let uniform = buffer(
             device,
             "Filter parameters",
-            64,
+            80,
             BufferUsages::UNIFORM | BufferUsages::COPY_DST,
         );
         let group = bind(
@@ -88,9 +88,12 @@ impl Effect {
         }
     }
 
-    pub(super) fn upload(&self, queue: &Queue, front: &[u8], params: &[u8]) {
+    pub(super) fn upload(&self, queue: &Queue, front: &[u8], params: &[u8], defer: bool) {
         upload(queue, &self.front, front);
-        queue.write_buffer(&self.uniform, 0, params);
+        let mut data = [0u8; 80];
+        data[..64].copy_from_slice(params);
+        data[64..68].copy_from_slice(&u32::from(defer).to_ne_bytes());
+        queue.write_buffer(&self.uniform, 0, &data);
     }
 
     pub(super) fn resolve(&self, encoder: &mut CommandEncoder, result: &Image) {

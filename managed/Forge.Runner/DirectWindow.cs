@@ -508,6 +508,7 @@ internal sealed partial class DirectWindow : IDisposable
         }
         r.PairIntervalMicros=gapMicros;
         bool external=stream?.Live!=null;
+        if (external && !hud.IsEmpty) r.NextDisplayUiQuads=0;
         r.PresentCanvas(width,height,background,view.X,view.Y,view.Width,view.Height,external ? 0 : handle,
             sync:!external && sync,revision:revision,hud:hud);
         stream?.Present(r,width,height,viewMatrix,gapMicros!=0);

@@ -75,7 +75,56 @@ pub unsafe extern "C" fn forge_renderer_present_marked(
             wait_us,
             canvas.as_ref(),
             Some(o),
+            None,
             Clock::default(),
+        )
+    }
+}
+
+/// # Safety
+/// Follows present_profiled. The optional cost and observer belong to this
+/// call. Pass the count of screen quads at the end of the array to separate.
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn forge_renderer_present_display(
+    frame: *const Frame,
+    source_width: u32,
+    source_height: u32,
+    revision: u64,
+    code: *const u8,
+    code_len: u32,
+    front: *const u8,
+    params: *const f32,
+    temporal: *const temporal::Frame,
+    effect: *mut NativeEffect,
+    wait_us: u32,
+    canvas: *const canvas::CanvasFrame,
+    observer: *const Observer,
+    cost: *mut Cost,
+    ui_quads: u32,
+) -> i32 {
+    let observer = unsafe { observer.as_ref() };
+    if observer.is_some_and(|o| o.record.is_none() || o.id == 0) {
+        return call(|_| Err("Invalid frame observer".into()));
+    }
+    unsafe {
+        present_native(
+            frame,
+            source_width,
+            source_height,
+            revision,
+            code,
+            code_len,
+            front,
+            params,
+            temporal,
+            effect,
+            Backend::Dx12,
+            wait_us,
+            canvas.as_ref(),
+            observer,
+            Some(ui_quads),
+            cost.as_mut().map(Clock::new).unwrap_or_default(),
         )
     }
 }
@@ -166,6 +215,7 @@ pub unsafe extern "C" fn forge_renderer_present_profiled(
             wait_us,
             canvas.as_ref(),
             observer,
+            None,
             Clock::new(cost),
         )
     }

@@ -38,6 +38,8 @@ internal static class StreamlineChecks
             int mid = 4 * (w * (h / 2) + w / 2);
             hud[mid + 1] = hud[mid + 3] = 128;
             var background = new byte[hud.Length];
+            var layer = new DisplayLayerChecks(w,h);
+            var indicator = new OverlayQuad(new(0,0,1,0), new(.5f,0,0,0), new(0,.5f,0,0), new(.5f,0,0,.5f));
             var frames = new List<StreamlineReport>();
             var depth = new float[w * h];
             var flow = new Half[depth.Length * 2];
@@ -88,6 +90,7 @@ internal static class StreamlineChecks
                         catch (ArgumentException) { }
                     }
                     if (dlss != null && i != 68) session.PrepareScene(r, view, .1f, 150);
+                    r.ProfilePresentation = i is 52 or 94;
                     if (i is 20 or 21 or 64 or 65 or 68)
                     {
                         var forward = Vector3.Normalize(focus - eye);
@@ -97,13 +100,35 @@ internal static class StreamlineChecks
                         var previous = centre - right * 2.7f;
                         var plane = OverlayQuad.World(0, i is 20 or 64 ? previous : centre, right*2, -up*2,
                             new(.8f,0,.8f,.9f)).TrackTranslation(previous,.5f,1);
-                        r.PresentScaled(w, h, 0, quads: [plane], pixelShader:"return a;");
+                        r.NextDisplayUiQuads=1;
+                        r.PresentScaled(w, h, 0, hud:layer.View(w,h), quads: [plane,indicator], pixelShader:"return a;");
                     }
                     else if (i is >= 40 and < 50)
                         r.PresentScaled(w, h, 0, quads: [
                             OverlayQuad.World(0,focus,Vector3.UnitX,Vector3.UnitY,new(.2f,.2f,.2f,.2f),depthBias:-1)
                                 .BeforeReconstruction(1)], pixelShader:"return a;");
+                    else if (i is 51 or 52)
+                    {
+                        r.NextDisplayUiQuads=0;
+                        r.PresentScaled(w,h,0,hud:layer.View(w,h),hudRevision:732);
+                    }
+                    else if (i is 54 or 55)
+                    {
+                        if (i==54) r.NextDisplayUiQuads=0;
+                        r.PresentScaled(w,h,0,filterShader:"return a.rgb;",foreground:layer.View(w,h),
+                            parameters:[new(.125f,.375f,.875f,1),default,default,default]);
+                    }
+                    else if (i==56)
+                    {
+                        r.NextDisplayUiQuads=1;
+                        r.PresentScaled(w,h,0,quads:[indicator],pixelShader:"return a;");
+                    }
                     else if (i < 80) r.PresentScaled(w, h, 0);
+                    else if (i is 93 or 94)
+                    {
+                        r.NextDisplayUiQuads=0;
+                        r.PresentCanvas(w,h,background,w/16,h/16,vw,vh,0,revision:1,hud:layer.View(vw,vh));
+                    }
                     else r.PresentCanvas(w, h, background, w / 16, h / 16, vw, vh, 0, revision: 1);
                     if (dlss != null)
                     {
@@ -134,6 +159,10 @@ internal static class StreamlineChecks
                     }
                     session.Present(r, w, h, view, .1f, 150, on, hud);
                     frames.Add(session.Last);
+                    if (r.NextDisplayUiQuads!=null || r.LastPresentation.HasValue!=r.ProfilePresentation)
+                        throw new Exception("Leaked display settings");
+                    if (i is 21 or 22 or >=51 and <=57 or 65 or 68 or 94 or 95)
+                        layer.Check(r,i,vw,vh);
                     if (i is 21 or 22 or 65 or 66 or 67 or 68)
                     {
                         r.CaptureDisplayGeometry(w, h, depth, flow);

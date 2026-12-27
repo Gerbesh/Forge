@@ -208,6 +208,9 @@ pub(super) struct Screen {
     hud: Pass,
     view: TextureView,
     hud_image: Image,
+    ui_layer: Option<Image>,
+    #[cfg(windows)]
+    display_ui: dx12_display::Ui,
     hud_bytes: Vec<u8>,
     hud_revision: u64,
     atlas: Image,
@@ -592,6 +595,9 @@ impl Screen {
             tracked_decals: programs.tracked_decals.clone(),
             hud,
             hud_image,
+            ui_layer: None,
+            #[cfg(windows)]
+            display_ui: dx12_display::Ui::None,
             hud_bytes: Vec::new(),
             hud_revision: 0,
             view,
@@ -742,6 +748,7 @@ impl Gpu {
         timing: Option<PairSchedule<'_>>,
         canvas: Option<&canvas::CanvasFrame>,
         observer: Option<&markers::Observer>,
+        ui_quads: Option<u32>,
         mut clock: markers::Clock<'_>,
     ) -> Result<(), String> {
         let src = self
@@ -796,6 +803,31 @@ impl Gpu {
         } else {
             &[]
         };
+        // A post-filter reads the composed HUD. Only its sharp foreground
+        // can be separated without changing the filter's input.
+        let ui_count = ui_quads.unwrap_or(0);
+        let split = ui_quads.is_some();
+        if split
+            && (!f.handle.is_null()
+                || self.motion_token == 0
+                || self.adapter.get_info().backend != Backend::Dx12
+                || ui_count > f.count
+                || (filter.is_some() && ui_count != 0))
+        {
+            return Err(
+                "Display layers need a tracked offscreen DX12 frame and a valid UI suffix".into(),
+            );
+        }
+        let end = f.count - ui_count;
+        if ui_count != 0
+            && quads[end as usize * RECORD..]
+                .as_chunks::<RECORD>()
+                .0
+                .iter()
+                .any(|q| f32::from_ne_bytes(q[12..16].try_into().unwrap()) < 0.)
+        {
+            return Err("Display UI cannot contain world planes".into());
+        }
         let reconstruct = native.as_ref().is_some_and(|(_, _, e, _)| e.version >= 2);
         let builtin = temporal.is_some_and(temporal::Frame::planes);
         let (planes, mask_requested, motion_requested) = if reconstruct || builtin {
@@ -1314,6 +1346,16 @@ impl Gpu {
             world_pipe,
             &inputs[..if full_size { 1 } else { 2 }],
         );
+        if ui_count > 0 && screen.ui_layer.is_none() {
+            screen.ui_layer = Some(Image::new(
+                &self.device,
+                "Display UI planes",
+                f.width,
+                f.height,
+                BGRA,
+                TextureUsages::TEXTURE_BINDING,
+            ));
+        }
         let sprites = bind_planes(
             &screen.decals,
             &screen.hud_image.view,
@@ -1323,7 +1365,7 @@ impl Gpu {
         // A pair shares the current overlay inputs. Upload each UI plane once.
         let output = if let Some(ref effect) = filter {
             let pipeline = screen.effect.as_ref().unwrap();
-            pipeline.upload(&self.queue, effect.front, effect.params);
+            pipeline.upload(&self.queue, effect.front, effect.params, split);
             &pipeline.under
         } else {
             &screen.result
@@ -1359,12 +1401,29 @@ impl Gpu {
             pass.set_pipeline(world_pipe);
             pass.set_bind_group(0, world, &[]);
             pass.draw(0..3, 0..1);
-            if f.count > first_overlay {
+            if end > first_overlay {
                 pass.set_pipeline(&screen.decals);
                 pass.set_bind_group(0, &sprites, &[]);
-                pass.draw(0..4, first_overlay..f.count);
+                pass.draw(0..4, first_overlay..end);
             }
-            if !f.hud.is_null() {
+            if ui_count > 0 {
+                drop(pass);
+                pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                    label: Some("Separate display UI"),
+                    color_attachments: &[screen
+                        .ui_layer
+                        .as_ref()
+                        .unwrap()
+                        .attachment(Color::TRANSPARENT)],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+                pass.set_pipeline(&screen.decals);
+                pass.set_bind_group(0, &sprites, &[]);
+                pass.draw(0..4, end..f.count);
+            }
+            if !f.hud.is_null() && (!split || ui_count > 0 || filter.is_some()) {
                 pass.set_pipeline(&screen.hud.pipeline);
                 pass.set_bind_group(0, &screen.hud.group, &[]);
                 pass.draw(0..3, 0..1);
@@ -1452,6 +1511,14 @@ impl Gpu {
             // The plane targets can outlive a declined effect or a removed plane.
             // Match the geometry used by this frame's scene reconstruction.
             screen.display_tracked = tracked && first_overlay > 0;
+            use dx12_display::Ui;
+            screen.display_ui = match () {
+                _ if !split => Ui::None,
+                _ if filter.is_some() => Ui::Front,
+                _ if ui_count > 0 => Ui::Planes,
+                _ if !f.hud.is_null() => Ui::Hud,
+                _ => Ui::None,
+            };
         }
         if let Some(o) = observer {
             o.submitted();
@@ -1603,6 +1670,7 @@ pub unsafe extern "C" fn forge_renderer_present(frame: *const Frame) -> i32 {
             None,
             None,
             None,
+            None,
             markers::Clock::default(),
         )
     })
@@ -1617,6 +1685,7 @@ pub unsafe extern "C" fn forge_renderer_present_hud(frame: *const Frame, revisio
             frame.as_ref().ok_or("Missing presentation inputs")?,
             None,
             revision,
+            None,
             None,
             None,
             None,
@@ -1772,6 +1841,7 @@ pub unsafe extern "C" fn forge_renderer_present_dx12_wait(
             wait_us,
             None,
             None,
+            None,
             markers::Clock::default(),
         )
     }
@@ -1866,6 +1936,7 @@ pub unsafe extern "C" fn forge_renderer_present_vulkan_wait(
             wait_us,
             None,
             None,
+            None,
             markers::Clock::default(),
         )
     }
@@ -1892,6 +1963,7 @@ unsafe fn present_native(
     wait_us: u32,
     canvas: Option<&canvas::CanvasFrame>,
     observer: Option<&markers::Observer>,
+    ui_quads: Option<u32>,
     mut clock: markers::Clock<'_>,
 ) -> i32 {
     let mut budget = None;
@@ -1998,6 +2070,7 @@ unsafe fn present_native(
                 timing,
                 canvas,
                 observer,
+                ui_quads,
                 clock,
             );
         }
@@ -2032,6 +2105,7 @@ unsafe fn present_native(
             timing,
             canvas,
             observer,
+            ui_quads,
             clock,
         )
     })

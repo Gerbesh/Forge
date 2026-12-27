@@ -52,6 +52,21 @@ public sealed partial class FrameRenderer
         byte* foreground,void* parameters,TemporalFrame* temporal,NativePass* effect,
         uint vulkan,uint waitMicros,Canvas* canvas,PresentationObserver observer)
     {
+        if (NextDisplayUiQuads is { } count)
+        {
+            NextDisplayUiQuads=null;
+            if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+            if (vulkan!=0 || frame->Handle!=0 || motionToken==0)
+                throw new InvalidOperationException("Display layers need a tracked offscreen DX12 frame.");
+            if ((uint)count>(uint)frame->Count || (codeLength!=0 && count!=0))
+                throw new ArgumentOutOfRangeException(nameof(NextDisplayUiQuads));
+            PresentationTiming displayTiming=default;
+            int status=forge_renderer_present_display(frame,Width,Height,revision,code,codeLength,
+                foreground,parameters,temporal,effect,waitMicros,canvas,observer==default?null:&observer,
+                ProfilePresentation?&displayTiming:null,(uint)count);
+            if (status==0 && ProfilePresentation) LastPresentation=displayTiming;
+            return status;
+        }
         if (!ProfilePresentation)
             return forge_renderer_present_marked(frame,Width,Height,revision,code,codeLength,
                 foreground,parameters,temporal,effect,vulkan,waitMicros,canvas,&observer);

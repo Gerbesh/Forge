@@ -129,6 +129,7 @@ fn plane_pose_motion_matches_perspective_corners() {
                 None,
                 None,
                 None,
+                None,
                 markers::Clock::default(),
             )
         }

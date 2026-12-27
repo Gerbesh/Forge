@@ -22,6 +22,13 @@ pub struct FrameData {
 }
 type Presenter = unsafe extern "C" fn(*mut c_void, *const FrameData) -> i32;
 
+pub(super) enum Ui {
+    None,
+    Hud,
+    Front,
+    Planes,
+}
+
 pub(super) struct Display {
     device: ID3D12Device,
     queue: ID3D12CommandQueue,
@@ -139,6 +146,12 @@ pub unsafe extern "C" fn forge_renderer_display_dx12(
                 &gpu.surface.as_ref().ok_or("Missing depth")?.depth,
             )
         };
+        let ui = match screen.display_ui {
+            Ui::None => None,
+            Ui::Hud => Some(&screen.hud_image),
+            Ui::Front => Some(&screen.effect.as_ref().unwrap().front),
+            Ui::Planes => screen.ui_layer.as_ref(),
+        };
         let d = screen.display_pass.as_mut().unwrap();
         if d.last == token {
             return Err("Display token already presented".into());
@@ -160,7 +173,7 @@ pub unsafe extern "C" fn forge_renderer_display_dx12(
             jitter[0] - history.display_jitter[0],
             jitter[1] - history.display_jitter[1],
             u8::from(!overlay.is_null()) as f32,
-            0.,
+            u8::from(ui.is_some()) as f32,
         ];
         gpu.queue
             .write_buffer(&d.params, 0, bytemuck::cast_slice(&values));
@@ -174,6 +187,7 @@ pub unsafe extern "C" fn forge_renderer_display_dx12(
                 View(&motion.view),
                 View(&d.hud.view),
                 d.params.as_entire_binding(),
+                View(&ui.unwrap_or(&d.hud).view),
             ],
         );
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
@@ -246,6 +260,28 @@ pub unsafe extern "C" fn forge_renderer_display_geometry(
         unsafe {
             gpu.download(&d.targets[2], depth.cast(), width, height, 4)?;
             gpu.download(&d.targets[3], flow.cast(), width, height, 4)
+        }
+    })
+}
+
+/// # Safety
+/// The two RGBA8 output planes must be writable, full size and disjoint.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn forge_renderer_display_layers(
+    token: u64,
+    hudless: *mut u8,
+    ui: *mut u8,
+    width: u32,
+    height: u32,
+) -> i32 {
+    call(|gpu| {
+        let d = shown(gpu, token)?;
+        if hudless.is_null() || ui.is_null() {
+            return Err("Missing display layer output".into());
+        }
+        unsafe {
+            gpu.download(&d.targets[1], hudless, width, height, 4)?;
+            gpu.download(&d.targets[4], ui, width, height, 4)
         }
     })
 }

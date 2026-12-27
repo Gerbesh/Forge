@@ -624,6 +624,10 @@ int32_t forge_renderer_display_dx12(uint64_t token, const uint8_t *overlay_bgra,
 /* Diagnostic readback of the application frame before the DXGI copy.
    Excludes any frames synthesized by the external presentation API. */
 int32_t forge_renderer_display_capture(uint64_t token, uint8_t *rgba, uint32_t width, uint32_t height);
+/* Read back the exact two full-window inputs of the latest external display.
+   Provide separate writable RGBA8 planes. UI uses premultiplied alpha. */
+int32_t forge_renderer_display_layers(uint64_t token, uint8_t *hudless, uint8_t *ui,
+        uint32_t width, uint32_t height);
 /* Synchronous display inputs. Distinct full-size buffers for device depth
    (one float/pixel) and previous minus current UV (two binary16/pixel). */
 int32_t forge_renderer_display_geometry(uint64_t token, float *depth, uint16_t *flow,
@@ -737,6 +741,18 @@ int32_t forge_renderer_present_profiled(const ForgeWindowFrame *frame,
         const uint8_t *code, uint32_t length, const uint8_t *foreground, const float params[16],
         const ForgeTemporal *temporal, void *effect, uint32_t vulkan, uint32_t wait_us,
         const ForgeCanvas *canvas, const ForgeFrameObserver *observer, ForgePresentationCost *cost);
+#ifdef _WIN32
+/* As present_profiled for a tracked offscreen DX12 frame, cost optional.
+   Defer the viewport HUD and trailing ui_quads screen sprites to display_dx12.
+   With a filter, defer only the foreground and pass ui_quads=0. The regular
+   offscreen capture intentionally excludes the deferred layer. */
+int32_t forge_renderer_present_display(const ForgeWindowFrame *frame,
+        uint32_t world_width, uint32_t world_height, uint64_t hud_revision,
+        const uint8_t *code, uint32_t length, const uint8_t *foreground, const float params[16],
+        const ForgeTemporal *temporal, void *effect, uint32_t wait_us,
+        const ForgeCanvas *canvas, const ForgeFrameObserver *observer, ForgePresentationCost *cost,
+        uint32_t ui_quads);
+#endif
 /* The canvas includes the surrounding UI. The regular capture still
    reads the viewport alone. token is the submitted motion token or 0. */
 int32_t forge_renderer_capture_canvas(uint8_t *bgra, uint32_t width, uint32_t height, uint64_t token);

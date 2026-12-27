@@ -246,7 +246,7 @@ public sealed partial class FrameRenderer
             LastNativeStatus=NativePassStatus.Disabled;
             var observer=NextPresentationObserver;
             NextPresentationObserver=default;
-            CheckWindow(ProfilePresentation || observer!=default
+            CheckWindow(NextDisplayUiQuads.HasValue || ProfilePresentation || observer!=default
                 ? PresentObserved(&frame,filtered?0:hudRevision,
                     filtered?filter:null,filtered?filterBytes.Length:0,filtered?front:null,filtered?args:null,
                     sample.Current!=0?&sample:null,native.Record!=0?&descriptor.Pass:null,vk?1u:0u,
