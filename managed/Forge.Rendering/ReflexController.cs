@@ -91,7 +91,11 @@ public sealed class ReflexController : IDisposable
     }
 
     /// <summary>Only after a successful window Present. Reports overlap and can lag by several frames.</summary>
-    public bool EndFrame()
+    public bool EndFrame()=>EndFrame(includeInStatistics:true);
+
+    /// <summary>Finish all markers and update driver status. Exclude menus or warm-up
+    /// frames from latency percentiles without stopping pacing or losing earlier samples.</summary>
+    public bool EndFrame(bool includeInStatistics)
     {
         Check();
         if (phase!=Phase.Rendering) throw new InvalidOperationException("Begin rendering first");
@@ -99,6 +103,9 @@ public sealed class ReflexController : IDisposable
         phase=Phase.Idle;
         last=session!.FrameId;
         if (first==0) first=last;
+        // The driver can report this frame again after the host resumes play.
+        // Treat excluded IDs as already seen, even before the first timestamp.
+        if (!includeInStatistics) seen[last%64]=last;
         Frames++;
         return Frames%24==0 || (!Confirmed && Frames<=32) ? Refresh() : true;
     }

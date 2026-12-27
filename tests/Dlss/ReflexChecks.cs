@@ -132,7 +132,12 @@ internal static class ReflexChecks
                             Check(controller.BeginRender(),controller.Reason);
                             r.Submit(w,h,matrix);
                             r.Present(form.Handle,sync:false);
-                            Check(controller.EndFrame(),controller.Reason);
+                            // Only frames 37..108 are game frames. The final menu frames
+                            // can still deliver late GPU timestamps for the last game frames.
+                            Check(controller.EndFrame(includeInStatistics:k is >=37 and <=108),controller.Reason);
+                            if (k==36)
+                                Check(controller.Refresh() && controller.Statistics() is { Frames:24, Samples:0 },
+                                    "Menu samples leaked into the window");
                             if(k==12)
                             {
                                 controller.ResetStatistics();
@@ -141,7 +146,7 @@ internal static class ReflexChecks
                         }
                         Check(controller.Refresh() && controller.Refresh() && controller.Confirmed,"Driver feedback");
                         var sample=controller.Statistics();
-                        Check(sample.Frames==104 && sample.Samples is >=60 and <=104 &&
+                        Check(sample.Frames==104 && sample.Samples is >=60 and <=72 &&
                             sample.Measured==(ulong)sample.Samples && sample.MedianMs>0 &&
                             sample.P95Ms>=sample.MedianMs && sample.P99Ms>=sample.P95Ms,
                             $"Unexpected sample window {sample}");
