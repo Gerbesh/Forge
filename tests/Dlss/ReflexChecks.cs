@@ -26,6 +26,20 @@ internal static class ReflexChecks
         Check(!ReflexSession.TryEnable(r,dll,ReflexMode.On,0,out var session,out string error) &&
             session==null && error.Length>0 && r.NextPresentationObserver==default,"Missing module changed renderer");
         Check(default(ReflexTiming).SimulationToGpuMs==null,"Unmeasured latency must be absent");
+        using var controller=new ReflexController(r,dll);
+        Check(controller.Statistics().MedianMs==null && !controller.Confirmed,"Empty window");
+        Check(!controller.BeginFrame(ReflexMode.On) && !controller.InFrame && controller.Reason.Length!=0,"Missing module");
+        controller.Suspend();
+        r.NextPresentationObserver=new(123,456,7);
+        Check(!controller.BeginFrame(ReflexMode.On) && r.NextPresentationObserver.FrameId==7,"Foreign observer");
+        r.NextPresentationObserver=default;
+        controller.Suspend();
+        r.PresentIntermediates=true;
+        Check(!controller.BeginFrame(ReflexMode.On) && controller.Reason.Contains("single-frame"),"Paired presentation");
+        Reject<ArgumentOutOfRangeException>(()=>controller.BeginFrame(ReflexMode.On,1_000_001));
+        Reject<InvalidOperationException>(()=>controller.BeginRender());
+        controller.Dispose();
+        Reject<ObjectDisposedException>(()=>controller.BeginFrame(ReflexMode.Boost));
         Console.WriteLine("Reflex validation and missing module passed");
     }
 
@@ -91,6 +105,46 @@ internal static class ReflexChecks
                     Reject<ObjectDisposedException>(()=>session.Report());
                     Check(ReflexSession.TryEnable(r,dll,ReflexMode.On,0,out var retry,out _),"Reopen session");
                     retry!.Dispose();
+                    using var controller=new ReflexController(r,dll);
+                    Check(controller.BeginFrame(ReflexMode.On),"Begin abandoned frame");
+                    controller.Suspend();
+                    Check(controller.BeginFrame(ReflexMode.On) && controller.BeginRender(),"Begin abandoned present");
+                    controller.Suspend();
+                    Check(!controller.InFrame && r.NextPresentationObserver==default,"Stale abandoned observer");
+                    var matrix=Matrix4x4.CreateLookAt(new Vector3(7,17,24),focus,Vector3.UnitY) *
+                        Matrix4x4.CreateOrthographic(27,27f*h/w,.1f,150);
+                    foreach(var next in modes)
+                    {
+                        for(int k=0;k<117;k++)
+                        {
+                            Check(controller.BeginFrame(next),controller.Reason);
+                            if(k==0)
+                            {
+                                Check(controller.Frames==0 && !controller.Confirmed,"Previous feedback survived switch");
+                                Reject<InvalidOperationException>(()=>controller.Refresh());
+                            }
+                            Application.DoEvents();
+                            Check(controller.BeginRender(),controller.Reason);
+                            r.Submit(w,h,matrix);
+                            r.Present(form.Handle,sync:false);
+                            Check(controller.EndFrame(),controller.Reason);
+                            if(k==12)
+                            {
+                                controller.ResetStatistics();
+                                Check(controller.Refresh() && controller.Statistics().Samples==0,"Late frame crossed reset");
+                            }
+                        }
+                        Check(controller.Refresh() && controller.Refresh() && controller.Confirmed,"Driver feedback");
+                        var sample=controller.Statistics();
+                        Check(sample.Frames==104 && sample.Samples is >=60 and <=104 &&
+                            sample.Measured==(ulong)sample.Samples && sample.MedianMs>0 &&
+                            sample.P95Ms>=sample.MedianMs && sample.P99Ms>=sample.P95Ms,
+                            $"Unexpected sample window {sample}");
+                    }
+                    Check(controller.Latest is { Frames:351, Markers:2106, Sleeps:351 },"Marker counts");
+                    Check(controller.BeginFrame(ReflexMode.On) && controller.BeginRender() &&
+                        !controller.EndFrame() && !controller.InFrame && r.NextPresentationObserver==default,
+                        "Detect missing present");
                 }
             }
             finally

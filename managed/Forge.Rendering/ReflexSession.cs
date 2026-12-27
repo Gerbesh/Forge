@@ -102,6 +102,7 @@ public sealed unsafe class ReflexSession : IDisposable
     readonly int thread=Environment.CurrentManagedThreadId;
     nint handle;
     ulong id;
+    internal ulong FrameId=>id;
     bool simulating;
 
     ReflexSession(FrameRenderer r, Driver api, Config config)
