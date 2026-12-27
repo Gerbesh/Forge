@@ -38,7 +38,7 @@ internal sealed partial class DirectWindow
         BoardPaints++;
     }
 
-    internal void PresentBoard(UiRect view,bool reuse)
+    internal void PresentBoard(UiRect view,bool reuse,uint gapMicros)
     {
         if (reuse) BoardReuses++;
         else
@@ -48,7 +48,7 @@ internal sealed partial class DirectWindow
             for (int i=0;i<view.Height;i++)
                 background.AsSpan(((view.Y+i)*width+view.X)*4,row).CopyTo(overlay.AsSpan(i*row));
         }
-        Present(view,0,null,0,overlay);
+        Present(view,gapMicros,null,0,overlay);
     }
 
     internal Bitmap PaintSettings(OrderPanel panel,UiRect rect,float scale)
@@ -130,7 +130,9 @@ internal sealed partial class Player
         }
         window.Prepare(World,SceneRect,selected,angle,zoom,motionSample);
         window.Submit();
-        window.PresentBoard(SceneRect,reuse);
+        uint gap=paused || GraphicsOpen || !window.Menu!.Generate ? 0u :
+            (uint)Math.Min(32000,500000/session.Hz/window.MotionSamples);
+        window.PresentBoard(SceneRect,reuse,gap);
         if (Metrics?.Timing==true) Metrics.Render(Stopwatch.GetElapsedTime(start));
         string title=World.Info.Name+window.Title+"   /  Forge";
         if (Text!=title) Text=title;

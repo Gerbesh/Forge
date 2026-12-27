@@ -178,6 +178,69 @@ def exercise(work, executable, save, size, stage, guided, modules, backend):
             time.sleep(.4)
             assert capture("still")["tick"] == paused["tick"]
             key(27, 1)
+        elif stage in ("generate", "restore-fg", "fallback-fg", "vulkan-fg"):
+            expect("DLSS Quality RR")
+            key(114, 61)
+            expect("/   Graphics")
+            current = capture("image")["reconstruction"]
+            status = current["graphics"]["frameGeneration"]
+            v2 = save / "graphics/forge-graphics.v2.json"
+
+            def measure(method, previous):
+                # Resume from the menu, let the train move, then pause via F3.
+                key(27, 1)
+                if previous == 0:
+                    key(32, 57)
+                # Change mode well before the stop at tick 100. The last leg
+                # verifies that turning generation off leaves motion running.
+                time.sleep(.42)
+                key(114, 61)
+                expect("/   Graphics")
+                active = capture(method)["reconstruction"]
+                count = active["intermediates"]
+                assert active["requestedPairs"] >= count > previous and active["actual"] == method and active["generator"], (
+                    method, previous, count, active["requestedPairs"], active["animatedFrames"], active["generationReason"])
+                assert active["pairIntervals"]["count"] == count and active["pairIntervals"]["minimumUs"] > 0
+                assert active["graphics"]["frameGeneration"]["generated"] == count
+                time.sleep(.25)
+                assert capture(method + "-paused")["reconstruction"]["intermediates"] == count
+                return count
+
+            if stage in ("fallback-fg", "vulkan-fg"):
+                assert not status["supported"] and not status["enabled"] and not current["intermediates"]
+                assert current["graphics"]["profile"]["adjustment"] == "FrameGeneration"
+                assert current["graphics"]["profile"]["writes"] == 0
+            elif stage == "generate":
+                assert status["supported"] and not status["enabled"] and not v2.exists(), current
+                click(1230, 575)
+                click(1320, 668)
+                expect("FG 0")
+                wait(v2.exists, timeout=10)
+                assert json.loads(v2.read_bytes())["FrameGeneration"]
+                assert capture("ready")["reconstruction"]["intermediates"] == 0
+                measure("Dlss", 0)
+            else:
+                expect("FG 0")
+                assert current["graphics"]["profile"]["restored"] and status["enabled"]
+                count = measure("Dlss", 0)
+                for x, method, name in [(1250, "Fsr", "FSR Quality"), (1360, "Xess", "XeSS Quality")]:
+                    click(x, 352)
+                    click(1320, 668)
+                    expect(name)
+                    expect("FG " + str(count))
+                    count = measure(method, count)
+                before = capture("before-disable")
+                click(1230, 575)
+                click(1320, 668)
+                wait(lambda: not json.loads(v2.read_bytes())["FrameGeneration"], timeout=10)
+                key(27, 1)
+                time.sleep(.6)
+                after = capture("disabled")
+                off = after["reconstruction"]
+                assert after["tick"] > before["tick"] and off["animatedFrames"] > before["reconstruction"]["animatedFrames"]
+                assert off["requestedPairs"] == before["reconstruction"]["requestedPairs"]
+                assert not off["generationRequested"] and off["intermediates"] == count
+                assert off["actual"] == "Xess" and not off["generator"]
         elif stage.startswith("missing"):
             expect("/   TAA ")
             key(114, 61)
@@ -215,12 +278,34 @@ def exercise(work, executable, save, size, stage, guided, modules, backend):
         assert (save / "play.json").exists()
 
 
-def run(work, guided, modules, dxc, vulkan):
+def run(work, guided, modules, dxc, vulkan, generation):
     exe, save = package(work, guided, modules, dxc, vulkan)
     if guided or vulkan:
         os.environ.pop("WGPU_BACKEND", None)
     backend = "Dx12" if guided else "Vulkan" if vulkan else None
     exercise(work, exe, save, "1920x1080", "first", guided or vulkan, modules, backend)
+    if generation:
+        old = save / "graphics/forge-graphics.v1.json"
+        original = old.read_bytes()
+        exercise(work, exe, save, "1920x1080", "generate", True, modules, "Dx12")
+        profile = save / "graphics/forge-graphics.v2.json"
+        preferred = profile.read_bytes()
+        if vulkan:
+            os.environ["WGPU_BACKEND"] = "vulkan"
+            exercise(work, exe, save, "2560x1440", "vulkan-fg", True, modules, "Vulkan")
+            assert profile.read_bytes() == preferred
+        os.environ["WGPU_BACKEND"] = "dx12"
+        plugin = exe.parent / "runtimes/graphics/fsr/ForgeFsr.dll"
+        data = plugin.read_bytes()
+        try:
+            plugin.write_bytes(data + b"changed")
+            exercise(work, exe, save, "1920x1080", "fallback-fg", True, modules, "Dx12")
+            assert profile.read_bytes() == preferred
+        finally:
+            plugin.write_bytes(data)
+        exercise(work, exe, save, "2560x1440", "restore-fg", True, modules, "Dx12")
+        assert old.read_bytes() == original
+        return
     for api, provider in [("Dx12", "dlss"), ("Vulkan", "vulkan-dlss")]:
         if not (guided if api == "Dx12" else vulkan):
             continue
@@ -249,9 +334,12 @@ if __name__ == "__main__":
     parser.add_argument("--guided", type=Path)
     parser.add_argument("--vulkan-guided", type=Path)
     parser.add_argument("--modules", type=Path)
+    parser.add_argument("--generation", action="store_true")
     parser.add_argument("--dxc-dir", type=Path)
     parser.add_argument("--output", type=Path)
     a = parser.parse_args()
+    if a.generation and not a.modules:
+        parser.error("--generation requires --modules with FSR interpolation")
     if a.modules and not a.guided:
         parser.error("--modules also needs --guided for the DLSS to FSR switch")
     if not __debug__ or os.name != "nt":
@@ -263,4 +351,4 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="Forge Windows ") as temp:
         run(a.output.resolve() if a.output else Path(temp), a.guided.resolve() if a.guided else None,
             a.modules.resolve() if a.modules else None, a.dxc_dir.resolve() if a.dxc_dir else None,
-            a.vulkan_guided.resolve() if a.vulkan_guided else None)
+            a.vulkan_guided.resolve() if a.vulkan_guided else None, a.generation)

@@ -32,6 +32,33 @@ internal sealed class GraphicsMenu : IDisposable
     }
     readonly bool rays=FrameRenderer.SupportsRayShadows;
     bool lightingTab, editing;
+    readonly bool pairedWindow;
+    bool generation,waiting,attached;
+    int generated;
+    internal bool Generate { get; private set; }
+    internal int Generated=>generated;
+
+    internal bool CanGenerate(ReconstructionSettings mode)=>pairedWindow &&
+        catalog?.SupportsFrameGeneration(mode,adaptive:!fixedResolution)==true;
+
+    internal void SetGeneration(bool enabled)
+    {
+        if (Generate==enabled) return;
+        Generate=enabled;
+        waiting=enabled;
+        attached=false;
+        generated=0;
+        dirty=true;
+    }
+
+    internal void GenerationState(bool preparing,bool ready,bool presented)
+    {
+        if (!Generate) return;
+        if (presented) generated++;
+        if (preparing!=waiting || ready!=attached || presented) dirty=true;
+        waiting=preparing;
+        attached=ready;
+    }
     internal GraphicsProfileSlot? Profile { get; }
     RayLightingSettings lighting, appliedLighting;
     string T(string en,string russian)=>ru ? russian : en;
@@ -67,6 +94,8 @@ internal sealed class GraphicsMenu : IDisposable
         ru=language=="ru";
         this.hasReflectors=hasReflectors;
         fixedResolution=!args.Has("gpu-budget-ms");
+        pairedWindow=FrameRenderer.Backend==GraphicsBackend.Dx12 && args.Get("vsync")!="off" &&
+            !args.Has("reflex") && args.Get("render-ahead") is null or "auto";
         inspectGuides=hasReflectors && Modules.HasDlss;
         if (args.Get("graphics-profile") is string directory) Profile=new(directory);
     }
@@ -92,11 +121,12 @@ internal sealed class GraphicsMenu : IDisposable
         if (result.OutputWidth==view.Width && result.OutputHeight==view.Height)
         {
             catalog=result;
-            restore=Profile?.Restore(result,rays,hasReflectors);
+            restore=Profile?.Restore(result,rays,hasReflectors,CanGenerate);
             if (Visible && !editing && restore is { } saved)
             {
                 choice=saved.Mode;
                 lighting=saved.Light;
+                generation=saved.FrameGeneration;
             }
         }
         else Start(view);
@@ -146,6 +176,7 @@ internal sealed class GraphicsMenu : IDisposable
         Visible=!Visible;
         choice=requested;
         appliedLighting=lighting=light;
+        generation=Generate;
         lightingTab=editing=false;
         Focus="method"+choice.Method;
         Layout=null;
@@ -163,7 +194,7 @@ internal sealed class GraphicsMenu : IDisposable
         if (action=="apply")
         {
             if (!Supports(choice) || Profile!=null && Checking) return null;
-            var selected=new GraphicsProfile(choice,lighting);
+            var selected=new GraphicsProfile(choice,lighting) { FrameGeneration=generation && CanGenerate(choice) };
             Profile?.Request(selected);
             editing=false;
             dirty=true;
@@ -195,8 +226,11 @@ internal sealed class GraphicsMenu : IDisposable
             lighting=lighting with { Reflections=action=="mirror" };
             if (!lighting.Reflections) choice=choice with { RayReconstruction=false };
         }
+        else if (action=="generation" && CanGenerate(choice))
+            generation=!generation;
         else if (action is "plain" or "guided")
             choice=choice with { RayReconstruction=action=="guided" };
+        if (!CanGenerate(choice)) generation=false;
         // SDL can deliver selection and Apply together before the next paint.
         // Refresh hit bounds and focus order now, leaving GPU composition batched.
         Build(new UiRect(0,0,Layout.Width,Layout.Height),Layout.Scale);
@@ -324,15 +358,29 @@ internal sealed class GraphicsMenu : IDisposable
                 Text("hint",notice ?? hint,0,14,notice!=null ? "#FFD092" : pale) with { Wrap=true }
             ];
         }
+        bool canGenerate=CanGenerate(choice);
+        bool showGeneration=canGenerate || Generate;
+        string frameInfo=waiting ? T("Preparing FSR…","Подготовка FSR…") :
+            !attached ? T("Frame generation unavailable","Генерация недоступна") :
+            generated==0 ? T("Waiting for motion","Ожидание движения") :
+            T("Extra frames","Добавлено кадров")+"   "+generated;
+        if (generation && canGenerate)
+            info=Generate && choice==display.Mode ? frameInfo : T("Requires VSync","Требуется VSync");
         UiNode[] PicturePage()=>[
             Text("method",T("Reconstruction","Сглаживание и масштаб"),23,16,"#EAF3F6",true),
             Row("builtin",Mode(ReconstructionMethod.Taa),Mode(ReconstructionMethod.Off)),
             Row("vendor",Mode(ReconstructionMethod.Dlss),Mode(ReconstructionMethod.Fsr),Mode(ReconstructionMethod.Xess)),
             Text("quality",T("Quality","Качество"),23,16,"#EAF3F6",true),
             presetGrid(),
+            .. (showGeneration ? new[]{Row("generationRow",
+                Option("generation",T("FSR Frame Generation","Генерация кадров FSR")+"   ·   "+
+                    (generation ? T("On","Вкл.") : T("Off","Выкл.")),generation,canGenerate))}
+                : Array.Empty<UiNode>()),
             Text("info",notice ?? info,30,15,Checking || notice!=null ? "#FFD092" : pale)
         ];
-        bool changed=choice!=display.Mode || lighting!=appliedLighting || Profile?.Changed(new(choice,lighting))==true;
+        var candidate=new GraphicsProfile(choice,lighting) { FrameGeneration=generation && canGenerate };
+        bool changed=choice!=display.Mode || lighting!=appliedLighting || candidate.FrameGeneration!=Generate ||
+            Profile?.Changed(candidate)==true;
         bool canApply=(changed || fallback && !display.Loading) && Supports(choice) && (Profile==null || !Checking);
         var root=new UiNode("graphics","column") { PadX=17,PadY=17,Gap=10,Fill=ink,Radius=10,
             Children=[
@@ -351,12 +399,13 @@ internal sealed class GraphicsMenu : IDisposable
         if (!Layout.Focus.Contains(Focus)) Focus=Layout.Focus.First();
     }
 
-    internal object Report()=>new {backend=FrameRenderer.Backend.ToString(),checks,edits,checking=Checking,profile=Profile?.Report(),width=catalog?.OutputWidth,
+    internal object Report(ReconstructionSettings current)=>new {backend=FrameRenderer.Backend.ToString(),checks,edits,checking=Checking,profile=Profile?.Report(),width=catalog?.OutputWidth,
         height=catalog?.OutputHeight,rays,hasReflectors,fixedResolution,
+        frameGeneration=new { supported=CanGenerate(current),enabled=Generate,waiting,attached,generated },
         guided=catalog?.Options.Where(o=>o.Settings.RayReconstruction).Select(o=>new {
-            preset=o.Settings.Preset.ToString(),state=o.Availability.ToString(),o.Reason}),
+            preset=o.Settings.Preset.ToString(),state=o.Availability.ToString(),generation=CanGenerate(o.Settings),o.Reason}),
         options=catalog?.Options.Where(o=>!o.Settings.RayReconstruction).Select(o=>new {method=o.Settings.Method.ToString(),
-            preset=o.Settings.Preset.ToString(),state=o.Availability.ToString(),o.RenderWidth,o.RenderHeight,o.Reason})};
+            preset=o.Settings.Preset.ToString(),state=o.Availability.ToString(),generation=CanGenerate(o.Settings),o.RenderWidth,o.RenderHeight,o.Reason})};
 
     public void Dispose()
     {

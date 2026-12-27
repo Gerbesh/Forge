@@ -31,7 +31,7 @@ internal sealed class GraphicsProfileSlot
         pending=null;
     }
 
-    internal GraphicsProfile? Restore(ReconstructionCatalog catalog,bool rays,bool reflectors)
+    internal GraphicsProfile? Restore(ReconstructionCatalog catalog,bool rays,bool reflectors,Func<ReconstructionSettings,bool> canGenerate)
     {
         var result=reading.GetAwaiter().GetResult();
         loaded=result.Status;
@@ -39,6 +39,8 @@ internal sealed class GraphicsProfileSlot
         saved=result.Value;
         if (skipped) return null;
         var current=result.Value.Resolve(catalog,rays,reflectors);
+        if (current.FrameGeneration && !canGenerate(current.Mode))
+            current=current with { FrameGeneration=false };
         restored=true;
         var original=result.Value;
         adjusted=current!=original;
@@ -46,7 +48,8 @@ internal sealed class GraphicsProfileSlot
             current.Mode.Preset!=original.Mode.Preset ? "Preset" :
             !rays && current.Light!=original.Light ? "Rays" :
             current.Light.Reflections!=original.Light.Reflections ? "Reflections" :
-            current.Mode.RayReconstruction!=original.Mode.RayReconstruction ? "RayReconstruction" : null;
+            current.Mode.RayReconstruction!=original.Mode.RayReconstruction ? "RayReconstruction" :
+            current.FrameGeneration!=original.FrameGeneration ? "FrameGeneration" : null;
         return current;
     }
 
@@ -106,6 +109,7 @@ internal sealed class GraphicsProfileSlot
             return adjustment switch {
                 "Method"=>method+(ru ? " недоступен, включён TAA" : " unavailable, using TAA"),
                 "Preset"=>ru ? "Выбран другой уровень качества" : "Using a different preset",
+                "FrameGeneration"=>ru ? "Генерация кадров недоступна" : "Frame generation unavailable",
                 "Rays"=>ru ? "Трассировка недоступна" : "Ray tracing unavailable",
                 "Reflections"=>ru ? "В сцене нет отражений" : "No reflectors in this scene",
                 _=>ru ? "Ray Reconstruction недоступен" : "Ray Reconstruction unavailable"
@@ -121,7 +125,7 @@ internal sealed class GraphicsProfileSlot
         Poll(wait:true);
         return new { load=loaded?.ToString(),restored,adjusted,adjustment,skipped,writes,failed,
             pending=pending!=null,method=saved?.Mode.Method.ToString(),preset=saved?.Mode.Preset.ToString(),
-            guided=saved?.Mode.RayReconstruction };
+            guided=saved?.Mode.RayReconstruction,frameGeneration=saved?.FrameGeneration };
     }
 
     internal void Close()

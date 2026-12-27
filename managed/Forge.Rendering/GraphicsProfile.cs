@@ -12,7 +12,11 @@ public enum GraphicsProfileStatus { Missing, Loaded, Invalid, Unavailable }
 /// from preferences. Resolve against a fresh catalog on every device.</summary>
 public readonly record struct GraphicsProfile(ReconstructionSettings Mode, RayLightingSettings Light)
 {
-    public bool IsValid => Mode.IsValid && Enum.IsDefined(Light.Shadows) &&
+    /// <summary>Request AMD FSR frame generation for this reconstruction mode.</summary>
+    public bool FrameGeneration { get; init; }
+
+    public bool IsValid => (!FrameGeneration || Mode.Method is ReconstructionMethod.Fsr or
+        ReconstructionMethod.Dlss or ReconstructionMethod.Xess) && Mode.IsValid && Enum.IsDefined(Light.Shadows) &&
         (!Mode.RayReconstruction || Light.Reflections);
 
     // Keep the original API callable. Input scaling now follows the session range.
@@ -26,23 +30,29 @@ public readonly record struct GraphicsProfile(ReconstructionSettings Mode, RayLi
     {
         if (!IsValid) throw new InvalidOperationException("Invalid graphics preferences");
         var light=rayTracing ? Light with { Reflections=Light.Reflections && hasReflectors } : default;
+        bool generate=FrameGeneration;
+        GraphicsProfile Effective(ReconstructionSettings setting)=>new(setting,light) {
+            FrameGeneration=generate && catalog.SupportsFrameGeneration(setting)
+        };
         var mode=Mode;
         if (mode.RayReconstruction && (!light.Reflections || !catalog.Supports(mode)))
             mode=mode with { RayReconstruction=false };
-        if (catalog.Supports(mode)) return new(mode,light);
+        if (catalog.Supports(mode)) return Effective(mode);
         var quality=new ReconstructionSettings(mode.Method,ReconstructionPreset.Quality);
-        if (catalog.Supports(quality)) return new(quality,light);
+        if (catalog.Supports(quality)) return Effective(quality);
         foreach (var option in catalog.Options)
             if (option.Available && option.Settings.Method==mode.Method && !option.Settings.RayReconstruction)
-                return new(option.Settings,light);
+                return Effective(option.Settings);
         return new(new(ReconstructionMethod.Taa),light);
     }
 
     // Version the filename so an older executable never replaces newer preferences.
-    const string FileName="forge-graphics.v1.json";
+    const string LegacyFile="forge-graphics.v1.json";
+    const string GenerationFile="forge-graphics.v2.json";
     const int MaxBytes=4096;
     sealed record Data(ReconstructionMethod Method, ReconstructionPreset Preset, bool RayReconstruction,
-        RayShadowMode Shadows, bool Ambient, bool Indirect, bool Reflections);
+        RayShadowMode Shadows, bool Ambient, bool Indirect, bool Reflections,
+        [property: JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] bool? FrameGeneration=null);
     static readonly JsonSerializerOptions json=new() {
         RespectRequiredConstructorParameters=true, AllowDuplicateProperties=false,
         UnmappedMemberHandling=JsonUnmappedMemberHandling.Disallow,
@@ -57,16 +67,21 @@ public readonly record struct GraphicsProfile(ReconstructionSettings Mode, RayLi
         value=default;
         try
         {
-            using var stream=new FileStream(Path.Combine(directory,FileName),FileMode.Open,FileAccess.Read,
+            FileStream Open(string file)=>new(Path.Combine(directory,file),FileMode.Open,FileAccess.Read,
                 FileShare.Read | FileShare.Delete);
+            FileStream source;
+            bool legacy=false;
+            try { source=Open(GenerationFile); }
+            catch (FileNotFoundException) { source=Open(LegacyFile); legacy=true; }
+            using var stream=source;
             long length=stream.Length;
             if (length is not (>0 and <=MaxBytes)) return GraphicsProfileStatus.Invalid;
             var bytes=new byte[(int)length];
             stream.ReadExactly(bytes);
             var data=JsonSerializer.Deserialize<Data>(bytes,json);
-            if (data==null) return GraphicsProfileStatus.Invalid;
+            if (data==null || data.FrameGeneration.HasValue==legacy) return GraphicsProfileStatus.Invalid;
             var profile=new GraphicsProfile(new(data.Method,data.Preset) { RayReconstruction=data.RayReconstruction },
-                new(data.Shadows,data.Ambient,data.Indirect,data.Reflections));
+                new(data.Shadows,data.Ambient,data.Indirect,data.Reflections)) { FrameGeneration=data.FrameGeneration==true };
             if (!profile.IsValid) return GraphicsProfileStatus.Invalid;
             value=profile;
             return GraphicsProfileStatus.Loaded;
@@ -87,9 +102,14 @@ public readonly record struct GraphicsProfile(ReconstructionSettings Mode, RayLi
         string? temp=null;
         try
         {
-            string path=Path.Combine(Directory.CreateDirectory(directory).FullName,FileName);
+            string root=Directory.CreateDirectory(directory).FullName;
+            // Keep writing the original format until the first opt-in. A downgrade
+            // can still open the old settings without discarding the new choice.
+            string path=Path.Combine(root,GenerationFile);
+            bool v2=FrameGeneration || File.Exists(path);
+            if (!v2) path=Path.Combine(root,LegacyFile);
             var data=new Data(Mode.Method,Mode.Preset,Mode.RayReconstruction,Light.Shadows,
-                Light.Ambient,Light.Indirect,Light.Reflections);
+                Light.Ambient,Light.Indirect,Light.Reflections,v2 ? FrameGeneration : null);
             string candidate=path+"."+Guid.NewGuid().ToString("N")+".tmp";
             using (var stream=new FileStream(candidate,FileMode.CreateNew,FileAccess.Write,FileShare.None))
             {

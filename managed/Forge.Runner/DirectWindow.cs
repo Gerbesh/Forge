@@ -42,11 +42,13 @@ internal sealed partial class DirectWindow : IDisposable
             r.Reflectors=useReflections ? coatings : default;
             Invalidate();
         }
+        Menu!.SetGeneration(selected.FrameGeneration && Menu.CanGenerate(selected.Mode));
         SelectMode(selected.Mode);
     }
 
     void SelectMode(ReconstructionSettings setting)
     {
+        if (Menu is { Generate:true } && !Menu.CanGenerate(setting)) Menu.SetGeneration(false);
         rayReconstruction=setting.RayReconstruction;
         if (requested==setting && (control.Preparing || control.Active==setting.Method)) return;
         requested=setting;
@@ -108,13 +110,14 @@ internal sealed partial class DirectWindow : IDisposable
     long movedVertices;
     int animatedFrames;
     Matrix4x4 projection,viewMatrix;
-    int intermediates, pacedPairs, scaledPairs, transitionPairs;
+    int intermediates, requestedPairs, pacedPairs, scaledPairs, transitionPairs;
     bool scaleTransition;
     ulong pairMicros;
     uint minPair=uint.MaxValue,maxPair;
     bool moving;
     string? generator;
     FsrCamera camera;
+    float frameMs;
 
     internal DirectWindow(nint window,Args args,StudioDesign design,StreamlineOutput? stream,
         Func<GraphicsBackend,ReconstructionModules>? resolveModules=null)
@@ -406,6 +409,14 @@ internal sealed partial class DirectWindow : IDisposable
         int priorScale=budget?.Percent ?? 100;
         (sourceWidth,sourceHeight)=budget?.Begin(control) ?? (control.RenderWidth,control.RenderHeight);
         scaleTransition=budget!=null && budget.Percent!=priorScale;
+        if (Menu!=null)
+        {
+            control.UpdateFrameGeneration(Menu.Generate ? Menu.Modules : null);
+            if (!Menu.Generate) generator=null;
+            else if (control.Active!=ReconstructionMethod.Fsr) generator=control.InterpolationProvider;
+            else if (r.Dx12Effect.SupportsPairs) generator??=control.InterpolationProvider;
+            else generator=null;
+        }
         var shot=game.Info.Camera;
         float fraction=sample/(float)MotionSamples;
         if (sample!=0) shot=((ISampledScene)game).SampleCamera(shot,fraction);
@@ -448,9 +459,10 @@ internal sealed partial class DirectWindow : IDisposable
         long now=Stopwatch.GetTimestamp();
         float ms=lastTime==0?1000f/60:(float)Stopwatch.GetElapsedTime(lastTime,now).TotalMilliseconds;
         lastTime=now;
-        if (moving && generator!=null)
-            control.SetWindowFrame(camera,viewMatrix,Math.Max(ms,.001f));
-        else control.SetFrame(camera,Math.Max(ms,.001f));
+        frameMs=Math.Max(ms,.001f);
+        if (Menu==null && moving && generator!=null)
+            control.SetWindowFrame(camera,viewMatrix,frameMs);
+        else if (Menu?.Generate!=true) control.SetFrame(camera,frameMs);
         if (mesh is { } geometry)
         {
             var shot=prior.Shot;
@@ -494,7 +506,7 @@ internal sealed partial class DirectWindow : IDisposable
         gpuRequests++;
     }
 
-    internal bool Settling=>outstanding>0 || (latency!=null &&
+    internal bool Settling=>outstanding>0 || control.GenerationPreparing || (latency!=null &&
         (desired!=latency.Active || (!latency.Confirmed && latency.Frames<MaxConfirmationFrames)));
 
     internal string MenuKey { get; init; }="F2";
@@ -508,6 +520,13 @@ internal sealed partial class DirectWindow : IDisposable
             long start=Stopwatch.GetTimestamp();
             Measure(trace,ticket);
             poll=Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+        }
+        if (Menu!=null)
+        {
+            // Menus, pause, camera cuts and static poses never generate a swap.
+            r.PresentIntermediates=Menu.Generate && gapMicros!=0 && !Menu.Visible && moving;
+            if (Menu.Generate && control.TrySetWindowFrame(camera,viewMatrix,frameMs,handle,sync))
+                requestedPairs++;
         }
         r.PairIntervalMicros=gapMicros;
         bool external=stream?.Live!=null;
@@ -536,12 +555,14 @@ internal sealed partial class DirectWindow : IDisposable
             }
         }
         var result=control.LastFrame!.Value;
-        if (!control.Preparing && Menu?.Profile is { NeedsConfirmation:true } slot)
+        Menu?.GenerationState(control.Preparing || control.GenerationPreparing,generator!=null,r.LastIntermediatePresented);
+        if (!control.Preparing && !control.GenerationPreparing && Menu?.Profile is { NeedsConfirmation:true } slot)
         {
             bool builtIn=requested.Method is ReconstructionMethod.Taa or ReconstructionMethod.Off;
             bool appliedMode=result.Actual==requested.Method &&
                 (builtIn || result.Status==NativePassStatus.Applied && r.UsesRayGuides==requested.RayReconstruction);
-            slot.Confirm(new(requested,Lighting),appliedMode &&
+            slot.Confirm(new(requested,Lighting) { FrameGeneration=Menu.Generate },
+                appliedMode && (!Menu.Generate || generator!=null) &&
                 Lighting==new RayLightingSettings(activeRays,rayAmbientActive,rayIndirectActive,reflectionsActive));
         }
         if (result.Actual!=requested.Method && pendingTiming==ticket) pendingScale=0;
@@ -584,7 +605,10 @@ internal sealed partial class DirectWindow : IDisposable
         if (Menu!=null)
             Title+=Menu.Checking ? "   /   Checking GPU" : Menu.Visible ? "   /   Graphics" : "   /   "+MenuKey;
         if (stream!=null) Title+="   /   "+stream.Title;
-        if (r.PresentIntermediates && requested.Method==ReconstructionMethod.Fsr)
+        if (Menu?.Generate==true)
+            Title+=control.Preparing || control.GenerationPreparing ? "   /   FG loading" :
+                generator==null ? "   /   FG unavailable" : "   /   FG "+Menu.Generated;
+        else if (r.PresentIntermediates && requested.Method==ReconstructionMethod.Fsr)
             Title+=generator==null ? "   /   FG unavailable" : "   /   FG "+intermediates;
     }
 
@@ -606,13 +630,14 @@ internal sealed partial class DirectWindow : IDisposable
         rayReconstructionRequested=requested.RayReconstruction, guidedFrames,
         rayReconstructionActive=r.UsesRayGuides && control.LastFrame?.Status==NativePassStatus.Applied,
         rayShadowsRequested=r.RayShadows.ToString(), rayShadowsActive=activeRays.ToString(),
-        graphics=Menu?.Report(),backgroundReconstruction=control.BackgroundReconstruction,
+        graphics=Menu?.Report(requested),backgroundReconstruction=control.BackgroundReconstruction,
         preparing=control.Preparing,backgroundDlss=control.BackgroundDlss, preparingFrames, preparingDlss=control.PreparingDlss,
         renderAhead, queueLimitedFrames, queueWaits, queueEvents, longestPumpMs,
         timings=new { firstConfigureMs, maxReconfigureMs, maxDlssPollMs, firstAppliedMs, gpuRequests, gpuResolved },
         motionSamples=MotionSamples, fractionalFrames, betweenSteps,
-        generationRequested=r.PresentIntermediates || stream?.Wanted==true,streamline=stream?.Report(),
-        generator,intermediates,scaledPairs,transitionPairs,
+        generationRequested=(Menu?.Generate ?? r.PresentIntermediates) || stream?.Wanted==true,
+        generationReason=control.GenerationReason,streamline=stream?.Report(),
+        generator,intermediates,requestedPairs,scaledPairs,transitionPairs,
         pairIntervals= pacedPairs==0 ? null : new {
             count=pacedPairs,minimumUs=minPair,meanUs=(double)pairMicros/pacedPairs,maximumUs=maxPair
         },

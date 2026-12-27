@@ -212,6 +212,16 @@ internal static class ReconstructionPolicy
                 Expect(GraphicsProfile.Read(dir,out _)==GraphicsProfileStatus.Invalid);
             }
             Expect(guided.TrySave(dir) && File.ReadAllText(file)==valid);
+            var pair=guided with { FrameGeneration=true };
+            Expect(!(pair with { Mode=taa }).TrySave(dir));
+            Expect(pair.TrySave(dir) && File.ReadAllText(file)==valid);
+            Expect(GraphicsProfile.Read(dir,out var paired)==GraphicsProfileStatus.Loaded && paired==pair);
+            Expect(paired.Resolve(catalog,true,true)==new GraphicsProfile(taa,light));
+            string v2=Directory.GetFiles(dir).Single(f=>f!=file);
+            File.WriteAllText(v2,valid);
+            Expect(GraphicsProfile.Read(dir,out _)==GraphicsProfileStatus.Invalid);
+            Expect(new GraphicsProfile(taa,light).TrySave(dir) && File.ReadAllText(file)==valid);
+            Expect(GraphicsProfile.Read(dir,out var disabled)==GraphicsProfileStatus.Loaded && disabled==new GraphicsProfile(taa,light));
         }
         finally
         {
