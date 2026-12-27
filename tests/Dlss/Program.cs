@@ -33,6 +33,9 @@ bool guided = args.Contains("--ray-reconstruction");
 if (guided && args.Any(a=>a is "--fsr" or "--xess" or "--reflection-pairs" or "--switch" or "--lifecycle" or "--dynamic" or "--pressure"))
     throw new ArgumentException("Ray reconstruction requires the DLSS module and a fixed preset or the full preset sweep");
 args=args.Where(a=>a!="--ray-reconstruction").ToArray();
+bool indirectPairs=args.Contains("--indirect-pairs");
+bool indirect=indirectPairs || args.Contains("--ray-gi");
+args=args.Where(a=>a!="--indirect-pairs" && a!="--ray-gi").ToArray();
 bool ambientPairs=args.Contains("--ambient-pairs");
 bool ambient=ambientPairs || args.Contains("--ray-ao");
 args=args.Where(a=>a!="--ambient-pairs" && a!="--ray-ao").ToArray();
@@ -49,8 +52,8 @@ if (intel && amd) throw new ArgumentException("Choose one module");
 bool visual = args.Contains("--visual");
 args = args.Where(a=>a!="--xess" && a!="--fsr" && a!="--visual").ToArray();
 if (args.Length is not (3 or 4) || !int.TryParse(args[2], out var h) || h is not (1080 or 1440))
-    throw new ArgumentException("Expected module path, fresh output directory, 1080 or 1440, optional mode, --pressure, --switch, --dynamic, --lifecycle or --interpolation (FSR only), optional --xess or --fsr, --rays, --ray-pairs, --reflections, --reflection-pairs, --ray-ao, --ambient-pairs, --night and --visual");
-if(new[]{pairs,mirrorPairs,ambientPairs}.Count(p=>p)>1 || ((pairs || mirrorPairs || ambientPairs) && (visual || args.Length!=4 || args[3].StartsWith("--"))))
+    throw new ArgumentException("Expected module path, fresh output directory, 1080 or 1440, optional mode, --pressure, --switch, --dynamic, --lifecycle or --interpolation (FSR only), optional --xess or --fsr, --rays, --ray-pairs, --reflections, --reflection-pairs, --ray-ao, --ambient-pairs, --ray-gi, --indirect-pairs, --night and --visual");
+if(new[]{pairs,mirrorPairs,ambientPairs,indirectPairs}.Count(p=>p)>1 || ((pairs || mirrorPairs || ambientPairs || indirectPairs) && (visual || args.Length!=4 || args[3].StartsWith("--"))))
     throw new ArgumentException("Choose one pair comparison and one reconstruction mode, without --visual");
 var module = Path.GetFullPath(args[0]);
 string output = Path.GetFullPath(args[1]);
@@ -71,6 +74,7 @@ void ShadowMode(bool enabled)
 }
 ShadowMode(rays);
 if (ambient) r.RayAmbient=new(.85f);
+if (indirect) r.RayIndirect=new(2.4f,.75f);
 Reflector[] water = mirrors ? JsonSerializer.Deserialize<Reflector[]>(
     File.ReadAllText(root + "/materials/reflections.json"),JsonSerializerOptions.Web)! : [];
 r.Reflectors=water;
@@ -195,7 +199,7 @@ try
     session.Dispose();
     Require(!r.TemporalReconstruction && r.Dx12Effect.Record==0, "Effect leaked after shutdown");
     File.WriteAllText(Path.Combine(output,"report.json"),
-        JsonSerializer.Serialize(new { device=FrameRenderer.Device, provider, w,h, rays, night, mirrors, ambient, reports }, new JsonSerializerOptions{WriteIndented=true}));
+        JsonSerializer.Serialize(new { device=FrameRenderer.Device, provider, w,h, rays, night, mirrors, ambient, indirect, reports }, new JsonSerializerOptions{WriteIndented=true}));
 }
 finally { session?.Dispose(); FrameRenderer.Shutdown(); }
 
@@ -413,6 +417,7 @@ void Run(string? mode, bool reversed=false)
             r.Submit(sw,sh,Camera(angle));
             if(rays) Require(FrameRenderer.ActiveRayShadows==r.RayShadows &&
                 FrameRenderer.ActiveRayPointShadows==r.RayPointShadows,"Unexpected shadow mode");
+            Require(FrameRenderer.ActiveRayIndirect==(r.RayIndirect.Radius>0),"Unexpected indirect mode");
             Require(FrameRenderer.ActiveRayAmbient==(r.RayAmbient.Radius>0),"Unexpected ambient mode");
             if(mirrors) Require(FrameRenderer.ActiveRayReflections==!r.Reflectors.IsEmpty,"Unexpected reflection mode");
             bool timed = !capture && r.TryRequestTiming(91);
@@ -490,11 +495,12 @@ void Run(string? mode, bool reversed=false)
         var runs = new List<object>();
         // Interleave on one device to separate the shadow cost from GPU boost,
         // driver startup and the cost of loading a reconstruction runtime.
-        if(pairs || mirrorPairs || ambientPairs)
+        if(pairs || mirrorPairs || ambientPairs || indirectPairs)
         {
             foreach(bool enable in new[]{ false,true, true,false, false,true })
             {
-                if(ambientPairs) r.RayAmbient=enable ? new(.85f) : default;
+                if(indirectPairs) r.RayIndirect=enable ? new(2.4f,.75f) : default;
+                else if(ambientPairs) r.RayAmbient=enable ? new(.85f) : default;
                 else if(mirrorPairs) r.Reflectors=enable ? water : default;
                 else ShadowMode(enable);
                 r.ResetMotionHistory();
@@ -507,8 +513,8 @@ void Run(string? mode, bool reversed=false)
                 screen.RemoveRange(startIndex,count);
                 double ms=samples.Order().ElementAt(count/2);
                 runs.Add(new { rays=pairs ? enable : rays, reflections=mirrorPairs ? enable : mirrors, ambient=ambientPairs ? enable : ambient,
-                    medianGpuMs=ms, gpuMs=samples });
-                Console.WriteLine($"{name} {(ambientPairs ? "ambient" : mirrorPairs ? "reflections" : "rays")}={enable} {count} frames, median GPU {ms:F3} ms");
+                    indirect=indirectPairs ? enable : indirect, medianGpuMs=ms, gpuMs=samples });
+                Console.WriteLine($"{name} {(indirectPairs ? "indirect" : ambientPairs ? "ambient" : mirrorPairs ? "reflections" : "rays")}={enable} {count} frames, median GPU {ms:F3} ms");
             }
         }
         var report = new { name,sw,sh,phases, startupMs, staticChange, runs, evaluations=session?.Statistics.Evaluations,

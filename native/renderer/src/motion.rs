@@ -71,6 +71,7 @@ fn guided_reflection_reports_primary_material_and_world_hit() {
                 sun: Vec3::Y,
                 lamps: &[],
                 ambient: [0.; 2],
+                indirect: [0.; 2],
                 mirrors: &[[7, 0.5f32.to_bits(), 0.03125f32.to_bits(), 0]],
             },
             [std::ptr::null_mut(); 5],

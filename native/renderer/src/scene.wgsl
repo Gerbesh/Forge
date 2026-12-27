@@ -17,6 +17,7 @@ struct Scene {
     rows: array<vec4u, 256>,
     filters: vec4u,
     mirrors: array<vec4u, 64>,
+    indirect: vec4f,
 };
 @group(0) @binding(0) var<uniform> scene: Scene;
 struct RigidTransform {
@@ -217,8 +218,9 @@ fn illuminate(p: Interpolated, n: vec3f, unlit: bool) -> Captured {
     // The lower half is reserved for unlit pixels (see contact in composite).
     out.normal.a = 0.5 + 0.5 * vis;
     var local_ambient = 1.;
+    var indirect = vec3f(0.);
     // FORGE_RAY_AMBIENT
-    let diffuse = irradiance(p,n,ndl,vis,false,local_ambient);
+    let diffuse = irradiance(p,n,ndl,vis,false,local_ambient) + indirect;
     if (scene.eye.w == 4.) {
         out.color = vec4f(diffuse * scene.ambient_rgb_exposure.w, 1.);
         return out;

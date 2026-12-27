@@ -21,6 +21,24 @@ fn hit_vertex(index: u32, moving: bool) -> vec4u {
     return fixed_hits[index];
 }
 
+struct MaterialHit { tint: vec3f, normal: vec3f }
+
+fn hit_material(instance: u32, primitive: u32, uv: vec2f) -> MaterialHit {
+    let moving = (instance & 1u) != 0u;
+    let first = ((instance >> 1u) + primitive) * 3u;
+    let a = hit_vertex(first,moving);
+    let b = hit_vertex(first+1u,moving);
+    let c = hit_vertex(first+2u,moving);
+    let weights = vec3f(1.-uv.x-uv.y,uv);
+    let tint = linear_tint(bitcast<vec3f>(a.xyz)) * weights.x
+             + linear_tint(bitcast<vec3f>(b.xyz)) * weights.y
+             + linear_tint(bitcast<vec3f>(c.xyz)) * weights.z;
+    let n = surface_normal(unpack4x8snorm(a.w).xyz*weights.x
+                             + unpack4x8snorm(b.w).xyz*weights.y
+                             + unpack4x8snorm(c.w).xyz*weights.z);
+    return MaterialHit(tint,n);
+}
+
 fn bounce(origin: vec3f, direction: vec3f, limit: f32, sky: vec3f) -> vec3f {
     var q: ray_query;
     // Mask 2 includes visible non-casters. Need closest hit, not the first
@@ -33,21 +51,11 @@ fn bounce(origin: vec3f, direction: vec3f, limit: f32, sky: vec3f) -> vec3f {
     if (rayQueryGetCommittedIntersection(&q).kind == 0u) { return sky; }
     let hit = rayQueryGetCommittedIntersection(&q);
     // FORGE_HIT_DISTANCE
-    let moving = (hit.instance_custom_index & 1u) != 0u;
-    let first = ((hit.instance_custom_index >> 1u) + hit.primitive_index) * 3u;
-    let a = hit_vertex(first,moving);
-    let b = hit_vertex(first+1u,moving);
-    let c = hit_vertex(first+2u,moving);
-    let uv = hit.barycentrics;
-    let weights = vec3f(1.-uv.x-uv.y,uv);
-    let tint = linear_tint(bitcast<vec3f>(a.xyz)) * weights.x
-             + linear_tint(bitcast<vec3f>(b.xyz)) * weights.y
-             + linear_tint(bitcast<vec3f>(c.xyz)) * weights.z;
+    let material = hit_material(hit.instance_custom_index,hit.primitive_index,hit.barycentrics);
+    let tint = material.tint;
     var color = tint;
     if (all(tint <= vec3f(1.001))) {
-        let n = surface_normal(unpack4x8snorm(a.w).xyz*weights.x
-                             + unpack4x8snorm(b.w).xyz*weights.y
-                             + unpack4x8snorm(c.w).xyz*weights.z);
+        let n = material.normal;
         let point = origin + hit.t * direction;
         let p = Interpolated(vec4f(0.),point,n,tint,0u);
         let ndl = max(dot(scene.sun.xyz,n),0.);

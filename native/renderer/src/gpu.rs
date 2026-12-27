@@ -57,7 +57,8 @@ const MASKS: usize = OPTIONS + 16;
 const FILTERS: usize = MASKS + 2 * 256 * 4;
 pub const MAX_REFLECTORS: usize = 64;
 const MIRRORS: usize = FILTERS + 4;
-const UNIFORM_FLOATS: usize = MIRRORS + MAX_REFLECTORS * 4;
+const INDIRECT: usize = MIRRORS + MAX_REFLECTORS * 4;
+const UNIFORM_FLOATS: usize = INDIRECT + 4;
 
 fn bin_lights(data: &mut [f32; UNIFORM_FLOATS], count: usize, vp: Mat4, width: u32, height: u32) {
     if count == 0 {
@@ -121,6 +122,7 @@ pub struct Lights<'a> {
     pub lamps: &'a [[f32; 8]],
     pub mirrors: &'a [[u32; 4]],
     pub ambient: [f32; 2],
+    pub indirect: [f32; 2],
 }
 const ATTRS: [VertexAttribute; 4] = vertex_attr_array![
     0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Uint32];
@@ -432,6 +434,7 @@ struct Surface {
     gbuffer: Option<deferred::GBuffer>,
     guides: Option<ray::Guides>,
     ambient: Option<Image>,
+    indirect: Option<Image>,
     focus: Option<(Image, BindGroup)>,
     readback: Option<Buffer>,
     pitch: u32,
@@ -513,6 +516,7 @@ impl Surface {
             gbuffer: None,
             guides: None,
             ambient: None,
+            indirect: None,
             focus: None,
             readback: None,
             pitch,
@@ -987,6 +991,7 @@ impl Gpu {
         vp: Mat4,
         Lights {
             ambient,
+            indirect,
             mirrors,
             lens,
             parameters,
@@ -1056,6 +1061,7 @@ impl Gpu {
         // Keep the requested AO in the retained-frame key. Activate the GPU
         // path only if the submitted geometry has a usable acceleration structure.
         data[FILTERS + 2..FILTERS + 4].copy_from_slice(&ambient);
+        data[INDIRECT..INDIRECT + 2].copy_from_slice(&indirect);
         data[MIRRORS..MIRRORS + mirrors.len() * 4].copy_from_slice(bytemuck::cast_slice(mirrors));
         data[56..64].copy_from_slice(&lighting);
         data[64..68].copy_from_slice(&origin_scale);
@@ -1195,6 +1201,9 @@ impl Gpu {
             ambient[0] > 0.
                 && ambient[1] != 0.
                 && matches!(self.flags & crate::graph::VIEW, 0 | 3 | 4),
+            indirect[0] > 0.
+                && indirect[1] > 0.
+                && matches!(self.flags & crate::graph::VIEW, 0 | 4),
             ray::Input {
                 fixed: prefix,
                 ranges,
@@ -1204,6 +1213,10 @@ impl Gpu {
             },
         )?;
         let ray_ambient = self.active_rays & ray::AMBIENT != 0;
+        let ray_indirect = self.active_rays & ray::INDIRECT != 0;
+        if !ray_indirect {
+            data[INDIRECT] = 0.;
+        }
         if !ray_ambient {
             data[FILTERS + 2] = 0.;
         }
@@ -1267,7 +1280,7 @@ impl Gpu {
             }
         }
         let surface = self.surface.as_mut().unwrap();
-        if ray_ambient {
+        if ray_ambient || ray_indirect {
             surface.ambient.get_or_insert_with(|| {
                 Image::new(
                     &self.device,
@@ -1280,6 +1293,20 @@ impl Gpu {
             });
         } else {
             surface.ambient = None;
+        }
+        if ray_indirect {
+            surface.indirect.get_or_insert_with(|| {
+                Image::new(
+                    &self.device,
+                    "Diffuse bounce",
+                    w.div_ceil(2),
+                    h.div_ceil(2),
+                    COLOR,
+                    TextureUsages::TEXTURE_BINDING,
+                )
+            });
+        } else {
+            surface.indirect = None;
         }
         if history.as_ref().is_some_and(motion::History::guides)
             && self.active_rays & ray::REFLECTIONS != 0
@@ -1491,7 +1518,7 @@ impl Gpu {
                 }
                 Stage::Lighting => {
                     let mut writes = self.timestamp(index);
-                    if ray_ambient {
+                    if ray_ambient || ray_indirect {
                         let start = writes.as_mut().map(|t| RenderPassTimestampWrites {
                             query_set: t.query_set,
                             beginning_of_pass_write_index: t.beginning_of_pass_write_index.take(),
@@ -1725,6 +1752,7 @@ fn direct_resize_skips_staging_and_offscreen_grows_on_demand() {
                 lamps: &[],
                 mirrors: &[],
                 ambient: [0.; 2],
+                indirect: [0.; 2],
             },
             outputs,
         )

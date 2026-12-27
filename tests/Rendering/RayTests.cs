@@ -10,6 +10,67 @@ static class RayTests
         return [At(-1,-1), At(-1,1), At(1,1), At(1,1), At(1,-1), At(-1,-1)];
     }
 
+    static void CheckIndirect(int w,int h,Vector3 center,Vertex[] floor)
+    {
+        var r=new FrameRenderer { DirectionalShadows=false, UseShadowFlags=true, CaptureLayers=true,
+            RayIndirect=new(1) };
+        var view=Matrix4x4.CreateLookAt(center+Vector3.UnitY*12,center,-Vector3.UnitZ);
+        var camera=view*Matrix4x4.CreateOrthographic(10,5.625f,.1f,60);
+        r.Lighting[3]=0;
+        r.SetScene(floor,center,.65f);
+        // Change just the colour of the streamed wall beyond the right edge.
+        Vertex[] Wall(Vector3 tint,uint flags=0)
+        {
+            Vertex At(float z,float y)=>new(center+new Vector3(5.04f,y,z),-Vector3.UnitX,tint,flags|23);
+            return [At(-2,-.25f),At(2,-.25f),At(2,2),At(2,2),At(-2,2),At(-2,-.25f)];
+        }
+        int probe=h/2*w+w-9;
+        Vector3 Sample(Vertex[] wall)
+        {
+            r.Draw(w,h,camera,wall);
+            if(FrameRenderer.ActiveRayIndirect!=(r.RayIndirect.Radius*r.RayIndirect.Strength>0) ||
+               FrameRenderer.ActiveRayReflections || r.Ids.Contains(23u) || r.Ids[probe]!=5)
+                throw new Exception("Diffuse bounce status or primary visibility");
+            return r.LightMap[probe].Diffuse;
+        }
+        var open=Sample([]);
+        var red=Wall(Vector3.UnitX);
+        var lit=Sample(red);
+        float gain=lit.X-open.X;
+        if(gain<.025f || lit.Y!=open.Y || lit.Z!=open.Z || r.LightMap[w*h/2+w/2].Diffuse!=open)
+            throw new Exception($"Local colour transfer {open} {lit}");
+        var pixels=r.Pixels.ToArray();
+        if(Sample(red)!=lit || !pixels.AsSpan().SequenceEqual(r.Pixels)) throw new Exception("Static GI noise");
+        if(Sample(Wall(Vector3.UnitX,FrameRenderer.NoShadow))!=lit ||
+            Sample(Wall(Vector3.UnitX,FrameRenderer.ShadowOnly))!=open || Sample([])!=open)
+            throw new Exception("Indirect caster mask or stale geometry");
+        var blue=Sample(Wall(Vector3.UnitZ));
+        if(blue.Z<open.Z+.025f || blue.X!=open.X) throw new Exception("Stale diffuse material");
+        r.RayIndirect=new(1,.5f);
+        if(Math.Abs(Sample(red).X-open.X-gain*.5f)>.002f) throw new Exception("Bounce strength not linear");
+        r.RayIndirect=new(.02f);
+        if(Sample(red)!=open) throw new Exception("Diffuse ray outside radius");
+        r.RayIndirect=new(1);
+        r.SetRenderSpace(center,.23f);
+        r.ReversedZ=true;
+        camera=view*Matrix4x4.CreateOrthographic(10,5.625f,60,.1f);
+        if(Math.Abs(Sample(red).X-lit.X)>.005f) throw new Exception("Scene scale or depth changed GI");
+        r.RayAmbient=new(.85f);
+        var both=Sample(red);
+        r.RayIndirect=default;
+        var shaded=Sample(red);
+        if(!FrameRenderer.ActiveRayAmbient || both.X<shaded.X+.025f || both.Y!=shaded.Y || shaded.Y>=open.Y)
+            throw new Exception("Indirect and ambient terms are not independent");
+        r.RayAmbient=default;
+        r.RayIndirect=new(1);
+        r.Lighting[4]=r.Lighting[5]=r.Lighting[6]=0;
+        if(Sample(red).X!=0 || Sample(Wall(new(1.5f,0,0))).X<.1f)
+            throw new Exception("Dark room or emissive hit");
+        r.Lights=[new(center+new Vector3(4,1,0),3,Vector3.One,1)];
+        if(Sample(red).X<Sample([]).X+.015f) throw new Exception("Missing secondary lamp light");
+        Console.WriteLine($"Off-screen diffuse bounce {gain:F3}, open {open.X:F3}");
+    }
+
     static void CheckAmbient(int w,int h,Vector3 center,Vertex[] floor)
     {
         // The entire wall is outside the camera, even at the edge probes.
@@ -160,6 +221,9 @@ static class RayTests
             r.RayAmbient=new(1);
             Draw();
             Require(!FrameRenderer.ActiveRayAmbient && reference.AsSpan().SequenceEqual(r.Pixels),"AO fallback");
+            r.RayIndirect=new(1);
+            Draw();
+            Require(!FrameRenderer.ActiveRayIndirect && reference.AsSpan().SequenceEqual(r.Pixels),"Indirect fallback");
             r.Reflectors=new Reflector[]{new(5,.9f)};
             Draw();
             Require(!FrameRenderer.ActiveRayReflections && reference.AsSpan().SequenceEqual(r.Pixels),"Reflection fallback");
@@ -223,6 +287,7 @@ static class RayTests
         Draw();
         Require(FrameRenderer.ActiveRayShadows==RayShadowMode.Off && Visibility(0)>.99f,"Disabled sun shadows");
         CheckAmbient(w,h,center,floor);
+        CheckIndirect(w,h,center,floor);
         CheckPointLights(w,h,center,floor,high);
         ReflectionTests.Check(w,h,center);
         if(!profile) return;

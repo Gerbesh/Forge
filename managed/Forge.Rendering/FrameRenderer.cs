@@ -16,6 +16,10 @@ public readonly record struct RayAmbientOcclusion(float Radius,float Strength=1)
     internal float SignedStrength => ExcludeShadowOnly && Strength>0 ? -Strength : Strength;
 }
 
+/// <summary>One diffuse bounce from opaque visible surfaces. Zero world-space
+/// radius or zero strength disables it. Strength is a gain from zero to one.</summary>
+public readonly record struct RayIndirectLighting(float Radius,float Strength=1);
+
 /// <summary>Reflective coating for a visible object ID, after resolving transforms and
 /// optional shadow flags. Reflectance in (0,1], roughness in [0,1], range in world
 /// units (zero means unlimited). The visible surface keeps its own ID and depth.</summary>
@@ -60,13 +64,14 @@ public readonly record struct DepthOfField(float NearLimit, float NearTransition
 /// Returned pixel buffers are valid until Draw is called again. Pixel coordinates start at the top left.</summary>
 public sealed partial class FrameRenderer
 {
-    [DllImport("forge_renderer")] static extern unsafe int forge_render_ray_lighting(uint w, uint h,
+    [DllImport("forge_renderer")] static extern unsafe int forge_render_indirect_lighting(uint w, uint h,
         Vertex* v, uint count, float* camera, byte* pixels, uint* ids, float* depth,
         float* light, uint flags, byte* grade, uint gradeLength, float* originScale,
         float* sun, PointLight* lamps, uint lampCount,uint fixedCount,ulong revision,Vector4* parameters,
         uint texWidth, uint texHeight, byte* rgba, ulong textureRevision, RigidTransform* transforms, uint transformCount, DepthOfField* lens,
         DrawRange* ranges,uint rangeCount, NormalVisibility* normals, DiffusePeak* lightMap,MotionDescriptor* motion,
-        ParticleEmitter* emitters, uint emitterCount, Reflector* materials, uint materialCount, float ambientRadius, float ambientStrength);
+        ParticleEmitter* emitters, uint emitterCount, Reflector* materials, uint materialCount, float ambientRadius, float ambientStrength,
+        float indirectRadius, float indirectStrength);
     [DllImport("forge_renderer")] static extern uint forge_renderer_ray_status();
     /// <summary>Query after Prepare or Draw on the shared device.</summary>
     public static bool SupportsRayShadows => (forge_renderer_ray_status() & 1) != 0;
@@ -76,6 +81,8 @@ public sealed partial class FrameRenderer
     public static bool ActiveRayReflections => (forge_renderer_ray_status() & 2) != 0;
     /// <summary>True when the last draw replaced screen-space contacts with ray ambient visibility.</summary>
     public static bool ActiveRayAmbient => (forge_renderer_ray_status() & 4) != 0;
+    /// <summary>True when the last draw traced diffuse interreflection.</summary>
+    public static bool ActiveRayIndirect => (forge_renderer_ray_status() & 32) != 0;
     /// <summary>True when the shared renderer traced local lights on the last draw.</summary>
     public static bool ActiveRayPointShadows => (forge_renderer_ray_status() & 2048) != 0;
 
@@ -143,6 +150,8 @@ public sealed partial class FrameRenderer
     public RayShadowMode RayShadows { get; set; }
     /// <summary>Opt-in ray traced diffuse sky visibility, including off-screen casters.</summary>
     public RayAmbientOcclusion RayAmbient { get; set; }
+    /// <summary>Optional local diffuse illumination from one ray-traced bounce.</summary>
+    public RayIndirectLighting RayIndirect { get; set; }
     /// <summary>One visibility ray per contributing point light on supported devices.
     /// Independent of the sun. Disabled by default.</summary>
     public bool RayPointShadows { get; set; }
@@ -436,6 +445,8 @@ public sealed partial class FrameRenderer
         uint radius = (uint)MathF.Round(LightSourceRadius*64);
         if (!(RayAmbient.Radius>=0 && RayAmbient.Radius<=1e12f && RayAmbient.Strength>=0 && RayAmbient.Strength<=1))
             throw new ArgumentOutOfRangeException(nameof(RayAmbient));
+        if (!(RayIndirect.Radius>=0 && RayIndirect.Radius<=1e12f && RayIndirect.Strength>=0 && RayIndirect.Strength<=1))
+            throw new ArgumentOutOfRangeException(nameof(RayIndirect));
         if (!Enum.IsDefined(RayShadows)) throw new ArgumentOutOfRangeException(nameof(RayShadows));
         if (View > FrameView.Lighting) throw new ArgumentOutOfRangeException(nameof(View));
         if (points.Length > MaxLights) throw new ArgumentOutOfRangeException(nameof(Lights));
@@ -460,7 +471,7 @@ public sealed partial class FrameRenderer
         {
             motion.Models=models;
             motion.Positions=positions;
-            if (forge_render_ray_lighting((uint)width, (uint)height, v, (uint)count, (float*)&vp, direct ? null : px,
+            if (forge_render_indirect_lighting((uint)width, (uint)height, v, (uint)count, (float*)&vp, direct ? null : px,
                     picking ? map : null, picking ? z : null, light,
                     (uint)View | (uint)RayShadows | (DirectionalShadows ? 0u : 32u) | (GpuCulling ? 64u : 0u) | (!SpatialSmoothing || direct && temporal ? 128u : 0u) |
                     (RayPointShadows ? 2048u : 0u) | (DeferredLighting ? 32768u : 0u) | (ReversedZ ? 16384u : 0u) |
@@ -470,7 +481,7 @@ public sealed partial class FrameRenderer
                     (uint)staticCount, revision, &parameters, texWidth, texHeight, rgba, textureRevision,
                     transform, (uint)transforms.Length, &lens,runs,(uint)ranges.Count,
                     capture ? normal : null, capture ? hdr : null,prior==null?null:&motion,sources,(uint)emitters.Length,materials,(uint)mirrors.Length,
-                    RayAmbient.Radius,RayAmbient.SignedStrength) != 0)
+                    RayAmbient.Radius,RayAmbient.SignedStrength,RayIndirect.Radius,RayIndirect.Strength) != 0)
                 throw new InvalidOperationException(Marshal.PtrToStringUTF8(forge_renderer_error()));
         }
         prior?.Commit(vp,normalization,ReversedZ,transforms,!TransformKeys.IsEmpty);

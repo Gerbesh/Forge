@@ -1,6 +1,7 @@
 // Opaque visibility in the diffuse hemisphere. The first pass traces only
 // one receiver per 2x2 quad. RGB stores oct normal and occlusion, A validity.
 @group(0) @binding(11) var ambient_hits: texture_2d<f32>;
+@group(0) @binding(12) var indirect_light: texture_2d<f32>;
 
 fn ao_normal(oct: vec2f) -> vec3f {
     let z = 1. - dot(abs(oct),vec2f(1.));
@@ -27,13 +28,20 @@ fn ambient_blocker(origin: vec3f, direction: vec3f, radius: f32) -> f32 {
     return falloff*falloff;
 }
 
-@fragment fn trace_ambient(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+struct IndirectTargets {
+    @location(0) ao: vec4f,
+    @location(1) radiance: vec4f,
+}
+
+fn trace_hemisphere(pos: vec4f) -> IndirectTargets {
+    var result: IndirectTargets;
     let pixel = vec2i(pos.xy)*2;
-    if (textureLoad(albedos,pixel,0).a != 1.) { return vec4f(0.); }
+    if (textureLoad(albedos,pixel,0).a != 1.) { return result; }
     let point = receiver(pixel);
     let radius = bitcast<f32>(scene.filters.z)*scene.origin_scale.w;
     let bias = max(.00006, length(point)*.000006);
-    if (radius <= 2.*bias) { return vec4f(0.); }
+    let reach = scene.indirect.x*scene.origin_scale.w;
+    if (max(radius,reach) <= 2.*bias) { return result; }
     let oct = textureLoad(oct_normals,pixel,0).xy;
     let n = ao_normal(oct);
     let axis = select(vec3f(0.,1.,0.),vec3f(1.,0.,0.),abs(n.y)>.95);
@@ -45,26 +53,36 @@ fn ambient_blocker(origin: vec3f, direction: vec3f, radius: f32) -> f32 {
     let angle = noise * 6.2831853;
     var disk = vec2f(cos(angle),sin(angle));
     var total = 0.;
+    var bounced = vec3f(0.);
     let start = point + n*bias;
     for (var i=0u;i<6u;i++) {
         let r2 = (f32(i)+.5)/6.;
         let ray = (u*disk.x + v*disk.y)*sqrt(r2) + n*sqrt(1.-r2);
-        total += ambient_blocker(start,ray,radius);
+        if (radius > 2.*bias) { total += ambient_blocker(start,ray,radius); }
+        // FORGE_GI_RAY
         disk = mat2x2f(vec2f(-.7373689,.6754903),vec2f(-.6754903,-.7373689))*disk;
     }
-    return vec4f(oct*.5+.5,total/6.,1.);
+    result.ao = vec4f(oct*.5+.5,total/6.,1.);
+    result.radiance = vec4f(bounced/6.,1.);
+    return result;
 }
 
-fn ambient_visibility(p: Interpolated, n: vec3f) -> f32 {
+@fragment fn trace_ambient(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+    return trace_hemisphere(pos).ao;
+}
+
+fn ambient_visibility(p: Interpolated, n: vec3f) -> vec4f {
     let radius = bitcast<f32>(scene.filters.z)*scene.origin_scale.w;
-    if (radius <= 0.) { return 1.; }
+    let reach = scene.indirect.x*scene.origin_scale.w;
+    if (max(radius,reach) <= 0.) { return vec4f(0.,0.,0.,1.); }
     let pixel = vec2i(p.pos.xy);
     let center = pixel / 2;
     let end = vec2i(textureDimensions(ambient_hits))-1;
     // A tangent-plane test preserves floor/wall corners and prevents
     // transfer to a different layer with a parallel normal. Compare in
     // render space, keeping the threshold independent of depth convention.
-    let tolerance = max(.00015,radius*.035);
+    let tolerance = max(.00015,select(reach*.012,radius*.035,radius>0.));
+    var indirect = vec3f(0.);
     var total = 0.;
     var weights = 0.;
     for (var y=-1;y<=1;y++) {
@@ -81,7 +99,9 @@ fn ambient_visibility(p: Interpolated, n: vec3f) -> f32 {
                 / (1. + dot(offset,offset)*.22);
             weights += weight;
             total += tap.z*weight;
+            if (reach > 0.) { indirect += textureLoad(indirect_light,at,0).rgb*weight; }
         }
     }
-    return 1. - abs(bitcast<f32>(scene.filters.w))*total/max(.0001,weights);
+    let visibility = 1. - abs(bitcast<f32>(scene.filters.w))*total/max(.0001,weights);
+    return vec4f(indirect * (scene.indirect.y/max(.0001,weights)),visibility);
 }

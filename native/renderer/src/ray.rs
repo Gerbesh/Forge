@@ -177,6 +177,7 @@ const MIRROR: u8 = 2;
 const VISIBLE_CASTER: u8 = 4;
 const MASKS: [u8; 3] = [SHADOW | MIRROR | VISIBLE_CASTER, MIRROR, SHADOW];
 pub(super) const AMBIENT: u32 = 4;
+pub(super) const INDIRECT: u32 = 32; // ray_status bit only
 pub(super) const REFLECTIONS: u32 = 2; // ray_status bit, not a draw flag
 
 #[derive(Default)]
@@ -393,7 +394,7 @@ impl Guides {
 }
 
 struct RayPipelines {
-    ambient: Option<RenderPipeline>,
+    ambient: RenderPipeline,
     guided: Option<RenderPipeline>,
     lighting: RenderPipeline,
     capture: RenderPipeline,
@@ -411,7 +412,9 @@ impl RayPipelines {
         code = code.replace(
             "// FORGE_RAY_AMBIENT",
             r#"
-            local_ambient=ambient_visibility(p,n);
+            let hemisphere=ambient_visibility(p,n);
+            local_ambient=hemisphere.w;
+            indirect=hemisphere.xyz;
             if (scene.eye.w == 3. && scene.filters.z != 0u) {
                 out.color=vec4f(vec3f(local_ambient),1.);
                 return out;
@@ -422,6 +425,11 @@ impl RayPipelines {
         if reflections {
             code = code.replace("// FORGE_REFLECTIONS", "lit = reflect_surface(p,n,lit);");
             code.push_str(include_str!("ray_reflection.wgsl"));
+            code = code.replace(
+                "// FORGE_GI_RAY",
+                "if (reach > 2.*bias) { bounced += indirect_bounce(start,ray,reach); }",
+            );
+            code.push_str(include_str!("ray_indirect.wgsl"));
         }
         if guided {
             code = code
@@ -448,7 +456,16 @@ impl RayPipelines {
     fn new(device: &Device, reflections: bool) -> Result<Self, String> {
         let shader = Self::shader(device, reflections, false)?;
         device.push_error_scope(ErrorFilter::Validation);
-        let ambient = (!reflections).then(|| {
+        let ambient = if reflections {
+            pipeline(
+                device,
+                &shader,
+                "screen",
+                Some("trace_indirect"),
+                &[NORMAL, COLOR],
+                None,
+            )
+        } else {
             pipeline(
                 device,
                 &shader,
@@ -457,7 +474,7 @@ impl RayPipelines {
                 &[NORMAL],
                 None,
             )
-        });
+        };
         let lighting = pipeline(
             device,
             &shader,
@@ -564,8 +581,7 @@ impl Shadows {
         timestamp_writes: Option<RenderPassTimestampWrites<'_>>,
     ) {
         let g = s.gbuffer.as_ref().unwrap();
-        let pipeline = self.shadows.ambient.as_ref().unwrap();
-        let entries = [
+        let base = [
             (0, gpu.uniform.as_entire_binding()),
             (4, BindingResource::TextureView(&g.base.view)),
             (5, BindingResource::TextureView(&g.normal.view)),
@@ -573,14 +589,33 @@ impl Shadows {
             (7, self.top.as_binding()),
         ]
         .map(|(binding, resource)| BindGroupEntry { binding, resource });
+        let mut expanded;
+        let mut attachments = [
+            s.ambient.as_ref().unwrap().attachment(Color::TRANSPARENT),
+            None,
+        ];
+        let (pipeline, entries, count): (&RenderPipeline, &[BindGroupEntry], usize) =
+            if let Some(target) = &s.indirect {
+                attachments[1] = target.attachment(Color::TRANSPARENT);
+                expanded = base.to_vec();
+                for (i, b) in self.casters.hits.iter().enumerate() {
+                    expanded.push(BindGroupEntry {
+                        binding: 9 + i as u32,
+                        resource: b.as_ref().unwrap().as_entire_binding(),
+                    });
+                }
+                (&self.reflections.as_ref().unwrap().ambient, &expanded, 2)
+            } else {
+                (&self.shadows.ambient, &base, 1)
+            };
         let group = gpu.device.create_bind_group(&BindGroupDescriptor {
             label: Some("Ray ambient receivers"),
             layout: &pipeline.get_bind_group_layout(0),
-            entries: &entries,
+            entries,
         });
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
             label: Some("Ambient visibility rays"),
-            color_attachments: &[s.ambient.as_ref().unwrap().attachment(Color::TRANSPARENT)],
+            color_attachments: &attachments[..count],
             depth_stencil_attachment: None,
             timestamp_writes,
             occlusion_query_set: None,
@@ -616,6 +651,10 @@ impl Shadows {
             (
                 11,
                 BindingResource::TextureView(&s.ambient.as_ref().unwrap_or(&g.base).view),
+            ),
+            (
+                12,
+                BindingResource::TextureView(&s.indirect.as_ref().unwrap_or(&g.base).view),
             ),
         ]
         .map(|(binding, resource)| BindGroupEntry { binding, resource });
@@ -658,6 +697,7 @@ impl Gpu {
         has_lamps: bool,
         mirrors: bool,
         ambient: bool,
+        indirect: bool,
         data: Input<'_>,
     ) -> Result<bool, String> {
         self.active_rays = 0;
@@ -671,6 +711,9 @@ impl Gpu {
         if ambient {
             requested |= AMBIENT;
         }
+        if indirect {
+            requested |= INDIRECT;
+        }
         if mirrors {
             requested |= REFLECTIONS;
         }
@@ -681,10 +724,10 @@ impl Gpu {
             Some(s) => s,
             None => Shadows::new(&self.device)?,
         };
-        if mirrors {
+        if mirrors || indirect {
             state.prepare_reflections(&self.device)?;
         }
-        if state.casters.upload(self, data, mirrors) {
+        if state.casters.upload(self, data, mirrors || indirect) {
             self.active_rays = requested;
         }
         self.rays = Some(state);
