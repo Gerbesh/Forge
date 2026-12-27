@@ -4,7 +4,7 @@
 
 ## Сборка
 
-Распакуйте SDK в `.work/streamline-sdk`. Скрипт проверяет подписи шести release-библиотек и собирает адаптер в выделенном каталоге. Указывайте только доверенный каталог со штатными файлами. Не смешивайте библиотеки разных версий.
+Распакуйте SDK в `.work/streamline-sdk`. Скрипт проверяет подписи восьми release-библиотек и собирает адаптер в выделенном каталоге. Указывайте только доверенный каталог со штатными файлами. Не смешивайте библиотеки разных версий.
 
 ```powershell
 ./native/streamline/Build.ps1 -Sdk .work/streamline-sdk
@@ -39,9 +39,27 @@ output.Present(renderer, width, height, view, near, far, enabled, premultipliedB
 
 `GeneratedFrames` по умолчанию равен 1. Более высокие значения разрешены только до `Last.MaximumGenerated`. Системы с несколькими дополнительными кадрами требуют отдельной проверки. Для включения `VSync` сначала проверьте `Last.SupportsVSync`. На паузе или в полноэкранном меню передайте `enabled: false`, перед длительной остановкой между кадрами вызовите `Pause()`. Не подключайте одновременно отдельный ReflexSession или парный вывод FSR. В случае ошибки остановите сессию и вернитесь к обычному выводу. Не продолжайте кадр после ошибки драйвера.
 
+## DLAA и DLSS Super Resolution в одной сессии с генератором
+
+После `output.Attach` передайте абсолютный путь к тому же `ForgeStreamline.dll` и тот же GUID в `DlssSession.TryEnable` либо `ReconstructionController.Select`. Загрузку выполняйте на потоке показа, с выключенным `BackgroundDlss`. В этом режиме обе функции используют одну сессию Streamline. Не загружайте дополнительно отдельную библиотеку `ForgeDlss.dll`. Закройте реконструктор перед освобождением сессии вывода.
+
+```csharp
+using var control = new ReconstructionController(renderer);
+control.Select(new(ReconstructionMethod.Dlss, ReconstructionPreset.Quality),
+    width, height, modulePath, projectId);
+// В цикле после BeginFrame, обработки ввода и BeginRender
+renderer.Submit(control.RenderWidth, control.RenderHeight, view * projection);
+if (control.Active == ReconstructionMethod.Dlss)
+    output.PrepareScene(renderer, view, near, far);
+renderer.PresentScaled(width, height, 0);
+output.Present(renderer, width, height, view, near, far, enabled, premultipliedBgra);
+```
+
+Для DLAA выберите `ReconstructionPreset.Native`. Реконструкция работает на сетке сцены с движением в пикселях и дрожанием проекции. Для вывода используется отдельная сетка без дрожания. Обе получают один номер кадра. Пропущенный `PrepareScene` приводит к отказу от реконструкции данного кадра и обработке через TAA. Смотрите `control.LastFrame` для проверки фактического метода. См. также [руководство NVIDIA по DLSS](https://github.com/NVIDIA-RTX/Streamline/blob/main/docs/ProgrammingGuideDLSS.md).
+
 ## Что проверяет тест
 
-В изолированном окне проверяются два разрешения, контрольные пиксели UI, совпадение остального кадра со сценой, переход к области окна, отключение, возобновление и разрыв истории. `CaptureDisplay` читает исходный кадр приложения в RGBA8 перед выводом. Интерполированный кадр внутри драйвера этим способом прочитать нельзя.
+В изолированном окне проверяются два разрешения, переходы TAA → DLAA → DLSS Quality, восстановление после пропуска данных камеры, контрольные пиксели UI, совпадение остального кадра со сценой, переход к области окна, отключение, возобновление и разрыв истории. `CaptureDisplay` читает исходный кадр приложения в RGBA8 перед выводом. Интерполированный кадр внутри драйвера этим способом прочитать нельзя.
 
 Смотрите `fg-1080.json` и `fg-1440.json`. Поле `Status` содержит флаги ошибок. Поле `Presented` отражает `numFramesActuallyPresented` из [руководства NVIDIA](https://github.com/NVIDIA-RTX/Streamline/blob/main/docs/ProgrammingGuideDLSS_G.md). Нулевой статус сам по себе не подтверждает интерполяцию. При потере фокуса Streamline может выдавать только один кадр. В таком случае изолированный тест печатает `INCONCLUSIVE`.
 

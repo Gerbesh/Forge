@@ -7,12 +7,13 @@ internal static class StreamlineChecks
     internal static void Run(string dll, string root, int h, string output, bool interactive)
     {
         int w = h * 16 / 9;
-        using var s = new StreamlineSession(dll, Guid.Parse("2585d5c9-cccb-4c8d-81ab-6e6871ad544a"));
+        var project = Guid.Parse("2585d5c9-cccb-4c8d-81ab-6e6871ad544a");
+        using var s = new StreamlineSession(dll, project);
         using var form = WindowFixture.Open(root, h, out var mesh, interactive);
         try
         {
             using var session = s;
-            var r = new FrameRenderer { TemporalReconstruction = true };
+            var r = new FrameRenderer { TemporalReconstruction = true, Dx12SlotWaitMicros = 8000 };
             FrameRenderer.Prepare(WarmupPipelines.ForwardMotion | WarmupPipelines.Temporal);
             session.Attach(form.Handle, 16667);
             var focus = new Vector3(0, 1.3f, 0);
@@ -31,59 +32,79 @@ internal static class StreamlineChecks
             hud[mid + 1] = hud[mid + 3] = 128;
             var background = new byte[hud.Length];
             var frames = new List<StreamlineReport>();
-            for (int i = 0; i < 120; i++)
+            DlssSession? dlss = null;
+            int nativeFrames = 0;
+            try
             {
-                bool on = i >= 10 && (i < 60 || i >= 80);
-                if (i == 60) session.Pause();
-                if (i == 86) r.ResetMotionHistory();
-                session.BeginFrame();
-                Application.DoEvents();
-                if (form.IsDisposed) throw new OperationCanceledException("Closed during display check");
-                var eye = focus + Vector3.Transform(offset, Matrix4x4.CreateRotationY(i * .004f));
-                var view = Matrix4x4.CreateLookAt(eye, focus, Vector3.UnitY);
-                session.BeginRender();
-                if (i < 80)
+                for (int i = 0; i < 120; i++)
                 {
-                    r.Submit(w, h, view * projection);
-                    r.PresentScaled(w, h, 0);
-                }
-                else
-                {
-                    r.Submit(w / 2, h / 2, view * projection);
-                    r.PresentCanvas(w, h, background, w / 16, h / 16, w * 7 / 8, h * 7 / 8, 0, revision: 1);
-                }
-                if (i == 15)
-                {
-                    session.GeneratedFrames = session.Last.MaximumGenerated + 1;
-                    try
+                    bool on = i >= 10 && (i < 60 || i >= 80);
+                    if (i == 60) session.Pause();
+                    if (i == 86) r.ResetMotionHistory();
+                    session.BeginFrame();
+                    Application.DoEvents();
+                    if (form.IsDisposed) throw new OperationCanceledException("Closed during display check");
+                    var eye = focus + Vector3.Transform(offset, Matrix4x4.CreateRotationY(i * .004f));
+                    var view = Matrix4x4.CreateLookAt(eye, focus, Vector3.UnitY);
+                    session.BeginRender();
+                    int vw = i < 80 ? w : w * 7 / 8, vh = i < 80 ? h : h * 7 / 8;
+                    if (i == 30 && !DlssSession.TryEnable(r, dll, project, w, h, DlssMode.Dlaa, out dlss, out var reason))
+                        throw new Exception(reason);
+                    if (i is 60 or 80 && !dlss!.TryConfigure(vw, vh, DlssMode.Quality, out var detail))
+                        throw new Exception(detail);
+                    if (i == 95 && dlss!.Range.CanReduce)
                     {
-                        session.Present(r, w, h, view, .1f, 150, true, hud);
-                        throw new Exception("Accepted unsupported multiplier");
+                        var reduced = dlss.Range.Scale(90);
+                        if (!dlss.TrySetRenderSize(reduced.Width, reduced.Height)) throw new Exception("Dynamic size");
                     }
-                    catch (ArgumentOutOfRangeException) { session.GeneratedFrames = 1; }
-                }
-                session.Present(r, w, h, view, .1f, 150, on, hud);
-                frames.Add(session.Last);
-                if (i is 50 or 113)
-                {
-                    byte[] image = new byte[hud.Length], scene = new byte[hud.Length];
-                    r.CaptureDisplay(w, h, image);
-                    if (i == 50) r.Capture(scene);
-                    else r.CaptureCanvas(scene);
-                    int marker = (w * 32 + 32) * 4;
-                    if (image[marker] != 255 || image[marker + 1] != 0 || image[marker + 2] != 0 ||
-                        Math.Abs(image[mid + 1] - (128 + scene[mid + 1] * 127f / 255)) > 1)
-                        throw new Exception("Invalid premultiplied HUD");
-                    for (int j = 0; j < image.Length; j += 4)
+                    r.Submit(dlss?.RenderWidth ?? w, dlss?.RenderHeight ?? h, view * projection);
+                    // Omitting the scene constants must decline just this frame, then recover.
+                    if (dlss != null && i != 68) session.PrepareScene(r, view, .1f, 150);
+                    if (i < 80) r.PresentScaled(w, h, 0);
+                    else r.PresentCanvas(w, h, background, w / 16, h / 16, vw, vh, 0, revision: 1);
+                    if (dlss != null)
                     {
-                        (image[j], image[j + 2]) = (image[j + 2], image[j]);
-                        if (hud[j + 3] == 0 && (image[j] != scene[j] || image[j+1] != scene[j+1] || image[j+2] != scene[j+2]))
-                            throw new Exception($"Display changed scene at pixel {j/4}");
+                        var status = r.LastNativeStatus;
+                        if (status != (i == 68 ? NativePassStatus.Declined : NativePassStatus.Applied))
+                            throw new Exception($"Frame {i}: {status}, {dlss.Statistics}");
+                        if (status == NativePassStatus.Applied) nativeFrames++;
                     }
-                    InterpolationChecks.Save(Path.Combine(output, $"source-{h}-{i}.png"), w, h, image);
+                    if (i == 15)
+                    {
+                        session.GeneratedFrames = session.Last.MaximumGenerated + 1;
+                        try
+                        {
+                            session.Present(r, w, h, view, .1f, 150, true, hud);
+                            throw new Exception("Accepted unsupported multiplier");
+                        }
+                        catch (ArgumentOutOfRangeException) { session.GeneratedFrames = 1; }
+                    }
+                    session.Present(r, w, h, view, .1f, 150, on, hud);
+                    frames.Add(session.Last);
+                    if (i is 50 or 113)
+                    {
+                        byte[] image = new byte[hud.Length], scene = new byte[hud.Length];
+                        r.CaptureDisplay(w, h, image);
+                        if (i == 50) r.Capture(scene);
+                        else r.CaptureCanvas(scene);
+                        int marker = (w * 32 + 32) * 4;
+                        if (image[marker] != 255 || image[marker + 1] != 0 || image[marker + 2] != 0 ||
+                            Math.Abs(image[mid + 1] - (128 + scene[mid + 1] * 127f / 255)) > 1)
+                            throw new Exception("Invalid premultiplied HUD");
+                        for (int j = 0; j < image.Length; j += 4)
+                        {
+                            (image[j], image[j + 2]) = (image[j + 2], image[j]);
+                            if (hud[j + 3] == 0 && (image[j] != scene[j] || image[j+1] != scene[j+1] || image[j+2] != scene[j+2]))
+                                throw new Exception($"Display changed scene at pixel {j/4}");
+                        }
+                        InterpolationChecks.Save(Path.Combine(output, $"source-{h}-{i}.png"), w, h, image);
+                    }
                 }
             }
+            finally { dlss?.Dispose(); }
             session.Pause();
+            if (nativeFrames != 89) throw new Exception("Incomplete Streamline reconstruction");
+            Console.WriteLine($"Streamline DLSS/DLAA frames {nativeFrames}");
             File.WriteAllText(Path.Combine(output, $"fg-{h}.json"), JsonSerializer.Serialize(frames));
             if (frames.Any(f => f.Status != 0 || f.MaximumGenerated < 1 || f.Presented > 2) ||
                 frames[70..80].Any(f => f.Presented > 1))

@@ -13,6 +13,10 @@
 #include <cstdio>
 #include <sl.h>
 #include <sl_dlss_g.h>
+#include <sl_dlss.h>
+#include <memory>
+#include <algorithm>
+#include "forge_reconstruction.h"
 #include <sl_pcl.h>
 #include <sl_reflex.h>
 #include <sl_security.h>
@@ -49,7 +53,14 @@ struct Report {
     uint32_t status, presented, maximum, minimum, vsync;
 };
 
+// The scene recorder only borrows a live session on its presenting thread.
+// It cannot initialize another copy of NGX or call SL from a loading worker.
+struct Session;
+struct Upscaler;
+thread_local Session* currentSession{};
 struct Session {
+    Upscaler* upscaler{};
+    uint64_t sceneToken{};
     HMODULE library{};
     std::wstring root;
     std::string id;
@@ -77,6 +88,10 @@ struct Session {
     FUNCTION(slGetNewFrameToken);
     FUNCTION(slSetTagForFrame);
     FUNCTION(slSetConstants);
+    FUNCTION(slEvaluateFeature);
+    FUNCTION(slFreeResources);
+    FUNCTION(slDLSSGetOptimalSettings);
+    FUNCTION(slDLSSSetOptions);
     FUNCTION(slDLSSGGetState);
     FUNCTION(slDLSSGSetOptions);
     FUNCTION(slPCLSetMarker);
@@ -105,12 +120,14 @@ struct Session {
         LOAD(slGetNewFrameToken);
         LOAD(slSetTagForFrame);
         LOAD(slSetConstants);
+        LOAD(slEvaluateFeature);
+        LOAD(slFreeResources);
 #pragma warning(pop)
 #undef LOAD
         sl::Preferences p{};
         p.flags = sl::PreferenceFlags::eDisableCLStateTracking | sl::PreferenceFlags::eUseManualHooking |
                   sl::PreferenceFlags::eUseDXGIFactoryProxy | sl::PreferenceFlags::eUseFrameBasedResourceTagging;
-        sl::Feature features[] = {sl::kFeatureDLSS_G, sl::kFeatureReflex, sl::kFeaturePCL};
+        sl::Feature features[] = {sl::kFeatureDLSS_G, sl::kFeatureReflex, sl::kFeaturePCL, sl::kFeatureDLSS};
         p.featuresToLoad = features;
         p.numFeaturesToLoad = _countof(features);
         p.engineVersion = "0.4.0";
@@ -150,6 +167,10 @@ struct Session {
         FEATURE(PCL, slPCLSetMarker);
         FEATURE(Reflex, slReflexSleep);
         FEATURE(Reflex, slReflexSetOptions);
+        if (slIsFeatureSupported(sl::kFeatureDLSS, a) == sl::Result::eOk) {
+            FEATURE(DLSS, slDLSSGetOptimalSettings);
+            FEATURE(DLSS, slDLSSSetOptions);
+        }
 #undef FEATURE
         state();
         if (!report.maximum) throw std::runtime_error("No generated frames supported on this device");
@@ -164,6 +185,7 @@ struct Session {
 
     void mark(sl::PCLMarker marker) { check(slPCLSetMarker(marker, *token), "slPCLSetMarker"); }
     void begin() {
+        sceneToken = 0;
         check(slGetNewFrameToken(token, nullptr), "slGetNewFrameToken");
         check(slReflexSleep(*token), "slReflexSleep");
         mark(sl::PCLMarker::eSimulationStart);
@@ -225,7 +247,7 @@ struct Session {
         factory->MakeWindowAssociation(window, DXGI_MWA_NO_ALT_ENTER);
     }
 
-    void tag(const ForgeDx12DisplayFrame& f) {
+    sl::Constants cameraConstants() const {
         const auto& c = camera;
         sl::Constants constants{};
         memcpy(&constants.cameraViewToClip, c.projection, sizeof(c.projection));
@@ -249,7 +271,11 @@ struct Session {
         constants.cameraMotionIncluded = sl::eTrue;
         constants.motionVectors3D = sl::eFalse;
         constants.reset = c.reset ? sl::eTrue : sl::eFalse;
-        check(slSetConstants(constants, *token, 0), "slSetConstants");
+        return constants;
+    }
+
+    void tag(const ForgeDx12DisplayFrame& f) {
+        check(slSetConstants(cameraConstants(), *token, 0), "slSetConstants");
         auto texture = [](void* p) {
             return sl::Resource(sl::ResourceType::eTex2d, p, D3D12_RESOURCE_STATE_RENDER_TARGET);
         };
@@ -328,6 +354,7 @@ struct Session {
     }
 
     ~Session() {
+        if (currentSession == this) currentSession = nullptr;
         if (enabled) protect([&] { mode(false); });
         if (queue) protect([&] { drain(); });
         swap.Reset();
@@ -361,7 +388,10 @@ API void forge_streamline_stop(Session* s) {
     active.clear();
 }
 API int forge_streamline_attach(Session* s, void* device, HWND window, uint32_t limit) {
-    return protect([&] { s->attach(static_cast<ID3D12Device*>(device), window, limit); });
+    return protect([&] {
+        s->attach(static_cast<ID3D12Device*>(device), window, limit);
+        currentSession = s;
+    });
 }
 API int forge_streamline_begin(Session* s) {
     return protect([&] { s->begin(); });
@@ -373,6 +403,10 @@ API int forge_streamline_render(Session* s) {
     });
 }
 API void forge_streamline_camera(Session* s, const Camera* data) { s->camera = *data; }
+API void forge_streamline_scene(Session* s, const Camera* data, uint64_t token) {
+    s->camera = *data;
+    s->sceneToken = token;
+}
 API int forge_streamline_present(void* context, const ForgeDx12DisplayFrame* frame) {
     return protect([&] { static_cast<Session*>(context)->present(*frame); });
 }
@@ -383,3 +417,5 @@ API int forge_streamline_pause(Session* s) {
     });
 }
 API void forge_streamline_report(Session* s, Report* output) { *output = s->report; }
+
+#include "dlss.inl"

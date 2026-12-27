@@ -4,7 +4,7 @@ param([Parameter(Mandatory)][string]$Sdk,
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath $Sdk).Path
 $headers = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../renderer')).Path
-$modules = 'sl.interposer', 'sl.common', 'sl.pcl', 'sl.reflex', 'sl.dlss_g', 'nvngx_dlssg'
+$modules = 'sl.interposer', 'sl.common', 'sl.pcl', 'sl.reflex', 'sl.dlss_g', 'nvngx_dlssg', 'sl.dlss', 'nvngx_dlss'
 $files = foreach ($module in $modules) {
     $file = Join-Path $root "bin/x64/$module.dll"
     $signature = Get-AuthenticodeSignature -LiteralPath $file

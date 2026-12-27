@@ -74,7 +74,7 @@ public sealed unsafe class StreamlineSession : IDisposable
     readonly delegate* unmanaged[Cdecl]<nint,Camera*,void> setCamera;
     readonly delegate* unmanaged[Cdecl]<nint,Stats*,void> report;
     readonly delegate* unmanaged[Cdecl]<nint> error;
-    readonly nint display;
+    readonly nint display, scene;
     readonly int thread = Environment.CurrentManagedThreadId;
     nint module, session;
     enum Phase { Started, Ready, Simulating, Rendering, Failed }
@@ -113,6 +113,7 @@ public sealed unsafe class StreamlineSession : IDisposable
             report = (delegate* unmanaged[Cdecl]<nint,Stats*,void>)Get("report");
             error = (delegate* unmanaged[Cdecl]<nint>)Get("error");
             display = Get("present");
+            NativeLibrary.TryGetExport(module, "forge_streamline_scene", out scene);
             fixed (char* folder = Path.GetDirectoryName(path))
             fixed (byte* id = System.Text.Encoding.ASCII.GetBytes(project.ToString("D") + "\0"))
                 session = start(folder, id);
@@ -173,17 +174,9 @@ public sealed unsafe class StreamlineSession : IDisposable
         phase = Phase.Rendering;
     }
 
-    /// <summary>Pass the view matrix used for Submit. Resolve with HWND 0
-    /// and keep the last UI layer separate so generated frames retain it.</summary>
-    public void Present(FrameRenderer renderer, int width, int height, Matrix4x4 view,
-        float near, float far, bool enabled, ReadOnlySpan<byte> overlay = default)
+    Camera MakeCamera(FrameRenderer renderer, Matrix4x4 view, float near, float far, int width, int height)
     {
-        Require(Phase.Rendering);
-        if (enabled && (GeneratedFrames == 0 || GeneratedFrames > Last.MaximumGenerated))
-            throw new ArgumentOutOfRangeException(nameof(GeneratedFrames));
-        if (enabled && VSync && !Last.SupportsVSync)
-            throw new NotSupportedException("VSync is unavailable with DLSS Frame Generation.");
-        var (token, history, clip, reverse) = renderer.DisplayHistory;
+        var (_, history, clip, reverse) = renderer.DisplayHistory;
         if (!(near > 0 && far > near && float.IsFinite(far)) ||
             !Matrix4x4.Invert(view, out var camera) || !Matrix4x4.Invert(clip, out var inverseClip))
             throw new ArgumentException("Invalid camera.");
@@ -194,16 +187,45 @@ public sealed unsafe class StreamlineSession : IDisposable
             throw new ArgumentException("Singular camera projection.");
         bool ortho = MathF.Abs(projection.M44 - 1) < .001f;
         var offset = renderer.SampleOffset;
-        Camera data = new() {
+        return new Camera() {
             Projection = projection, Inverse = inverse, CameraToWorld = camera,
             ToPrevious = toPrev, ToCurrent = toCurrent, Near = near, Far = far,
             Fov = ortho ? MathF.PI / 2 : 2 * MathF.Atan(1 / projection.M22),
-            Aspect = (float)renderer.PresentedWidth / renderer.PresentedHeight,
-            JitterX = offset.X * renderer.PresentedWidth / renderer.Width,
-            JitterY = offset.Y * renderer.PresentedHeight / renderer.Height,
+            Aspect = (float)width / height,
+            JitterX = offset.X * width / renderer.Width,
+            JitterY = offset.Y * height / renderer.Height,
             Reverse = reverse ? 1u : 0u, Ortho = ortho ? 1u : 0u,
-            Reset = reset ? 1u : 0u, Generated = enabled ? GeneratedFrames : 0, Sync = VSync ? 1u : 0
+            Reset = reset ? 1u : 0u, Sync = VSync ? 1u : 0
         };
+    }
+
+    /// <summary>Supply scene-resolution constants for the Streamline DLSS/DLAA
+    /// recorder after Submit and before the offscreen resolve. The display
+    /// pass uses its own grid and the same frame token.</summary>
+    public void PrepareScene(FrameRenderer renderer, Matrix4x4 view, float near, float far)
+    {
+        Require(Phase.Rendering);
+        if (scene == 0) throw new NotSupportedException("This Streamline build lacks scene reconstruction.");
+        var token = renderer.DisplayHistory.Token;
+        if (token == 0 || !renderer.TemporalReconstruction)
+            throw new InvalidOperationException("Submit a tracked temporal frame first.");
+        var data = MakeCamera(renderer, view, near, far, renderer.Width, renderer.Height);
+        ((delegate* unmanaged[Cdecl]<nint,Camera*,ulong,void>)scene)(session, &data, token);
+    }
+
+    /// <summary>Pass the view matrix used for Submit. Resolve with HWND 0
+    /// and keep the last UI layer separate so generated frames retain it.</summary>
+    public void Present(FrameRenderer renderer, int width, int height, Matrix4x4 view,
+        float near, float far, bool enabled, ReadOnlySpan<byte> overlay = default)
+    {
+        Require(Phase.Rendering);
+        if (enabled && (GeneratedFrames == 0 || GeneratedFrames > Last.MaximumGenerated))
+            throw new ArgumentOutOfRangeException(nameof(GeneratedFrames));
+        if (enabled && VSync && !Last.SupportsVSync)
+            throw new NotSupportedException("VSync is unavailable with DLSS Frame Generation.");
+        var (token, _, clip, _) = renderer.DisplayHistory;
+        var data = MakeCamera(renderer, view, near, far, renderer.PresentedWidth, renderer.PresentedHeight);
+        data.Generated = enabled ? GeneratedFrames : 0;
         setCamera(session, &data);
         try { renderer.DisplayDx12(width, height, overlay, display, session); }
         catch (InvalidOperationException e)
@@ -214,7 +236,7 @@ public sealed unsafe class StreamlineSession : IDisposable
             throw;
         }
         ReadState();
-        previous = enabled ? token : 0;
+        previous = token;
         prior = clip;
         phase = Phase.Ready;
     }
