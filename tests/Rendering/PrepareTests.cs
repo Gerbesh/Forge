@@ -71,6 +71,11 @@ internal static class PrepareTests
             Task.Run(()=>FrameRenderer.Device).Result!=published)
             throw new Exception($"Host cannot see the background device: {published}");
 
+        var backend=FrameRenderer.Backend;
+        if(backend==GraphicsBackend.None || !published.Contains($" / {backend} / ") ||
+            Task.Run(()=>FrameRenderer.Backend).Result!=backend)
+            throw new Exception($"Incorrect device backend {backend} for {published}");
+
         var r=new FrameRenderer{Grade=Grade};
         var camera=Matrix4x4.CreateOrthographic(16,9,.5f,25);
         var quad=OverlayQuad.World(9,new(0,0,-2),new(2,0,0),new(0,2,0),Vector4.Zero,depthBias:-1);
@@ -142,7 +147,8 @@ internal static class PrepareTests
         }
         if(FrameRenderer.Device!=published)throw new Exception("Device changed after first draw");
         Task.Run(FrameRenderer.Shutdown).GetAwaiter().GetResult();
-        if(FrameRenderer.Device!="Not initialized")throw new Exception("Device survived worker shutdown");
+        if(FrameRenderer.Device!="Not initialized" || FrameRenderer.Backend!=GraphicsBackend.None)
+            throw new Exception("Device survived worker shutdown");
         Expect(WarmupPipelines.None);
         const WarmupPipelines deferred=WarmupPipelines.DeferredMotion|WarmupPipelines.DeferredMotionReversed|
             WarmupPipelines.Deferred|WarmupPipelines.Particles;

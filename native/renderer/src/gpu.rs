@@ -629,7 +629,7 @@ pub struct Gpu {
     surface: Option<Surface>,
     small_surface: Option<Surface>,
     timing: Option<Timing>,
-    pub info: String,
+    pub info: AdapterInfo,
 }
 
 impl Gpu {
@@ -759,9 +759,8 @@ impl Gpu {
             None => pollster::block_on(adapter.request_device(&descriptor, None))
                 .map_err(|e| e.to_string())?,
         };
-        let ad = adapter.get_info();
-        let info = format!("{} / {:?} / wgpu 24", ad.name, ad.backend);
-        let parallel = parallel_shaders(ad.backend);
+        let info = adapter.get_info();
+        let parallel = parallel_shaders(info.backend);
         Phase::World.publish();
         device.push_error_scope(ErrorFilter::Validation);
         let timing = features

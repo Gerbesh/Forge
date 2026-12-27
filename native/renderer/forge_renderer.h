@@ -819,6 +819,12 @@ int32_t forge_renderer_poll_preview(uint8_t *rgba, uint32_t width, uint32_t heig
 /* Shared adapter after preparation or lazy initialization, including from
    another thread. Copy before the next info query on the calling thread. */
 const char *forge_renderer_info(void);
+/* Selected device API. Does not initialize a device or read the environment. */
+enum ForgeGraphicsBackend {
+    FORGE_BACKEND_NONE = 0, FORGE_BACKEND_DX12 = 1, FORGE_BACKEND_VULKAN = 2,
+    FORGE_BACKEND_METAL = 3, FORGE_BACKEND_OTHER = 4
+};
+uint32_t forge_renderer_backend(void);
 /* Thread-local. Copy before the next rendering call on this thread. */
 const char *forge_renderer_error(void);
 /* 1 if the most recent render on this thread reused a retained direct scene.

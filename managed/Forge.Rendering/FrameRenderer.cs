@@ -3,6 +3,8 @@ using System.Runtime.InteropServices;
 
 namespace Forge;
 
+public enum GraphicsBackend : uint { None, Dx12, Vulkan, Metal, Other }
+
 /// <summary>Optional inline directional shadow queries. Off retains conventional shadows.</summary>
 public enum RayShadowMode : uint { Off, Hard = 8, Soft = 16 }
 
@@ -98,6 +100,7 @@ public sealed partial class FrameRenderer
     public static bool ActiveRayPointShadows => (forge_renderer_ray_status() & 2048) != 0;
 
     [DllImport("forge_renderer")] static extern IntPtr forge_renderer_info();
+    [DllImport("forge_renderer")] static extern GraphicsBackend forge_renderer_backend();
     [DllImport("forge_renderer")] static extern IntPtr forge_renderer_error();
     [DllImport("forge_renderer")] static extern double forge_gpu_ms();
     [DllImport("forge_renderer")] static extern uint forge_renderer_reused_scene();
@@ -110,6 +113,9 @@ public sealed partial class FrameRenderer
     /// <summary>Shared adapter and backend after preparation or lazy initialization
     /// on any thread. Returns "Not initialized" before startup and after shutdown.</summary>
     public static string Device => Marshal.PtrToStringUTF8(forge_renderer_info()) ?? "";
+    /// <summary>Actual device API, including after a fallback. None before preparation
+    /// and after shutdown. Does not create a device or wait for a draw.</summary>
+    public static GraphicsBackend Backend => forge_renderer_backend();
     public static double GpuMilliseconds => forge_gpu_ms();
     /// <summary>True when the last submission on this thread reused scene colour and depth.
     /// HUD and overlays are still composed on each presentation. No GPU synchronization.</summary>

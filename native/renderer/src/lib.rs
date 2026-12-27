@@ -12,11 +12,29 @@ use std::sync::{Arc, Mutex};
 static GPU: Mutex<Option<gpu::Gpu>> = Mutex::new(None);
 // Published under the GPU lock, queried independently by hosts loading on
 // another thread. Never wait for a draw or shader compilation to read this.
-static DEVICE_INFO: Mutex<Option<Arc<CString>>> = Mutex::new(None);
+struct DeviceInfo {
+    label: Arc<CString>,
+    backend: u32,
+}
+static DEVICE_INFO: Mutex<Option<DeviceInfo>> = Mutex::new(None);
 
 fn publish_device(gpu: Option<&gpu::Gpu>) {
-    *DEVICE_INFO.lock().unwrap_or_else(|e| e.into_inner()) =
-        gpu.map(|g| Arc::new(message(&g.info)));
+    let next = gpu.map(|g| {
+        let ad = &g.info;
+        DeviceInfo {
+            label: Arc::new(message(&format!(
+                "{} / {:?} / wgpu 24",
+                ad.name, ad.backend
+            ))),
+            backend: match ad.backend {
+                wgpu::Backend::Dx12 => 1,
+                wgpu::Backend::Vulkan => 2,
+                wgpu::Backend::Metal => 3,
+                _ => 4,
+            },
+        }
+    });
+    *DEVICE_INFO.lock().unwrap_or_else(|e| e.into_inner()) = next;
 }
 // Only the cold initializer publishes a phase, under the GPU lock. The
 // loading screen can sample this independently while the driver compiles.
@@ -101,11 +119,21 @@ pub struct Vertex {
 const _: () = assert!(std::mem::size_of::<Vertex>() == 40);
 
 #[unsafe(no_mangle)]
+pub extern "C" fn forge_renderer_backend() -> u32 {
+    DEVICE_INFO
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map_or(0, |ad| ad.backend)
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn forge_renderer_info() -> *const c_char {
     let snapshot = DEVICE_INFO
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .clone();
+        .as_ref()
+        .map(|ad| ad.label.clone());
     let ptr = snapshot
         .as_ref()
         .map_or(c"Not initialized".as_ptr(), |s| s.as_ptr());
