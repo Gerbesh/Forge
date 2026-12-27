@@ -416,7 +416,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
             paused=!resumeAfterMenu;
             clock.Restart();
         }
-        menu.Toggle(direct.Requested);
+        menu.Toggle(direct.Requested,direct.Lighting);
         previous=null;
         bar=null;
         redraw=true;
@@ -426,7 +426,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
     {
         if (action=="back") { ToggleMenu(); return; }
         if (action!=null && direct?.Menu?.Choose(action) is { } mode)
-            direct.SelectMode(mode);
+            direct.ApplyGraphics(mode);
         redraw=true;
     }
 

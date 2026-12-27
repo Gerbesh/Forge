@@ -3,6 +3,8 @@ using static Forge.WindowUi;
 
 namespace Forge;
 
+internal readonly record struct LightingChoice(RayShadowMode Shadows,bool Ambient,bool Indirect,bool Reflections);
+
 // Alternative to the single-provider command line. The first scene always
 // uses TAA or Off while the standalone recorders are probed on the device.
 internal sealed class GraphicsMenu : IDisposable
@@ -13,7 +15,10 @@ internal sealed class GraphicsMenu : IDisposable
     readonly CancellationTokenSource stop=new();
     Task<ReconstructionCatalog>? pending;
     ReconstructionCatalog? catalog;
-    readonly bool ru;
+    readonly bool ru, hasReflectors, fixedResolution, inspectGuides;
+    readonly bool rays=FrameRenderer.SupportsRayShadows;
+    bool lightingTab;
+    LightingChoice lighting, appliedLighting;
     string T(string en,string russian)=>ru ? russian : en;
     internal string Caption=>T("Graphics","Графика")+"   F2";
     internal bool Checking=>catalog==null;
@@ -39,18 +44,23 @@ internal sealed class GraphicsMenu : IDisposable
         return true;
     }
 
-    internal GraphicsMenu(Args args,Guid project,string language)
+    internal GraphicsMenu(Args args,Guid project,string language,bool hasReflectors)
     {
         string? File(string id)=>args.Get(id) is string s ? Path.GetFullPath(s) : null;
         Modules=new(File("dlss-module"),project,File("xess-module"),File("fsr-module"));
         ru=language=="ru";
+        this.hasReflectors=hasReflectors;
+        fixedResolution=!args.Has("gpu-budget-ms");
+        inspectGuides=hasReflectors && fixedResolution && args.Has("dlss-module");
     }
 
     internal void Start(UiRect view)
     {
         if (catalog==null && pending==null)
         {
-            pending=Modules.ProbeAsync(view.Width,view.Height,cancellationToken:stop.Token);
+            pending=inspectGuides
+                ? Modules.ProbeWithRayReconstructionAsync(view.Width,view.Height,cancellationToken:stop.Token)
+                : Modules.ProbeAsync(view.Width,view.Height,cancellationToken:stop.Token);
             checks++;
         }
     }
@@ -76,7 +86,7 @@ internal sealed class GraphicsMenu : IDisposable
         if (Supports(new(method,ReconstructionPreset.Quality))) return new(method,ReconstructionPreset.Quality);
         if (catalog!=null)
             foreach (var item in catalog.Options)
-                if (item.Settings.Method==method && item.Available) return item.Settings;
+                if (!item.Settings.RayReconstruction && item.Settings.Method==method && item.Available) return item.Settings;
         return null;
     }
 
@@ -88,6 +98,8 @@ internal sealed class GraphicsMenu : IDisposable
             for (int i=1;i<=all.Length;i++)
             {
                 var next=new ReconstructionSettings(current.Method,all[((int)current.Preset+i)%all.Length]);
+                if (current.RayReconstruction)
+                    next=next with { RayReconstruction=true };
                 if (Supports(next)) return next;
             }
             return current;
@@ -101,10 +113,12 @@ internal sealed class GraphicsMenu : IDisposable
         return current;
     }
 
-    internal void Toggle(ReconstructionSettings requested)
+    internal void Toggle(ReconstructionSettings requested,LightingChoice light)
     {
         Visible=!Visible;
         choice=requested;
+        appliedLighting=lighting=light;
+        lightingTab=false;
         Focus="method"+choice.Method;
         Layout=null;
     }
@@ -115,25 +129,41 @@ internal sealed class GraphicsMenu : IDisposable
         if (Layout!=null) Focus=Layout.Move(Focus,direction);
     }
 
-    internal ReconstructionSettings? Choose(string action)
+    internal (ReconstructionSettings Mode, LightingChoice Light)? Choose(string action)
     {
         if (Layout==null || !Layout.Focus.Contains(action)) return null;
         if (action=="apply")
         {
             if (!Supports(choice)) return null;
             edits++;
-            return choice;
+            return (choice,lighting);
         }
         dirty=true;
         Focus=action;
-        if (action.StartsWith("method",StringComparison.Ordinal))
+        if (action is "picture" or "lighting")
+            lightingTab=action=="lighting";
+        else if (action.StartsWith("method",StringComparison.Ordinal))
         {
             var preset=choice.Method is ReconstructionMethod.Taa or ReconstructionMethod.Off
                 ? ReconstructionPreset.Quality : choice.Preset;
-            choice=First(Enum.Parse<ReconstructionMethod>(action[6..]),preset) ?? choice;
+            var method=Enum.Parse<ReconstructionMethod>(action[6..]);
+            if (method!=choice.Method) choice=First(method,preset) ?? choice;
         }
         else if (action.StartsWith("preset",StringComparison.Ordinal))
             choice=choice with { Preset=Enum.Parse<ReconstructionPreset>(action[6..]) };
+        else if (action.StartsWith("shadow",StringComparison.Ordinal))
+            lighting=lighting with { Shadows=Enum.Parse<RayShadowMode>(action[6..]) };
+        else if (action is "screen" or "rtao")
+            lighting=lighting with { Ambient=action=="rtao" };
+        else if (action is "direct" or "rtgi")
+            lighting=lighting with { Indirect=action=="rtgi" };
+        else if (action is "matte" or "mirror")
+        {
+            lighting=lighting with { Reflections=action=="mirror" };
+            if (!lighting.Reflections) choice=choice with { RayReconstruction=false };
+        }
+        else if (action is "plain" or "guided")
+            choice=choice with { RayReconstruction=action=="guided" };
         // SDL can deliver selection and Apply together before the next paint.
         // Refresh hit bounds and focus order now, leaving GPU composition batched.
         Build(new UiRect(0,0,Layout.Width,Layout.Height),Layout.Scale);
@@ -160,13 +190,15 @@ internal sealed class GraphicsMenu : IDisposable
             ? "DLAA" : Method(s.Method)+"  ·  "+Quality(s);
 
     const string mint="#60E4C5", ink="#0C1922", pale="#ACC4D1";
-    internal bool Update(UiRect panel,float scale,ReconstructionController control,int w,int h)
+    internal bool Update(UiRect panel,float scale,ReconstructionController control,int w,int h,LightingChoice light)
     {
-        var next=(control.Requested,control.Active,w,h,control.OutputWidth,control.OutputHeight,control.Preparing);
-        if (!dirty && Layout!=null && display==next && Layout.Width==panel.Width && Layout.Height==panel.Height)
+        var next=(control.Requested,control.LastFrame?.Actual ?? control.Active,w,h,
+            control.OutputWidth,control.OutputHeight,control.Preparing);
+        if (!dirty && Layout!=null && display==next && appliedLighting==light && Layout.Width==panel.Width && Layout.Height==panel.Height)
             return false;
         dirty=false;
         display=next;
+        appliedLighting=light;
         Build(panel,scale);
         return true;
     }
@@ -177,7 +209,7 @@ internal sealed class GraphicsMenu : IDisposable
         UiNode Option(string id,string label,bool selected=false,bool enabled=true)
         {
             focus.Add(id);
-            string caption=selected && id!="apply" ? "●  "+label : label;
+            string caption=selected && id is not ("apply" or "picture" or "lighting") ? "●  "+label : label;
             return Button(id,caption,0) with { Size=15,PadX=4,Enabled=enabled,
                 Fill=!enabled ? "#132530" : selected ? mint : "#1D3442",
                 Color=!enabled ? "#869EAB" : selected ? ink : "#EAF3F6" };
@@ -190,12 +222,13 @@ internal sealed class GraphicsMenu : IDisposable
         bool builtin=choice.Method is ReconstructionMethod.Off or ReconstructionMethod.Taa;
         bool fallback=display.Active!=display.Mode.Method;
         string status=display.Loading ? T("Loading ","Загрузка ")+Method(display.Mode.Method) :
-            fallback ? T("Fallback to TAA","Резервный режим TAA") : T("Active","Сейчас")+"   ·   "+Name(display.Mode);
+            fallback ? T("Fallback","Резервный режим")+"   ·   "+Method(display.Active) : T("Active","Сейчас")+"   ·   "+Name(display.Mode);
+        if (display.Mode.RayReconstruction && !fallback && !display.Loading) status+=" RR";
         string info=Checking ? T("Checking graphics modes…","Проверяем видеокарту…") :
             choice!=display.Mode ? T("Selected","Выбрано")+"   ·   "+Name(choice) :
             catalog!.OutputWidth!=display.OutWidth || catalog.OutputHeight!=display.OutHeight
                 ? T("Tested at","Проверено при")+$"   {catalog.OutputWidth} × {catalog.OutputHeight}" :
-            T("Available modes","Доступно режимов")+"   "+catalog.Options.Count(o=>o.Available)+" / "+catalog.Options.Count;
+            T("Available modes","Доступно режимов")+"   "+catalog.Options.Count(o=>o.Available && !o.Settings.RayReconstruction)+" / "+catalog.Options.Count(o=>!o.Settings.RayReconstruction);
         var adapter=FrameRenderer.Device.Split(" / ")[0];
         if (adapter.Length>36) adapter=adapter[..34]+"…";
         UiNode presetGrid()
@@ -207,24 +240,74 @@ internal sealed class GraphicsMenu : IDisposable
                     : T("The scene is rendered without temporal anti-aliasing.",
                         "Сцена без временного сглаживания."),0,17) with { Wrap=true }] };
             return new("presets","grid") {Columns=2,Gap=7,Children=Enum.GetValues<ReconstructionPreset>()
-                .Select(p=>new ReconstructionSettings(choice.Method,p)).Where(s=>s.IsValid)
+                .Select(p=>choice with { Preset=p }).Where(s=>s.IsValid)
                 .Select(s=>Option("preset"+s.Preset,Quality(s),choice==s,Supports(s))).ToArray()};
         }
+        UiNode Section(string id,string label,params UiNode[] options)=>
+            new(id,"column") { Length=56, Gap=4, Children=[
+                Text(id+"Label",label,18,15,"#EAF3F6",true),
+                new UiNode(id+"Options","row"){ Gap=7,Children=options }
+            ] };
+        UiNode[] LightPage()
+        {
+            string off=T("Off","Выкл."), on=T("On","Вкл.");
+            bool canReflect=rays && hasReflectors;
+            bool guided=choice.RayReconstruction;
+            bool canGuide=canReflect && fixedResolution && lighting.Reflections &&
+                choice.Method==ReconstructionMethod.Dlss && Supports(choice with { RayReconstruction=true });
+            string hint=!rays ? T("This device does not support ray tracing.","Видеокарта не поддерживает трассировку лучей.") :
+                !hasReflectors ? T("This scene has no reflective materials.","В сцене нет отражающих материалов.") :
+                !fixedResolution ? T("Ray Reconstruction requires a fixed render size.","Для Ray Reconstruction отключите динамическое разрешение.") :
+                Checking ? T("Checking graphics modes…","Проверяем видеокарту…") :
+                First(ReconstructionMethod.Dlss,ReconstructionPreset.Quality)==null ?
+                    T("Ray Reconstruction requires the NVIDIA DLSS module.","Для Ray Reconstruction нужен модуль NVIDIA DLSS.") :
+                choice.Method!=ReconstructionMethod.Dlss ?
+                    T("Select DLSS or DLAA on the Image tab for Ray Reconstruction.","Для Ray Reconstruction выберите DLSS или DLAA на вкладке «Изображение».") :
+                !lighting.Reflections ? T("Enable reflections for Ray Reconstruction.","Для Ray Reconstruction включите отражения.") :
+                !canGuide ? T("This module or preset lacks Ray Reconstruction.","Этот модуль или пресет не поддерживает Ray Reconstruction.") :
+                T("Ray Reconstruction uses depth and material data to restore reflections.",
+                    "Ray Reconstruction восстанавливает отражения по глубине и материалам.");
+            UiNode Shadow(RayShadowMode mode,string label)=>Option("shadow"+mode,label,
+                lighting.Shadows==mode,mode==RayShadowMode.Off || rays);
+            return [
+                Section("sun",T("Sun shadows","Тени от солнца"),
+                    Shadow(RayShadowMode.Off,T("Raster","Обычные")),
+                    Shadow(RayShadowMode.Hard,T("Hard","Чёткие")),
+                    Shadow(RayShadowMode.Soft,T("Soft","Мягкие"))),
+                Section("ambient",T("Ambient occlusion","Контактные тени"),
+                    Option("screen",T("Screen space","Экранные"),!lighting.Ambient),
+                    Option("rtao","RTAO",lighting.Ambient,rays)),
+                Section("bounce",T("Indirect lighting","Непрямой свет"),
+                    Option("direct",off,!lighting.Indirect),
+                    Option("rtgi","RTGI",lighting.Indirect,rays)),
+                Section("reflections",T("Ray-traced reflections","Лучевые отражения"),
+                    Option("matte",off,!lighting.Reflections),
+                    Option("mirror",on,lighting.Reflections,canReflect)),
+                Section("reconstruction","DLSS Ray Reconstruction",
+                    Option("plain",off,!guided), Option("guided",on,guided,canGuide)),
+                Text("hint",hint,0,14) with { Wrap=true }
+            ];
+        }
+        UiNode[] PicturePage()=>[
+            Text("method",T("Reconstruction","Сглаживание и масштаб"),23,16,"#EAF3F6",true),
+            Row("builtin",Mode(ReconstructionMethod.Taa),Mode(ReconstructionMethod.Off)),
+            Row("vendor",Mode(ReconstructionMethod.Dlss),Mode(ReconstructionMethod.Fsr),Mode(ReconstructionMethod.Xess)),
+            Text("quality",T("Quality","Качество"),23,16,"#EAF3F6",true),
+            presetGrid(),
+            Text("info",info,30,15,Checking ? "#FFD092" : pale)
+        ];
+        bool changed=choice!=display.Mode || lighting!=appliedLighting;
         var root=new UiNode("graphics","column") { PadX=17,PadY=17,Gap=10,Fill=ink,Radius=10,
             Children=[
-                Text("heading",T("Graphics","Графика"),34,24,"#EAF3F6",true),
+                Row("tabs",Option("picture",T("Image","Изображение"),!lightingTab),
+                    Option("lighting",T("Lighting","Освещение"),lightingTab)) with { Length=34 },
                 Text("device",adapter,22,16),
                 new UiNode("live","column") { Length=66,Gap=3,PadX=12,PadY=8,Fill="#132F35",Radius=8,
                     Children=[Text("mode",status,25,17,fallback ? "#FFD092" : mint,true),
                         Text("size",$"{display.Width} × {display.Height}   →   {display.OutWidth} × {display.OutHeight}",0,15)] },
-                Text("method",T("Reconstruction","Сглаживание и масштаб"),23,16,"#EAF3F6",true),
-                Row("builtin",Mode(ReconstructionMethod.Taa),Mode(ReconstructionMethod.Off)),
-                Row("vendor",Mode(ReconstructionMethod.Dlss),Mode(ReconstructionMethod.Fsr),Mode(ReconstructionMethod.Xess)),
-                Text("quality",T("Quality","Качество"),23,16,"#EAF3F6",true),
-                presetGrid(),
-                Text("info",info,30,15,Checking ? "#FFD092" : pale),
+                .. (lightingTab ? LightPage() : PicturePage()),
                 Row("footer",Option("back",T("Back","Назад")+"   Esc"),
-                    Option("apply",T("Apply","Применить"),true,(choice!=display.Mode || fallback && !display.Loading) && Supports(choice)))
+                    Option("apply",T("Apply","Применить"),true,(changed || fallback && !display.Loading) && Supports(choice)))
             ]};
         Layout=new UiLayout(new(1,[],root),panel.Width,panel.Height,scale,new Dictionary<string,string>(),
             key=>key,new Dictionary<string,UiNode>(),focus);
@@ -232,7 +315,10 @@ internal sealed class GraphicsMenu : IDisposable
     }
 
     internal object Report()=>new {checks,edits,checking=Checking,width=catalog?.OutputWidth,
-        height=catalog?.OutputHeight,options=catalog?.Options.Select(o=>new {method=o.Settings.Method.ToString(),
+        height=catalog?.OutputHeight,rays,hasReflectors,fixedResolution,
+        guided=catalog?.Options.Where(o=>o.Settings.RayReconstruction).Select(o=>new {
+            preset=o.Settings.Preset.ToString(),state=o.Availability.ToString(),o.Reason}),
+        options=catalog?.Options.Where(o=>!o.Settings.RayReconstruction).Select(o=>new {method=o.Settings.Method.ToString(),
             preset=o.Settings.Preset.ToString(),state=o.Availability.ToString(),o.RenderWidth,o.RenderHeight,o.Reason})};
 
     public void Dispose()

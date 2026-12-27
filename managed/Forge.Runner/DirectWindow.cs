@@ -39,8 +39,26 @@ internal sealed class DirectWindow : IDisposable
     internal GraphicsMenu? Menu { get; }
     internal ReconstructionSettings Requested=>requested;
 
-    internal void SelectMode(ReconstructionSettings setting)
+    internal LightingChoice Lighting=>new(r.RayShadows,r.RayAmbient.Radius>0,r.RayIndirect.Radius>0,useReflections);
+
+    internal void ApplyGraphics((ReconstructionSettings Mode,LightingChoice Light) selected)
     {
+        if (Lighting!=selected.Light)
+        {
+            var next=selected.Light;
+            r.RayShadows=next.Shadows;
+            r.RayAmbient=next.Ambient ? Reconstruct.AmbientPreset : default;
+            r.RayIndirect=next.Indirect ? Reconstruct.IndirectPreset : default;
+            useReflections=next.Reflections;
+            r.Reflectors=useReflections ? coatings : default;
+            Invalidate();
+        }
+        SelectMode(selected.Mode);
+    }
+
+    void SelectMode(ReconstructionSettings setting)
+    {
+        rayReconstruction=setting.RayReconstruction;
         if (requested==setting && (control.Preparing || control.Active==setting.Method)) return;
         requested=setting;
         configured=false;
@@ -48,12 +66,12 @@ internal sealed class DirectWindow : IDisposable
 
     internal void PaintMenu(WindowUi ui,StreamingLayer card,UiRect panel,float scale)
     {
-        if (Menu!.Update(panel,scale,control,sourceWidth,sourceHeight))
+        if (Menu!.Update(panel,scale,control,sourceWidth,sourceHeight,Lighting))
             ui.Paint(card,Menu.Layout!,Menu.Focus,this,panel);
     }
     readonly Reflector[] coatings;
     bool useReflections, reflectionsActive, rayAmbientActive, rayIndirectActive;
-    readonly bool rayReconstruction;
+    bool rayReconstruction;
     int guidedFrames;
     readonly string? module;
     readonly Guid app;
@@ -147,7 +165,7 @@ internal sealed class DirectWindow : IDisposable
         stream?.Attach(handle,sync);
         if (stream!=null && vendor==ReconstructionMethod.Dlss)
             module=stream.Live==null ? null : stream.Library;
-        if (GraphicsMenu.Enabled(args)) Menu=new GraphicsMenu(args,app,design.Locale);
+        if (GraphicsMenu.Enabled(args)) Menu=new GraphicsMenu(args,app,design.Locale,coatings.Length>0);
         bool background=args.Get("background-dlss")=="on";
         control=new ReconstructionController(r) {
             BackgroundReconstruction=Menu!=null || (rayReconstruction && background), BackgroundDlss=background
