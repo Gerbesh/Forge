@@ -2,6 +2,9 @@ use super::*;
 #[cfg(windows)]
 #[path = "dx12.rs"]
 mod dx12;
+#[cfg(windows)]
+#[path = "dx12_display.rs"]
+mod dx12_display;
 #[cfg(any(windows, target_os = "linux"))]
 #[path = "native.rs"]
 mod native;
@@ -127,6 +130,8 @@ pub(super) struct Screen {
     swap: Option<Swap>,
     capture_next_pair: bool,
     captured_pair: Option<Image>,
+    #[cfg(windows)]
+    display_pass: Option<dx12_display::Display>,
     pub(super) result: Image,
 }
 
@@ -415,6 +420,8 @@ impl Screen {
             swap: None,
             capture_next_pair: false,
             captured_pair: None,
+            #[cfg(windows)]
+            display_pass: None,
             result,
         }
     }

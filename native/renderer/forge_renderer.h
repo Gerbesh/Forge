@@ -468,6 +468,24 @@ int32_t forge_renderer_try_drain_dx12(void);
 #ifdef _WIN32
 typedef void (*ForgeDx12Visitor)(void *context, void *device);
 int32_t forge_renderer_visit_dx12(ForgeDx12Visitor visit, void *context);
+
+/* Windows external swap chain, ABI 1. Call after a tracked offscreen resolve.
+   Supply an optional full-window premultiplied BGRA8 layer. The five GPU
+   textures are final RGBA8, HUD-free RGBA8, device depth R32F, unjittered
+   current-to-previous UV flow RG16F and premultiplied UI RGBA8. Borrowed
+   until return. Submit all work to the supplied direct queue, restoring
+   RENDER_TARGET on every texture. No exceptions or renderer re-entry. */
+typedef struct ForgeDx12DisplayFrame {
+    uint32_t size, version, width, height, x, y, viewport_width, viewport_height;
+    void *device, *queue, *color, *hudless, *depth, *motion, *ui;
+} ForgeDx12DisplayFrame;
+typedef int32_t (*ForgeDx12Display)(void *context, const ForgeDx12DisplayFrame *frame);
+int32_t forge_renderer_display_dx12(uint64_t token, const uint8_t *overlay_bgra,
+                                    uint32_t width, uint32_t height,
+                                    ForgeDx12Display display, void *context);
+/* Diagnostic readback of the application frame before the DXGI copy.
+   Excludes any frames synthesized by the external presentation API. */
+int32_t forge_renderer_display_capture(uint64_t token, uint8_t *rgba, uint32_t width, uint32_t height);
 #endif
 
 /* Trusted Vulkan world pass, ABI v1/v2. The same lifetime, synchronous

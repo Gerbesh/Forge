@@ -94,7 +94,7 @@ pub(crate) struct NativePass {
     slots: [Option<Slot>; SLOTS],
 }
 
-fn raw(texture: &Texture) -> Result<*mut c_void, String> {
+pub(super) fn raw(texture: &Texture) -> Result<*mut c_void, String> {
     // All owners remain pinned during recording and execution.
     unsafe { texture.as_hal::<hal::api::Dx12, _, _>(|t| t.map(|t| t.raw_resource().as_raw())) }
         .ok_or_else(|| "DX12 texture unavailable".into())

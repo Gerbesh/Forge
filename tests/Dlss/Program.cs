@@ -4,6 +4,12 @@ using System.Drawing.Imaging;
 using System.Numerics;
 using System.Text.Json;
 
+if (args is ["--streamline" or "--streamline-foreground",var slModule,var slRoot,var slHeight,var slOutput])
+{
+    StreamlineChecks.Run(slModule,slRoot,int.Parse(slHeight),slOutput,args[0]=="--streamline-foreground");
+    return;
+}
+
 if (args is ["--pair-layers",var pairLibrary,var projectPath,var layerHeight,var destination])
 {
     InterpolationChecks.Layers(pairLibrary,projectPath,int.Parse(layerHeight),destination);

@@ -15,7 +15,7 @@ pub struct CanvasFrame {
 
 pub(super) struct Canvas {
     pub(super) image: Image,
-    origin: (u32, u32),
+    pub(super) origin: (u32, u32),
     bytes: Vec<u8>,
     revision: u64,
 }

@@ -9,7 +9,7 @@ internal static class InterpolationChecks
         if (!success) throw new InvalidOperationException(detail);
     }
 
-    static unsafe void Save(string file,int width,int height,byte[] pixels)
+    internal static unsafe void Save(string file,int width,int height,byte[] pixels)
     {
         fixed (byte* ptr=pixels)
         {

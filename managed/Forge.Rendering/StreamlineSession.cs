@@ -1,0 +1,237 @@
+using System.Numerics;
+using System.Runtime.InteropServices;
+
+namespace Forge;
+
+/// <summary>Driver data for the last application frame. Presented is the SDK's
+/// per-frame multiplier, not a count of physical display refreshes.</summary>
+public readonly record struct StreamlineReport(uint Status, uint Presented, uint MaximumGenerated,
+    uint MinimumDimension, bool SupportsVSync);
+
+public sealed partial class FrameRenderer
+{
+    internal (ulong Token, ulong Previous, Matrix4x4 Clip, bool Reverse) DisplayHistory =>
+        (motionToken, submittedTemporal.Previous, projection, lastReversedZ);
+
+    [DllImport("forge_renderer")]
+    static extern unsafe int forge_renderer_display_dx12(ulong token, byte* overlay, int width, int height,
+        nint display, nint context);
+
+    [DllImport("forge_renderer")]
+    static extern unsafe int forge_renderer_display_capture(ulong token, byte* rgba, int width, int height);
+
+    /// <summary>Read the composed application frame in RGBA, including its UI.
+    /// Frames generated inside the driver are not accessible through this API.</summary>
+    public unsafe void CaptureDisplay(int width, int height, Span<byte> rgba)
+    {
+        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+        if (width is < 1 or > 8192 || height is < 1 or > 8192 || rgba.Length != width * height * 4)
+            throw new ArgumentException("Expected full-window RGBA8 output.");
+        fixed (byte* ptr = rgba)
+            CheckWindow(forge_renderer_display_capture(motionToken, ptr, width, height));
+    }
+
+    internal unsafe void DisplayDx12(int width, int height, ReadOnlySpan<byte> overlay, nint display, nint context)
+    {
+        if (!onGpu || !PresentedTemporal || motionToken == 0 || submittedTemporal.Current != motionToken)
+            throw new InvalidOperationException("Resolve a temporal frame offscreen before display.");
+        if (width is < 1 or > 8192 || height is < 1 or > 8192 ||
+            (!overlay.IsEmpty && overlay.Length != width * height * 4))
+            throw new ArgumentException("Expected full-window premultiplied BGRA8 UI.");
+        fixed (byte* ptr = overlay)
+            CheckWindow(forge_renderer_display_dx12(motionToken, ptr, width, height, display, context));
+    }
+}
+
+/// <summary>One opt-in Streamline DX12 flip chain. Start before creating the
+/// graphics device. Use on the presentation thread and dispose before window
+/// or renderer teardown. Owns Reflex, do not use a separate Reflex session.</summary>
+public sealed unsafe class StreamlineSession : IDisposable
+{
+    [StructLayout(LayoutKind.Sequential)]
+    struct Camera
+    {
+        public Matrix4x4 Projection, Inverse, ToPrevious, ToCurrent, CameraToWorld;
+        public float Near, Far, Fov, Aspect, JitterX, JitterY;
+        public uint Reverse, Ortho, Reset, Generated, Sync;
+    }
+
+    struct Stats { public uint Status, Presented, Maximum, Minimum, Vsync; }
+
+    [DllImport("forge_renderer", EntryPoint="forge_renderer_visit_dx12")]
+    static extern int Visit(delegate* unmanaged[Cdecl]<nint*,nint,void> callback, nint* result);
+
+    [UnmanagedCallersOnly(CallConvs=[typeof(System.Runtime.CompilerServices.CallConvCdecl)])]
+    static void Retain(nint* result, nint device)
+    {
+        Marshal.AddRef(device);
+        *result = device;
+    }
+
+    readonly delegate* unmanaged[Cdecl]<nint,void> stop;
+    readonly delegate* unmanaged[Cdecl]<nint,nint,nint,uint,int> attach;
+    readonly delegate* unmanaged[Cdecl]<nint,int> begin, render, pause;
+    readonly delegate* unmanaged[Cdecl]<nint,Camera*,void> setCamera;
+    readonly delegate* unmanaged[Cdecl]<nint,Stats*,void> report;
+    readonly delegate* unmanaged[Cdecl]<nint> error;
+    readonly nint display;
+    readonly int thread = Environment.CurrentManagedThreadId;
+    nint module, session;
+    enum Phase { Started, Ready, Simulating, Rendering, Failed }
+    Phase phase;
+    Matrix4x4 prior;
+    ulong previous;
+
+    public StreamlineReport Last { get; private set; }
+
+    /// <summary>Number of extra frames requested per source frame when enabled.
+    /// Must be within the device limit returned by Attach.</summary>
+    public uint GeneratedFrames { get; set; } = 1;
+    public bool VSync { get; set; }
+
+    /// <summary>Load a trusted local ForgeStreamline module and the signed
+    /// release runtime alongside it. Each application needs its own project ID.</summary>
+    public StreamlineSession(string path, Guid project)
+    {
+        if (!OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture != Architecture.X64)
+            throw new PlatformNotSupportedException("Streamline requires Windows x64.");
+        if (project == Guid.Empty) throw new ArgumentException("Missing project ID.", nameof(project));
+        path = Path.GetFullPath(path);
+        module = NativeLibrary.Load(path);
+        try
+        {
+            nint Get(string name) => NativeLibrary.GetExport(module, "forge_streamline_" + name);
+            if (((delegate* unmanaged[Cdecl]<uint>)Get("version"))() != 1)
+                throw new NotSupportedException("Unsupported Streamline adapter version.");
+            var start = (delegate* unmanaged[Cdecl]<char*,byte*,nint>)Get("start");
+            stop = (delegate* unmanaged[Cdecl]<nint,void>)Get("stop");
+            attach = (delegate* unmanaged[Cdecl]<nint,nint,nint,uint,int>)Get("attach");
+            begin = (delegate* unmanaged[Cdecl]<nint,int>)Get("begin");
+            render = (delegate* unmanaged[Cdecl]<nint,int>)Get("render");
+            pause = (delegate* unmanaged[Cdecl]<nint,int>)Get("pause");
+            setCamera = (delegate* unmanaged[Cdecl]<nint,Camera*,void>)Get("camera");
+            report = (delegate* unmanaged[Cdecl]<nint,Stats*,void>)Get("report");
+            error = (delegate* unmanaged[Cdecl]<nint>)Get("error");
+            display = Get("present");
+            fixed (char* folder = Path.GetDirectoryName(path))
+            fixed (byte* id = System.Text.Encoding.ASCII.GetBytes(project.ToString("D") + "\0"))
+                session = start(folder, id);
+            if (session == 0) Check(1);
+        }
+        catch
+        {
+            NativeLibrary.Free(module);
+            throw;
+        }
+    }
+
+    void Require(Phase expected)
+    {
+        ObjectDisposedException.ThrowIf(module == 0, this);
+        if (thread != Environment.CurrentManagedThreadId || phase != expected)
+            throw new InvalidOperationException($"Expected {expected} on the presentation thread.");
+    }
+
+    void Check(int result)
+    {
+        if (result == 0) return;
+        phase = Phase.Failed;
+        throw new InvalidOperationException(Marshal.PtrToStringUTF8(error()));
+    }
+
+    void ReadState()
+    {
+        Stats stats = default;
+        report(session, &stats);
+        Last = new(stats.Status, stats.Presented, stats.Maximum, stats.Minimum, stats.Vsync != 0);
+    }
+
+    /// <summary>Call once after FrameRenderer.Prepare, before presenting to this HWND.</summary>
+    public void Attach(nint window, uint minimumIntervalUs = 0)
+    {
+        Require(Phase.Started);
+        nint device = 0;
+        if (Visit(&Retain, &device) != 0 || device == 0)
+            throw new InvalidOperationException("Prepare a DX12 renderer before attaching Streamline.");
+        try { Check(attach(session, device, window, minimumIntervalUs)); }
+        finally { Marshal.Release(device); }
+        ReadState();
+        phase = Phase.Ready;
+    }
+
+    public void BeginFrame()
+    {
+        Require(Phase.Ready);
+        Check(begin(session));
+        phase = Phase.Simulating;
+    }
+
+    public void BeginRender()
+    {
+        Require(Phase.Simulating);
+        Check(render(session));
+        phase = Phase.Rendering;
+    }
+
+    /// <summary>Pass the view matrix used for Submit. Resolve with HWND 0
+    /// and keep the last UI layer separate so generated frames retain it.</summary>
+    public void Present(FrameRenderer renderer, int width, int height, Matrix4x4 view,
+        float near, float far, bool enabled, ReadOnlySpan<byte> overlay = default)
+    {
+        Require(Phase.Rendering);
+        if (enabled && (GeneratedFrames == 0 || GeneratedFrames > Last.MaximumGenerated))
+            throw new ArgumentOutOfRangeException(nameof(GeneratedFrames));
+        if (enabled && VSync && !Last.SupportsVSync)
+            throw new NotSupportedException("VSync is unavailable with DLSS Frame Generation.");
+        var (token, history, clip, reverse) = renderer.DisplayHistory;
+        if (!(near > 0 && far > near && float.IsFinite(far)) ||
+            !Matrix4x4.Invert(view, out var camera) || !Matrix4x4.Invert(clip, out var inverseClip))
+            throw new ArgumentException("Invalid camera.");
+        var projection = camera * clip;
+        bool reset = previous == 0 || history != previous;
+        var toPrev = reset ? Matrix4x4.Identity : inverseClip * prior;
+        if (!Matrix4x4.Invert(projection, out var inverse) || !Matrix4x4.Invert(toPrev, out var toCurrent))
+            throw new ArgumentException("Singular camera projection.");
+        bool ortho = MathF.Abs(projection.M44 - 1) < .001f;
+        var offset = renderer.SampleOffset;
+        Camera data = new() {
+            Projection = projection, Inverse = inverse, CameraToWorld = camera,
+            ToPrevious = toPrev, ToCurrent = toCurrent, Near = near, Far = far,
+            Fov = ortho ? MathF.PI / 2 : 2 * MathF.Atan(1 / projection.M22),
+            Aspect = (float)renderer.PresentedWidth / renderer.PresentedHeight,
+            JitterX = offset.X * renderer.PresentedWidth / renderer.Width,
+            JitterY = offset.Y * renderer.PresentedHeight / renderer.Height,
+            Reverse = reverse ? 1u : 0u, Ortho = ortho ? 1u : 0u,
+            Reset = reset ? 1u : 0u, Generated = enabled ? GeneratedFrames : 0, Sync = VSync ? 1u : 0
+        };
+        setCamera(session, &data);
+        try { renderer.DisplayDx12(width, height, overlay, display, session); }
+        catch (InvalidOperationException e)
+        {
+            phase = Phase.Failed;
+            var detail = Marshal.PtrToStringUTF8(error());
+            if (!string.IsNullOrEmpty(detail)) throw new InvalidOperationException(detail, e);
+            throw;
+        }
+        ReadState();
+        previous = enabled ? token : 0;
+        prior = clip;
+        phase = Phase.Ready;
+    }
+
+    public void Pause()
+    {
+        Require(Phase.Ready);
+        Check(pause(session));
+        previous = 0;
+    }
+
+    public void Dispose()
+    {
+        if (module == 0) return;
+        Require(phase);
+        stop(session);
+        NativeLibrary.Free(module);
+        module = session = 0;
+    }
+}
