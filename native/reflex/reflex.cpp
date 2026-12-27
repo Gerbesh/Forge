@@ -94,6 +94,14 @@ static_assert(sizeof(State) == 72 && sizeof(Sample) == 104 && sizeof(Config) == 
 EXPORT int32_t forge_reflex_initialize() noexcept { return NvAPI_Initialize(); }
 EXPORT int32_t forge_reflex_shutdown() noexcept { return NvAPI_Unload(); }
 
+// Device discovery must not change sleep policy, reserve a session or emit markers.
+EXPORT void forge_reflex_probe(int32_t* status, ID3D12Device* device) noexcept {
+    if (!device || !status) return;
+    NV_GET_SLEEP_STATUS_PARAMS probe{};
+    probe.version = NV_GET_SLEEP_STATUS_PARAMS_VER;
+    *status = NvAPI_D3D_GetSleepStatus(device, &probe);
+}
+
 EXPORT void forge_reflex_prepare(Config* c, ID3D12Device* device) noexcept {
     if (!device || !c || c->size != sizeof(Config) || c->version != 1) return;
     auto s = new (std::nothrow) Session;

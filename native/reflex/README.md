@@ -18,6 +18,8 @@ dotnet out/runner/Forge.Runner.dll play --project warehouse --session latency --
 
 Скрипт копирует лицензию SDK в `.work/reflex/NVAPI-License.txt` рядом с модулем. Создайте проект один раз. В следующих запусках достаточно команды `play`.
 
+После подготовки устройства DX12 вызов `ReflexSession.TryProbe(absoluteDll, out reason)` проверяет поддержку через `NvAPI_D3D_GetSleepStatus`. Он не устанавливает режим сна, не создаёт сессию и не добавляет метки в кадр. Для проверки пересоберите модуль с экспортом `forge_reflex_probe`. Прямое включение через `TryEnable` работает и со старыми модулями. Успешная проверка не гарантирует активацию. Для этого проверяйте `ReflexController.Confirmed` после вывода кадров.
+
 | Параметр | Действие |
 | --- | --- |
 | Без `--reflex` | Обычная работа без загрузки модуля и меток NVAPI. |

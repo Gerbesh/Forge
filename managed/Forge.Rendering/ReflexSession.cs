@@ -48,13 +48,13 @@ public sealed unsafe class ReflexSession : IDisposable
     }
 
     [DllImport("forge_renderer")]
-    static extern int forge_renderer_visit_dx12(nint visitor, Config* context);
+    static extern int forge_renderer_visit_dx12(nint visitor, void* context);
 
     sealed class Driver
     {
         public readonly string Path;
         readonly nint module;
-        public readonly nint Prepare, Boundary;
+        public readonly nint Prepare, Boundary, Probe;
         public readonly delegate* unmanaged[Cdecl]<nint,ReflexMode,uint,int> Configure;
         public readonly delegate* unmanaged[Cdecl]<nint,ulong,int> Begin;
         public readonly delegate* unmanaged[Cdecl]<nint,int> Submit;
@@ -70,6 +70,7 @@ public sealed unsafe class ReflexSession : IDisposable
             try
             {
                 Prepare=Entry("prepare");
+                NativeLibrary.TryGetExport(module,"forge_reflex_probe",out Probe);
                 Boundary=Entry("boundary");
                 Configure=(delegate* unmanaged[Cdecl]<nint,ReflexMode,uint,int>)Entry("configure");
                 Begin=(delegate* unmanaged[Cdecl]<nint,ulong,int>)Entry("begin");
@@ -124,11 +125,23 @@ public sealed unsafe class ReflexSession : IDisposable
         if (interval>1_000_000) throw new ArgumentOutOfRangeException(nameof(interval));
     }
 
+    /// <summary>Query NVAPI on the prepared D3D12 device without changing sleep policy.
+    /// The library remains resident until device shutdown. Use a trusted absolute path.
+    /// Successful discovery does not confirm that an enabled mode took effect.</summary>
+    public static bool TryProbe(string library,out string reason)=>
+        TryOpen(null,library,ReflexMode.Off,0,out _,out reason);
+
     public static bool TryEnable(FrameRenderer renderer,string library,ReflexMode mode,uint minimumIntervalUs,
         [NotNullWhen(true)] out ReflexSession? session,out string reason)
     {
         ArgumentNullException.ThrowIfNull(renderer);
         Validate(mode,minimumIntervalUs);
+        return TryOpen(renderer,library,mode,minimumIntervalUs,out session,out reason) && session!=null;
+    }
+
+    static bool TryOpen(FrameRenderer? renderer,string library,ReflexMode mode,uint minimumIntervalUs,
+        out ReflexSession? session,out string reason)
+    {
         session=null;
         if (!Path.IsPathFullyQualified(library)) throw new ArgumentException("Expected absolute module path",nameof(library));
         if (!OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture!=Architecture.X64)
@@ -137,13 +150,22 @@ public sealed unsafe class ReflexSession : IDisposable
         string path=Path.GetFullPath(library);
         lock (gate)
         {
-            if (owner!=null || renderer.NextPresentationObserver!=default)
+            if (owner!=null || renderer!=null && renderer.NextPresentationObserver!=default)
             { reason="A latency session or presentation observer is already active"; return false; }
             if (resident!=null && !StringComparer.OrdinalIgnoreCase.Equals(resident.Path,path))
             { reason="Shut down the current device before changing the Reflex library"; return false; }
             try
             {
                 var api=resident??=new Driver(path);
+                if (renderer==null)
+                {
+                    if (api.Probe==0) { reason="Reflex module lacks device discovery"; return false; }
+                    int status=-1;
+                    if (forge_renderer_visit_dx12(api.Probe,&status)!=0)
+                    { reason="Reflex requires a prepared Direct3D 12 device"; return false; }
+                    reason=status==0 ? "" : $"GetSleepStatus failed ({status})";
+                    return status==0;
+                }
                 Config c=new() { Size=sizeof(Config),Mode=mode,Interval=minimumIntervalUs,Version=1 };
                 if (forge_renderer_visit_dx12(api.Prepare,&c)!=0)
                 { reason="Reflex requires a prepared Direct3D 12 device"; return false; }

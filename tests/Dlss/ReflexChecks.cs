@@ -20,6 +20,8 @@ internal static class ReflexChecks
     {
         var r=new FrameRenderer();
         string dll=Path.GetFullPath("missing-reflex-"+Guid.NewGuid()+".dll");
+        Reject<ArgumentException>(()=>ReflexSession.TryProbe("relative.dll",out _));
+        Check(!ReflexSession.TryProbe(dll,out string probe) && probe.Length>0,"Missing probe");
         Reject<ArgumentException>(()=>ReflexSession.TryEnable(r,"relative.dll",ReflexMode.On,0,out _,out _));
         Reject<ArgumentException>(()=>ReflexSession.TryEnable(r,dll,(ReflexMode)9,0,out _,out _));
         Reject<ArgumentException>(()=>ReflexSession.TryEnable(r,dll,ReflexMode.Boost,1_000_001,out _,out _));
@@ -59,8 +61,11 @@ internal static class ReflexChecks
                 FrameRenderer.Prepare(WarmupPipelines.ForwardMotion|WarmupPipelines.Temporal);
                 device=FrameRenderer.Device;
                 r.SetScene(mesh.Buffer.AsSpan(0,mesh.Count),focus,.3f);
+                Check(ReflexSession.TryProbe(dll,out var issue) && issue=="" &&
+                    ReflexSession.TryProbe(dll,out _) && r.NextPresentationObserver==default,"Device probe: "+issue);
                 if (!ReflexSession.TryEnable(r,dll,ReflexMode.Off,0,out session,out string reason))
                     throw new Exception(reason);
+                Check(!ReflexSession.TryProbe(dll,out var busy) && busy.Length!=0,"Probe racing live session");
                 Check(!ReflexSession.TryEnable(r,dll,ReflexMode.On,0,out _,out _),"Multiple owners");
                 Reject<InvalidOperationException>(()=>session.BeginRender());
                 var modes=new[]{ReflexMode.Off,ReflexMode.On,ReflexMode.Boost};
