@@ -743,7 +743,8 @@ int32_t forge_renderer_present_profiled(const ForgeWindowFrame *frame,
         const ForgeCanvas *canvas, const ForgeFrameObserver *observer, ForgePresentationCost *cost);
 #ifdef _WIN32
 /* As present_profiled for a tracked offscreen DX12 frame, cost optional.
-   Defer the viewport HUD and trailing ui_quads screen sprites to display_dx12.
+   Defer the viewport HUD and trailing ui_quads sprites to display_dx12.
+   Projected labels are allowed, world reconstruction planes are not.
    With a filter, defer only the foreground and pass ui_quads=0. The regular
    offscreen capture intentionally excludes the deferred layer. */
 int32_t forge_renderer_present_display(const ForgeWindowFrame *frame,

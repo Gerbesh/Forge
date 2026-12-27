@@ -824,9 +824,15 @@ impl Gpu {
                 .as_chunks::<RECORD>()
                 .0
                 .iter()
-                .any(|q| f32::from_ne_bytes(q[12..16].try_into().unwrap()) < 0.)
+                .any(|q| {
+                    let kind = f32::from_ne_bytes(q[12..16].try_into().unwrap());
+                    let mode = f32::from_ne_bytes(q[44..48].try_into().unwrap());
+                    // Projected labels may depth-test against the scene. A world
+                    // plane marked for reconstruction cannot also be display UI.
+                    !kind.is_finite() || (kind < 0. && mode != 0.)
+                })
         {
-            return Err("Display UI cannot contain world planes".into());
+            return Err("Display UI cannot contain reconstruction planes".into());
         }
         let reconstruct = native.as_ref().is_some_and(|(_, _, e, _)| e.version >= 2);
         let builtin = temporal.is_some_and(temporal::Frame::planes);

@@ -27,8 +27,9 @@ public sealed partial class FrameRenderer
             projection, lastReversedZ);
 
     /// <summary>Set to zero to defer the viewport HUD to the external DX12 presenter,
-    /// or to a positive count to include that many trailing screen-space quads below
-    /// the HUD. With a post-filter only its sharp foreground can be moved (zero).
+    /// or to a positive count to include trailing screen sprites and projected
+    /// labels below it. Reconstruction planes must stay in the scene. With a
+    /// post-filter only its sharp foreground can be moved (zero).
     /// Null keeps legacy composition. Consumed on entry to native presentation.
     /// Clear on cancellation. Capture and CaptureCanvas omit the deferred layer.</summary>
     public int? NextDisplayUiQuads { get; set; }

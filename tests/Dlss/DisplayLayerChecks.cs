@@ -28,7 +28,7 @@ internal sealed class DisplayLayerChecks(int w,int h)
         if(vw==w) renderer.Capture(raw);
         else renderer.CaptureCanvas(raw);
         bool hasView=frame is 21 or 51 or 52 or 54 or 65 or 68 or 94;
-        bool hasQuad=frame is 21 or 56 or 65 or 68;
+        bool hasQuad=frame is 21 or 56 or 57 or 65 or 68;
         int left=vw==w ? 0 : w/16, top=vh==h ? 0 : h/16;
         int largest=0;
         for(int y=0;y<h;y++)
