@@ -69,6 +69,21 @@ internal static class AdaptiveResolutionTests
             try{_ = new AdaptiveResolution(6,invalid);throw new Exception("Invalid floor accepted");}
             catch(ArgumentOutOfRangeException){}
         }
+        foreach (int upper in Enumerable.Range(100,51))
+        {
+            a=new AdaptiveResolution(6,100,upper);
+            Check(a.Percent==100,"start above recommendation");
+            Send(90,fast);
+            Check(a.Percent==upper,"spare time above recommendation");
+            Send(40,slow);
+            Check(a.Percent==100,"fell below minimum");
+            Send(60,fast);
+            a.Reset();
+            Check(a.Percent==100,"failed to restore recommendation");
+        }
+        RenderResolutionRange bounds=new(1130,636,1130,636,1920,1080);
+        Check(bounds.Scale(75)==(1130,636) && bounds.Scale(150)==(1695,954) &&
+            bounds.Contains(bounds.Scale(200).Width,bounds.Scale(200).Height),"XeSS bounds");
         Console.WriteLine("Adaptive policy: outliers, fixed costs, stale samples, cuts and hysteresis passed");
     }
 

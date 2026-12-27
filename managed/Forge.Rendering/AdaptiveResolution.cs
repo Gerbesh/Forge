@@ -7,6 +7,7 @@ public sealed class AdaptiveResolution
 {
     static readonly int[] defaultSteps = [100,85,77,67];
     readonly int[] steps = defaultSteps;
+    readonly int nominal;
     int step, samples, high, low, recovery, settling;
     double budget;
 
@@ -25,6 +26,21 @@ public sealed class AdaptiveResolution
         steps=new int[count+1];
         steps[0]=100;
         for(int i=1;i<=count;i++)steps[i]=100-(i*span+count/2)/count;
+    }
+
+    /// <summary>Also allow a higher input when a provider's recommendation
+    /// is its minimum. Always start at 100% and recover one step at a time.</summary>
+    public AdaptiveResolution(double budgetMilliseconds,int minimumPercent,int maximumPercent)
+        : this(budgetMilliseconds,minimumPercent)
+    {
+        if(maximumPercent is <100 or >150)throw new ArgumentOutOfRangeException(nameof(maximumPercent));
+        if(maximumPercent==100)return;
+        int span=maximumPercent-100;
+        nominal=step=(span+9)/10;
+        int[] extended=new int[nominal+steps.Length];
+        steps.CopyTo(extended,nominal);
+        for(int i=1;i<=nominal;i++)extended[nominal-i]=100+(i*span+nominal/2)/nominal;
+        steps=extended;
     }
 
     /// <summary>Changing the target discards old votes but preserves the current scale.</summary>
@@ -49,14 +65,17 @@ public sealed class AdaptiveResolution
         if(baseWidth is <1 or >8192)throw new ArgumentOutOfRangeException(nameof(baseWidth));
         if(baseHeight is <1 or >8192 || baseWidth*baseHeight>16_777_216)
             throw new ArgumentOutOfRangeException(nameof(baseHeight));
-        return (Math.Max(1,baseWidth*Percent/100),Math.Max(1,baseHeight*Percent/100));
+        int w=Math.Max(1,baseWidth*Percent/100), h=Math.Max(1,baseHeight*Percent/100);
+        if(w>8192 || h>8192 || w*h>16_777_216)
+            throw new ArgumentOutOfRangeException(nameof(baseWidth),"Scaled surface exceeds rendering limits");
+        return (w,h);
     }
 
-    /// <summary>Start a new view at full resolution. Discard outstanding tickets
+    /// <summary>Start a new view at the base resolution. Discard outstanding tickets
     /// from the old view in the caller, even if they had the same percentage.</summary>
     public void Reset()
     {
-        step=0;
+        step=nominal;
         ClearWindow();
     }
 
