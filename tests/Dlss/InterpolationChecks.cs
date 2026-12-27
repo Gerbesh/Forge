@@ -26,10 +26,34 @@ internal static class InterpolationChecks
         return (byte)Math.Clamp((int)(srgb*255+.5f),0,255);
     }
 
+    static void CheckPacing(Form form)
+    {
+        using var pacer=new WindowFramePacer();
+        Check(pacer.Wait(TimeSpan.Zero),"Expired frame budget");
+        bool ran=false;
+        form.BeginInvoke(new Action(()=>ran=true));
+        Check(!pacer.Wait(TimeSpan.FromSeconds(1)) && !ran,"Wait must yield without consuming input");
+        Application.DoEvents();
+        Check(ran,"Lost queued event");
+        bool elapsed=false;
+        for(int i=0;i<20 && !elapsed;i++)
+        {
+            Application.DoEvents();
+            var clock=System.Diagnostics.Stopwatch.StartNew();
+            elapsed=pacer.Wait(TimeSpan.FromMilliseconds(12));
+            if(elapsed)Check(clock.ElapsedMilliseconds>=10,"Early frame after rearming timer");
+        }
+        Check(elapsed,"Timer did not fire");
+        pacer.Dispose();
+        try { pacer.Wait(TimeSpan.Zero); throw new Exception("Disposed timer accepted wait"); }
+        catch(ObjectDisposedException) { }
+    }
+
     internal static void Layers(string dll,string root,int h,string output,bool expectGenerator)
     {
         int w=h*16/9;
         using var form=WindowFixture.Open(root,h,out var mesh);
+        CheckPacing(form);
         try
         {
             var r=new FrameRenderer { PresentIntermediates=true };
