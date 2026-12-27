@@ -10,8 +10,10 @@ public readonly record struct StreamlineReport(uint Status, uint Presented, uint
 
 public sealed partial class FrameRenderer
 {
+    ulong previousMotionToken;
     internal (ulong Token, ulong Previous, Matrix4x4 Clip, bool Reverse) DisplayHistory =>
-        (motionToken, submittedTemporal.Previous, projection, lastReversedZ);
+        (motionToken, submittedTemporal.Current==0 ? previousMotionToken : submittedTemporal.Previous,
+            projection, lastReversedZ);
 
     [DllImport("forge_renderer")]
     static extern unsafe int forge_renderer_display_dx12(ulong token, byte* overlay, int width, int height,
@@ -33,8 +35,8 @@ public sealed partial class FrameRenderer
 
     internal unsafe void DisplayDx12(int width, int height, ReadOnlySpan<byte> overlay, nint display, nint context)
     {
-        if (!onGpu || !PresentedTemporal || motionToken == 0 || submittedTemporal.Current != motionToken)
-            throw new InvalidOperationException("Resolve a temporal frame offscreen before display.");
+        if (!onGpu || PresentedWidth == 0 || motionToken == 0 || (PresentedTemporal && submittedTemporal.Current != motionToken))
+            throw new InvalidOperationException("Resolve a tracked frame offscreen before display.");
         if (width is < 1 or > 8192 || height is < 1 or > 8192 ||
             (!overlay.IsEmpty && overlay.Length != width * height * 4))
             throw new ArgumentException("Expected full-window premultiplied BGRA8 UI.");

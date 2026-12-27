@@ -2,6 +2,21 @@
 
 Экспериментальный вывод для Windows x64 и Direct3D 12. За вывод в одно окно отвечает Streamline, включая метки и ожидание Reflex. Доступность проверяется по LUID устройства Forge. Модуль не требуется для обычного рендера, DLSS Super Resolution или DLAA. Сборка и тесты используют [Streamline 2.14.16](https://github.com/NVIDIA-RTX/Streamline/releases/tag/v2.14.16) и MSVC x64. SDK и библиотеки NVIDIA хранятся локально. Перед распространением изучите условия поставщика.
 
+## Игровое окно Runner
+
+Соберите Runner и модуль, задайте постоянный GUID проекта в `$env:FORGE_APP_ID`. Пример для новой сессии 3D-игры на поддерживаемой видеокарте.
+
+```powershell
+$env:WGPU_BACKEND = 'dx12'
+dotnet out/runner/Forge.Runner.dll create canal --sample line
+dotnet out/runner/Forge.Runner.dll play --project canal --session ride --width 1920 --height 1080 --sound off --motion-samples 3 --method dlaa --streamline-module .work/streamline/ForgeStreamline.dll --app-id $env:FORGE_APP_ID --frame-generation on --vsync off
+python -B tests/play_streamline.py --module .work/streamline/ForgeStreamline.dll
+```
+
+D отправляет трамвай. F6 переключает реконструкцию, F7 меняет качество, F8 включает или отключает запрос генерации. По умолчанию она выключена. Параметр `--generated-frames N` задаёт число дополнительных кадров на исходный, по умолчанию один. Слишком большое значение или несовместимый VSync оставят генерацию выключенной. Для DLAA и DLSS указывайте только `--streamline-module`. Для FSR и XeSS передайте дополнительно `--module` с путём к соответствующему модулю реконструкции. При недоступности Streamline плеер использует обычный вывод, а для DLSS и DLAA выбирает TAA.
+
+В последней строке вывода JSON с полем `reconstruction.streamline`. `sourceFrames` считает исходные кадры через Streamline. `enabledFrames` считает кадры с запросом генерации во время движения симуляции. `observedPresents` суммирует ответы SDK, `additionalPresents` учитывает только показы сверх первого при включённой генерации. `statusFlags` объединяет флаги ошибок. Сверяйте `attached`, `reason` и `last` при диагностике. Фактическое число обновлений монитора эти данные не измеряют.
+
 ## Сборка
 
 Распакуйте SDK в `.work/streamline-sdk`. Скрипт проверяет подписи восьми release-библиотек и собирает адаптер в выделенном каталоге. Указывайте только доверенный каталог со штатными файлами. Не смешивайте библиотеки разных версий.

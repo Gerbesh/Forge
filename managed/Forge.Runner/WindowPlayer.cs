@@ -12,7 +12,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
     internal static void Validate(Args args)
     {
         args.Expect(1, "project", "session", "branch", "width", "height", "locale", "light", "bloom", "shading", "navigation", "sound", "slow-frames",
-            "method", "preset", "module", "app-id", "slot-wait-us", "vsync", "reflex", "reflex-module", "reflex-limit", "frame-generation", "ray-shadows", "background-dlss", "reflections", "render-ahead", "gpu-budget-ms", "motion-samples");
+            "method", "preset", "module", "app-id", "slot-wait-us", "vsync", "reflex", "reflex-module", "reflex-limit", "frame-generation", "streamline-module", "generated-frames", "ray-shadows", "background-dlss", "reflections", "render-ahead", "gpu-budget-ms", "motion-samples");
         Reconstruct.RayOptions(args);
         DirectWindow.LatencyOptions(args);
         ResolutionBudget.Parse(args);
@@ -45,6 +45,7 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
         if (useDirect && session.Game.Flat) throw new NotSupportedException("Direct presentation requires a 3D project");
         if (useDirect && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WGPU_BACKEND")))
             Environment.SetEnvironmentVariable("WGPU_BACKEND","dx12");
+        using var stream=StreamlineOutput.Open(args);
         Resolve();
         try
         {
@@ -65,10 +66,10 @@ internal sealed class WindowPlayer(Project project, Session session, Host host, 
                         {
                             try
                             {
-                                using var output=new DirectWindow(window,args,project.Design);
+                                using var output=new DirectWindow(window,args,project.Design,stream);
                                 return new WindowPlayer(project,session,host,window,0,sound,output).Loop(args.SlowFrameLimit());
                             }
-                            finally { FrameRenderer.Shutdown(); }
+                            finally { stream?.Dispose(); FrameRenderer.Shutdown(); }
                         }
                         var renderer = Require(SDL_CreateRenderer(window, -1, 0));
                         try { return new WindowPlayer(project, session, host, window, renderer, sound).Loop(args.SlowFrameLimit()); }

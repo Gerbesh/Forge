@@ -20,7 +20,7 @@ if (!$vs) { throw 'MSVC x64 build tools not found.' }
 New-Item -ItemType Directory -Force -Path $Output | Out-Null
 Push-Location -LiteralPath $Output
 try {
-    & cl.exe /nologo /std:c++17 /O2 /W4 /WX /EHsc /MT /LD "/I$headers" "/external:I$root/include" /external:W0 (Join-Path $PSScriptRoot 'streamline.cpp') dxgi.lib wintrust.lib crypt32.lib user32.lib advapi32.lib version.lib /link /INCREMENTAL:NO /OUT:ForgeStreamline.dll
+    & cl.exe /nologo /std:c++17 /O2 /W4 /WX /EHsc /MD /LD "/I$headers" "/external:I$root/include" /external:W0 (Join-Path $PSScriptRoot 'streamline.cpp') dxgi.lib wintrust.lib crypt32.lib user32.lib advapi32.lib version.lib /link /INCREMENTAL:NO /OUT:ForgeStreamline.dll
     if ($LASTEXITCODE) { throw 'Streamline module build failed.' }
     Copy-Item -LiteralPath $files -Destination '.' -Force
     (Get-Item -LiteralPath './ForgeStreamline.dll').FullName

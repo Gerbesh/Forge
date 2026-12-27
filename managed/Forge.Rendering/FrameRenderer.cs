@@ -425,6 +425,7 @@ public sealed partial class FrameRenderer
         readable = false;
         if (!direct && bgra.Length != n * 4) bgra = new byte[n * 4];
         if (picking && ids.Length != n) { ids = new uint[n]; depth = new float[n]; }
+        previousMotionToken=motion.Origin.W>0 ? motionToken : 0;
         motionToken=0;
         var emitters = ParticleEmitters.Span;
         var mirrors = Reflectors.Span;

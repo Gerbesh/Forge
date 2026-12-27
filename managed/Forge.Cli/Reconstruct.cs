@@ -30,7 +30,7 @@ internal static class Reconstruct
             ? guid : a.Has("app-id") ? throw new ArgumentException("Expected a non-empty app GUID") : Guid.Empty;
         if (method==ReconstructionMethod.Dlss && module!=null && id==Guid.Empty)
             throw new ArgumentException("Expected a stable --app-id GUID for DLSS");
-        if (method!=ReconstructionMethod.Dlss && id!=Guid.Empty)
+        if (method!=ReconstructionMethod.Dlss && id!=Guid.Empty && !a.Has("streamline-module"))
             throw new ArgumentException("--app-id applies to DLSS only");
         if (method is ReconstructionMethod.Taa or ReconstructionMethod.Off &&
             (module!=null || preset!=ReconstructionPreset.Native))

@@ -373,10 +373,14 @@ API Session* forge_streamline_start(const wchar_t* directory, const char* projec
         return nullptr;
     }
     Session* s{};
-    if (protect([&] {
+    int result = protect([&] {
         s = new Session();
         s->start(directory, project);
-    })) {
+    });
+    // The security header and the interposer both print signature diagnostics
+    // through the shared CRT. Finish those lines before the host's JSON report.
+    std::fflush(stdout);
+    if (result) {
         delete s;
         active.clear();
         return nullptr;

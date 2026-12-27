@@ -33,6 +33,7 @@ internal sealed class DirectWindow : IDisposable
 
     readonly nint handle;
     readonly bool sync;
+    readonly StreamlineOutput? stream;
     readonly FrameRenderer r;
     readonly ReconstructionController control;
     readonly Reflector[] coatings;
@@ -94,7 +95,7 @@ internal sealed class DirectWindow : IDisposable
     string? generator;
     FsrCamera camera;
 
-    internal DirectWindow(nint window,Args args,StudioDesign design)
+    internal DirectWindow(nint window,Args args,StudioDesign design,StreamlineOutput? stream)
     {
         (requested,module,app)=Reconstruct.Parse(args);
         budget=ResolutionBudget.Parse(args);
@@ -115,7 +116,7 @@ internal sealed class DirectWindow : IDisposable
         r=new FrameRenderer {
             Reflectors=useReflections ? coatings : default,
             RayShadows=rays.Shadows,
-            PresentIntermediates=args.Get("frame-generation")=="on",
+            PresentIntermediates=stream==null && args.Get("frame-generation")=="on",
             DynamicTemporalResolution=budget!=null,
             MotionVectors=true, Grade=Encoding.UTF8.GetString(design.Grade), Bloom=design.Bloom,
             DeferredLighting=design.Overrides.Shading=="deferred",
@@ -123,6 +124,10 @@ internal sealed class DirectWindow : IDisposable
         };
         design.Lighting.CopyTo(r.Lighting,0);
         FrameRenderer.Prepare(Reconstruct.Pipelines(r),r.Grade);
+        this.stream=stream;
+        stream?.Attach(handle,sync);
+        if (stream!=null && vendor==ReconstructionMethod.Dlss)
+            module=stream.Live==null ? null : stream.Library;
         control=new ReconstructionController(r) { BackgroundDlss=args.Get("background-dlss")=="on" };
         desired=LatencyOptions(args);
         if (desired is { } mode)
@@ -138,6 +143,7 @@ internal sealed class DirectWindow : IDisposable
 
     internal static ReflexMode? LatencyOptions(Args args)
     {
+        StreamlineOutput.Validate(args);
         if (args.Get("render-ahead") is not (null or "0" or "auto" or "adaptive"))
             throw new ArgumentException("Expected --render-ahead auto|0|adaptive");
         if (args.Get("render-ahead") is ("0" or "adaptive") && (args.Has("reflex") || args.Get("frame-generation")=="on"))
@@ -145,10 +151,10 @@ internal sealed class DirectWindow : IDisposable
         if (args.Has("background-dlss") && (args.Get("method") is not ("dlss" or "dlaa") ||
             args.Get("background-dlss") is not ("off" or "on")))
             throw new ArgumentException("Expected --method dlss|dlaa --background-dlss on|off");
-        if (args.Has("frame-generation") && (args.Get("method")!="fsr" ||
+        if (!args.Has("streamline-module") && args.Has("frame-generation") && (args.Get("method")!="fsr" ||
             args.Get("frame-generation") is not ("off" or "on")))
             throw new ArgumentException("Expected --method fsr --frame-generation on|off");
-        if (args.Get("frame-generation")=="on" && (args.Get("vsync")=="off" || args.Has("reflex")))
+        if (!args.Has("streamline-module") && args.Get("frame-generation")=="on" && (args.Get("vsync")=="off" || args.Has("reflex")))
             throw new ArgumentException("Paired FSR output requires VSync and no Reflex observer");
         if ((args.Has("reflex-module") || args.Has("reflex-limit")) && !args.Has("reflex"))
             throw new ArgumentException("Specify --reflex for latency options");
@@ -162,9 +168,10 @@ internal sealed class DirectWindow : IDisposable
         };
     }
 
-    internal bool Pacing=>latency!=null;
+    internal bool Pacing=>latency!=null || stream?.Live!=null;
     internal void ToggleLatency()
     {
+        stream?.Toggle();
         if (latency!=null) desired=desired==ReflexMode.Off ? enabledMode : ReflexMode.Off;
     }
 
@@ -178,9 +185,17 @@ internal sealed class DirectWindow : IDisposable
 
     internal void BeforeInput()
     {
-        if (latency==null || sampling) return;
-        if (latency.BeginFrame()) sampling=true;
-        else DisableLatency("BeginFrame");
+        if (sampling) return;
+        if (stream?.Live is { } api)
+        {
+            api.BeginFrame();
+            sampling=true;
+        }
+        else if (latency!=null)
+        {
+            if (latency.BeginFrame()) sampling=true;
+            else DisableLatency("BeginFrame");
+        }
     }
 
     // SDL can wake without consuming input. Leave the first actionable event in
@@ -194,7 +209,7 @@ internal sealed class DirectWindow : IDisposable
 
     internal bool PollInput(bool dragging,out Sdl.Event ev)
     {
-        if (!sampling && latency!=null && SDL_PeepEvents(out var head,1,1,0,65535)>0)
+        if (!sampling && Pacing && SDL_PeepEvents(out var head,1,1,0,65535)>0)
         {
             bool redraw=head.Type switch {
                 0x200=>head.WindowEvent!=14,
@@ -211,6 +226,7 @@ internal sealed class DirectWindow : IDisposable
     internal void BeginRender()
     {
         BeforeInput();
+        stream?.Live?.BeginRender();
         if (latency!=null && !latency.BeginRender()) DisableLatency("BeginRender");
         sampling=false;
     }
@@ -328,7 +344,7 @@ internal sealed class DirectWindow : IDisposable
         if (configured && !DlssReady && control.OutputWidth==view.Width && control.OutputHeight==view.Height) return;
         bool external=requested.Method is not (ReconstructionMethod.Off or ReconstructionMethod.Taa);
         long start=Stopwatch.GetTimestamp();
-        control.Select(requested,view.Width,view.Height,external?module:null,external?app:default);
+        control.Select(requested,view.Width,view.Height,external?module:null,requested.Method==ReconstructionMethod.Dlss ? app : default);
         double ms=Stopwatch.GetElapsedTime(start).TotalMilliseconds;
         if (changes==0) { firstSelect=start; firstConfigureMs=ms; }
         else maxReconfigureMs=Math.Max(maxReconfigureMs,ms);
@@ -404,6 +420,8 @@ internal sealed class DirectWindow : IDisposable
             }
         }
         else r.SubmitTracked(sourceWidth,sourceHeight,projection);
+        if (control.Active==ReconstructionMethod.Dlss)
+            stream?.Live?.PrepareScene(r,viewMatrix,.1f,150);
         reflectionsActive=useReflections && FrameRenderer.ActiveRayReflections;
         activeRays=r.RayShadows==RayShadowMode.Off ? RayShadowMode.Off : FrameRenderer.ActiveRayShadows;
     }
@@ -461,8 +479,10 @@ internal sealed class DirectWindow : IDisposable
             poll=Stopwatch.GetElapsedTime(start).TotalMilliseconds;
         }
         r.PairIntervalMicros=gapMicros;
-        r.PresentCanvas(width,height,background,view.X,view.Y,view.Width,view.Height,handle,
-            sync:sync,revision:revision);
+        bool external=stream?.Live!=null;
+        r.PresentCanvas(width,height,background,view.X,view.Y,view.Width,view.Height,external ? 0 : handle,
+            sync:!external && sync,revision:revision);
+        stream?.Present(r,width,height,viewMatrix,gapMicros!=0);
         trace?.RecordPresentation(r,poll);
         if (LimitQueue) queueLimitedFrames++;
         queuePolicy?.Observe(r.LastPresentation!.Value.Acquire,pumpMs);
@@ -513,6 +533,7 @@ internal sealed class DirectWindow : IDisposable
         if (useReflections)
             Title+=reflectionsActive ? "   /   RT reflections" :
                 coatings.Length==0 ? "   /   No reflective materials" : "   /   Reflections unavailable";
+        if (stream!=null) Title+="   /   "+stream.Title;
         if (r.PresentIntermediates && requested.Method==ReconstructionMethod.Fsr)
             Title+=generator==null ? "   /   FG unavailable" : "   /   FG "+intermediates;
     }
@@ -535,7 +556,8 @@ internal sealed class DirectWindow : IDisposable
         renderAhead, queueLimitedFrames, queueWaits, queueEvents, longestPumpMs,
         timings=new { firstConfigureMs, maxReconfigureMs, maxDlssPollMs, firstAppliedMs, gpuRequests, gpuResolved },
         motionSamples=MotionSamples, fractionalFrames, betweenSteps,
-        generationRequested=r.PresentIntermediates,generator,intermediates,scaledPairs,transitionPairs,
+        generationRequested=r.PresentIntermediates || stream?.Wanted==true,streamline=stream?.Report(),
+        generator,intermediates,scaledPairs,transitionPairs,
         pairIntervals= pacedPairs==0 ? null : new {
             count=pacedPairs,minimumUs=minPair,meanUs=(double)pairMicros/pacedPairs,maximumUs=maxPair
         },
