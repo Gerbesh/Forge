@@ -408,7 +408,7 @@ public sealed partial class FrameRenderer
             if(capture)throw new InvalidOperationException("Use separate frames for HDR layers and motion");
             if(!PreviousPositions.IsEmpty && PreviousPositions.Length!=count-staticCount)
                 throw new ArgumentException("Expected one prior position per streamed vertex",nameof(PreviousPositions));
-            bool valid=prior.Origin.W>0 && prior.Reversed==ReversedZ && Width==width && Height==height;
+            bool valid=prior.Origin.W>0 && prior.Reversed==ReversedZ && ((Width==width && Height==height) || (direct && VariableRaster));
             prior.Prepare(transforms,TransformKeys.Span,valid);
             motion.Clip=valid?prior.Camera:Matrix4x4.Identity;
             motion.Origin=valid?prior.Origin:default;

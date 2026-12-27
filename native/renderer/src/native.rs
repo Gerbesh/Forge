@@ -28,7 +28,8 @@ pub(crate) struct NativePass {
 }
 
 // Each v2 recorder sees its own last accepted output, before HUD. A gap,
-// different callback/context, cut, resize or failed submit invalidates it.
+// different callback/context, cut, output resize or failed submit invalidates it.
+// v4 can read the prior depth at its original raster dimensions.
 pub(super) struct History {
     pub colour: Image,
     pub depth: Image,
@@ -45,6 +46,17 @@ impl NativeEffect {
             reversed,
         )
     }
+}
+
+fn previous_depth(device: &Device, size: Extent3d) -> Image {
+    Image::new(
+        device,
+        "Native previous depth",
+        size.width,
+        size.height,
+        DEPTH,
+        TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+    )
 }
 
 fn target(device: &Device, dst: (u32, u32)) -> Image {
@@ -188,18 +200,11 @@ impl NativePass {
             if self
                 .history
                 .as_ref()
-                .is_none_or(|h| h.depth.texture.size() != size)
+                .is_none_or(|h| effect.version != 4 && h.depth.texture.size() != size)
             {
                 self.history = Some(History {
                     colour: target(device, dst),
-                    depth: Image::new(
-                        device,
-                        "Native previous depth",
-                        size.width,
-                        size.height,
-                        DEPTH,
-                        TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-                    ),
+                    depth: previous_depth(device, size),
                     offset: [0.; 2],
                     token: 0,
                     owner,
@@ -272,6 +277,10 @@ impl NativePass {
         if let Some(history) = self.history.as_mut() {
             history.token = 0;
             if accepted {
+                // The recorder's fence slot now owns a reference to the old plane.
+                if history.depth.texture.size() != depth.texture.size() {
+                    history.depth = previous_depth(device, depth.texture.size());
+                }
                 input.encoder.copy_texture_to_texture(
                     depth.texture.as_image_copy(),
                     history.depth.texture.as_image_copy(),

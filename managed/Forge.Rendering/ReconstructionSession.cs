@@ -47,7 +47,7 @@ public abstract unsafe partial class ReconstructionSession : IDisposable
     static extern int forge_renderer_visit_dx12(nint visitor, Config* context);
 
     readonly FrameRenderer renderer;
-    readonly Dx12Effect effect;
+    Dx12Effect effect;
     readonly bool previousTemporal;
     readonly delegate* unmanaged[Cdecl]<nint, State*, void> read;
     readonly delegate* unmanaged[Cdecl]<nint, void> close;
@@ -65,6 +65,8 @@ public abstract unsafe partial class ReconstructionSession : IDisposable
     }
 
     private protected int ModeId { get; private set; }
+    public int OptimalWidth { get; private set; }
+    public int OptimalHeight { get; private set; }
     public int RenderWidth { get; private set; }
     public int RenderHeight { get; private set; }
     public int OutputWidth { get; private set; }
@@ -114,11 +116,26 @@ public abstract unsafe partial class ReconstructionSession : IDisposable
         ModeId = config.Mode;
         OutputWidth = config.Width;
         OutputHeight = config.Height;
-        RenderWidth = config.State.Width;
-        RenderHeight = config.State.Height;
+        OptimalWidth = config.State.Width;
+        OptimalHeight = config.State.Height;
+        if (effect.DynamicInput) renderer.Dx12Effect = effect = effect with { DynamicInput=false };
+        UseSize(OptimalWidth,OptimalHeight,false);
+    }
+
+    private protected void UseSize(int width,int height,bool dynamicInput)
+    {
+        if (dynamicInput)
+        {
+            if (renderer.Dx12Effect!=effect || renderer.ReversedZ!=reversed)
+                throw new InvalidOperationException("Reconfigure the native recorder first");
+            renderer.Dx12Effect = effect = effect with { DynamicInput=true };
+        }
+        RenderWidth = width;
+        RenderHeight = height;
         // Eight samples per output pixel. Round up to an even cycle.
-        JitterPhases = 2 * (int)Math.Ceiling(4.0 * OutputWidth * OutputHeight / (RenderWidth * RenderHeight));
-        renderer.SetReconstructionJitter(JitterPhases);
+        int phases = Math.Min(128,2 * (int)Math.Ceiling(4.0 * OutputWidth * OutputHeight / (width * height)));
+        if (!dynamicInput || JitterPhases!=phases) renderer.SetReconstructionJitter(phases,dynamicInput);
+        JitterPhases = phases;
     }
 
     static void Validate<TMode>(int width,int height,TMode mode) where TMode : struct, Enum

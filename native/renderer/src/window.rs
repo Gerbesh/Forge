@@ -1409,7 +1409,8 @@ unsafe fn present_native(
                 return Err("Missing recorder or temporal inputs".into());
             }
             Some(e)
-                if matches!(e.version, 1 | 2) && e.size as usize == size_of::<NativeEffect>() =>
+                if (matches!(e.version, 1 | 2) || (e.version == 4 && backend == Backend::Dx12))
+                    && e.size as usize == size_of::<NativeEffect>() =>
             {
                 (effect.as_mut(), None)
             }

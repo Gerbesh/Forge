@@ -30,7 +30,9 @@ public sealed partial class FrameRenderer
 
     // External reconstruction can require a longer cycle as the ratio of
     // output pixels to input pixels grows. Keep the normal eight taps intact.
-    internal void SetReconstructionJitter(int count)
+    bool VariableRaster => temporal && Dx12Effect.Record!=0 && Dx12Effect.Reconstruct && Dx12Effect.DynamicInput;
+
+    internal void SetReconstructionJitter(int count,bool preserveHistory=false)
     {
         static float RadicalInverse(int sample,int radix)
         {
@@ -43,7 +45,8 @@ public sealed partial class FrameRenderer
         for(int i=0;i<count;i++)
             customJitter![i]=new(RadicalInverse(i+1,2)-.5f,RadicalInverse(i+1,3)-.5f);
         stableFrames=0;
-        ResetMotionHistory();
+        if (preserveHistory) phase%=PhaseCount;
+        else ResetMotionHistory();
     }
     int stableFrames;
     ulong priorRevision;
@@ -93,7 +96,7 @@ public sealed partial class FrameRenderer
         if(DebugMotion)throw new InvalidOperationException("Use DebugTemporal or disable temporal reconstruction for DebugMotion");
         var old=history!;
         bool resized=Width!=width || Height!=height || old.Reversed!=ReversedZ;
-        if(resized)phase=0;
+        if(resized && (!VariableRaster || old.Reversed!=ReversedZ))phase=0;
         // After complete cycles hold the last sample on static geometry.
         // This only selects the raster displacement. The renderer still checks
         // *all* inputs (including lighting and grade) before reusing a surface.

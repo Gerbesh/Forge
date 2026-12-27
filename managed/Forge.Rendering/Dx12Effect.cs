@@ -12,6 +12,9 @@ public readonly record struct Dx12Effect(nint Record, nint Context)
     public bool Reconstruct { get; init; }
     /// <summary>The recorder accepts ForgeDx12Pair (ABI v3) as well as v2.</summary>
     public bool SupportsPairs { get; init; }
+    /// <summary>ABI v4 accepts input resolution changes. The recorder must
+    /// understand prior depth at the previous frame's dimensions.</summary>
+    public bool DynamicInput { get; init; }
 }
 
 public enum Dx12Status : uint { Disabled, Unsupported, Busy, Declined, Applied }
@@ -68,6 +71,7 @@ public sealed partial class FrameRenderer
     {
         LastIntermediatePresented=false;
         if (!reconstruct) return 1;
+        if (Dx12Effect.Record!=0 && Dx12Effect.DynamicInput) return 4;
         return PresentIntermediates && Dx12Effect.SupportsPairs && window!=0 && sync && simple &&
             NextPresentationObserver==default ? 3u : 2u;
     }

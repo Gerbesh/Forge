@@ -33,6 +33,7 @@ struct Feature {
     NVSDK_NGX_Handle* handle = nullptr;
     bool reversed = false;
     uint32_t width = 0, height = 0;
+    unsigned maxW = 0, maxH = 0, minW = 0, minH = 0;
     uint64_t previous = 0;
 
     ~Feature() {
@@ -67,13 +68,20 @@ struct Feature {
         width = cfg.width;
         height = cfg.height;
         reversed = cfg.reversed != 0;
-        unsigned maxW = 0, maxH = 0, minW = 0, minH = 0;
         float sharpness = 0;
         const auto mode = modes[cfg.mode];
         if (!ok(4, NGX_DLSS_GET_OPTIMAL_SETTINGS(params, width, height, mode,
                 &state.width, &state.height, &maxW, &maxH, &minW, &minH, &sharpness))) return false;
         if (!state.width || !state.height || state.width > width || state.height > height ||
             (cfg.mode == 0 && (state.width != width || state.height != height))) return false;
+
+        // Keep DLAA native. Older runtimes and unsupported combinations
+        // supply no range or one fixed pair. Always create at NGX's optimum.
+        if (cfg.mode == 0 || !minW || !minH || minW > state.width || minH > state.height ||
+            maxW < state.width || maxH < state.height || maxW > width || maxH > height) {
+            minW = maxW = state.width;
+            minH = maxH = state.height;
+        }
 
         // Finish creation on an independent queue before the first scene.
         // No waiting, allocation of command lists or submission in the recorder.
@@ -105,10 +113,12 @@ struct Feature {
     }
 
     bool record(const ForgeDx12Frame& f) {
-        if (f.version != 2 || f.size < sizeof(ForgeDx12Reconstruction) ||
+        const bool compatible = f.version == 4 ?
+            f.width >= minW && f.width <= maxW && f.height >= minH && f.height <= maxH :
+            f.version == 2 && f.width == state.width && f.height == state.height;
+        if (!compatible || f.size < sizeof(ForgeDx12Reconstruction) ||
             !(f.flags & FORGE_DX12_RECONSTRUCT) || !f.motion || device != f.device ||
             ((f.flags & FORGE_DX12_REVERSED) != 0) != reversed ||
-            f.width != state.width || f.height != state.height ||
             f.output_width != width || f.output_height != height) {
             state.stage = 7;
             state.result = 0;
@@ -217,6 +227,16 @@ EXPORT int32_t forge_dlss_configure(Config* cfg) noexcept {
 EXPORT int32_t forge_dlss_record(void* context, const ForgeDx12Frame* frame) noexcept {
     try { return context && frame && static_cast<Session*>(context)->feature->record(*frame); }
     catch (...) { return 0; }
+}
+// Optional ABI extension. Query only between frames on the controller thread.
+EXPORT void forge_dlss_range(void* context, uint32_t dimensions[6]) noexcept {
+    const auto& f = *static_cast<Session*>(context)->feature;
+    dimensions[0] = f.minW;
+    dimensions[1] = f.minH;
+    dimensions[2] = f.state.width;
+    dimensions[3] = f.state.height;
+    dimensions[4] = f.maxW;
+    dimensions[5] = f.maxH;
 }
 EXPORT void forge_dlss_state(void* context, State* state) noexcept {
     *state = static_cast<Session*>(context)->feature->state;

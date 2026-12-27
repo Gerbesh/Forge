@@ -38,7 +38,7 @@ public abstract unsafe partial class ReconstructionSession
         renderer.SetReconstructionJitter(0);
         Config cfg=new() { Size=sizeof(Config), Session=effect.Context, Mode=ModeId,
             Width=OutputWidth, Height=OutputHeight, Reversed=reversed ? 1 : 0,
-            State=new() { Width=RenderWidth, Height=RenderHeight } };
+            State=new() { Width=OptimalWidth, Height=OptimalHeight } };
         Binding binding=new(module,cfg,effect.Record,(nint)read,(nint)close,(nint)configure);
         module=0; // CloseUnused or the next DlssSession now owns it.
         return binding;

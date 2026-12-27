@@ -30,7 +30,7 @@ if (intel && amd) throw new ArgumentException("Choose one module");
 bool visual = args.Contains("--visual");
 args = args.Where(a=>a!="--xess" && a!="--fsr" && a!="--visual").ToArray();
 if (args.Length is not (3 or 4) || !int.TryParse(args[2], out var h) || h is not (1080 or 1440))
-    throw new ArgumentException("Expected module path, fresh output directory, 1080 or 1440, optional mode, --pressure, --switch, --lifecycle or --interpolation (FSR only), optional --xess or --fsr, --rays, --ray-pairs, --reflections, --reflection-pairs, --night and --visual");
+    throw new ArgumentException("Expected module path, fresh output directory, 1080 or 1440, optional mode, --pressure, --switch, --dynamic (DLSS only), --lifecycle or --interpolation (FSR only), optional --xess or --fsr, --rays, --ray-pairs, --reflections, --reflection-pairs, --night and --visual");
 if((pairs && mirrorPairs) || ((pairs || mirrorPairs) && (visual || args.Length!=4 || args[3].StartsWith("--"))))
     throw new ArgumentException("Choose one pair comparison and one reconstruction mode, without --visual");
 var module = Path.GetFullPath(args[0]);
@@ -136,6 +136,11 @@ try
         InterpolationChecks.Run(r,module,output,w,h);
         return;
     }
+    if (args.Length == 4 && args[3] == "--dynamic" && !intel && !amd)
+    {
+        Dynamic();
+        return;
+    }
     if (args.Length == 4 && args[3] == "--pressure")
     {
         Pressure();
@@ -212,6 +217,52 @@ void Pressure()
         r.Capture(pixels);
         Require(r.LastDx12Status==Dx12Status.Applied,"No recovery after GPU completion");
         Console.WriteLine($"{provider} {w}x{h} budget={budget} us applied={applied} busy={busy}");
+    }
+}
+
+void Dynamic()
+{
+    Require(Enable(module,"Quality",out var reason),reason);
+    var live=(DlssSession)session!;
+    var focus=new Vector3(0,1.3f,0);
+    var projection=Matrix4x4.CreateOrthographic(27,27f*h/w,.1f,150);
+    foreach (var mode in Enum.GetValues<DlssMode>())
+    {
+        Require(live.TryConfigure(w,h,mode,out reason),reason);
+        var limits=live.Range;
+        Console.WriteLine($"{mode} {limits}");
+        Require(live.RenderWidth==limits.OptimalWidth && live.RenderHeight==limits.OptimalHeight,
+            "Incorrect initial dimensions");
+        Require(mode!=DlssMode.Dlaa || !limits.CanReduce,"DLAA must remain native");
+        var plan=new[]{limits.Scale(100),limits.Scale(85),(limits.MinWidth,limits.MinHeight),
+            limits.Scale(77),(limits.MaxWidth,limits.MaxHeight),limits.Scale(100),limits.Scale(100)};
+        for(int i=0;i<plan.Length;i++)
+        {
+            var (width,height)=plan[i];
+            Require(live.TrySetRenderSize(width,height),"Valid render size rejected");
+            Require(!live.TrySetRenderSize(limits.MinWidth-1,height) &&
+                !live.TrySetRenderSize(width,limits.MaxHeight+1) &&
+                live.RenderWidth==width && live.RenderHeight==height,"Failed update mutated active dimensions");
+            bool cut=i==plan.Length-1;
+            if (cut) r.ResetMotionHistory();
+            var eye=focus+Vector3.Transform(new Vector3(7,17,24),Matrix4x4.CreateRotationY(i*.003f));
+            r.Submit(width,height,Matrix4x4.CreateLookAt(eye,focus,Vector3.UnitY)*projection);
+            r.PresentScaled(w,h,0,hud:hud,hudRevision:1);
+            r.Capture(pixels);
+            Require(r.LastDx12Status==Dx12Status.Applied && live.Statistics.Evaluations==i+1 &&
+                live.Statistics.Resets==(cut ? 2 : 1),$"{mode} frame {i} {width}x{height}: {r.LastDx12Status}, {live.Statistics}");
+            Require(pixels[marker]==255 && pixels[marker+1]==0 && pixels[marker+2]==255,"Resampled HUD");
+            Require(pixels.Where((_,j)=>j%1024==0).Distinct().Count()>40,"Empty DLSS image");
+            if (i==1 && limits.CanReduce)
+            {
+                var vectors=new Vector4[width*height];
+                r.ReadMotion(vectors);
+                Require(vectors.Count(v=>v.W>.5f && float.IsFinite(v.X) && float.IsFinite(v.Y))>width*height/10,
+                    "Lost motion history on resolution change");
+            }
+            if (i==2 || i==5) Snapshot($"{mode}-{width}x{height}-{i}");
+        }
+        Console.WriteLine($"{mode} {live.Statistics}");
     }
 }
 

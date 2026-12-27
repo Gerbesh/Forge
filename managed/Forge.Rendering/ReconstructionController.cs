@@ -56,6 +56,20 @@ public sealed class ReconstructionController : IDisposable
     public int RenderHeight { get; private set; }
     public int OutputWidth { get; private set; }
     public int OutputHeight { get; private set; }
+    public DlssResolutionRange? DlssRange => (session as DlssSession)?.Range;
+
+    /// <summary>Update the source resolution of an installed DLSS feature between frames.
+    /// Returns false while loading, on other methods or outside the reported range.</summary>
+    public bool TrySetDlssRenderSize(int width,int height)
+    {
+        CheckOwner();
+        if (session is not DlssSession dlss || !dlss.TrySetRenderSize(width,height)) return false;
+        owned=renderer.Dx12Effect;
+        RenderWidth=dlss.RenderWidth;
+        RenderHeight=dlss.RenderHeight;
+        return true;
+    }
+
     public int JitterPhases => session?.JitterPhases ?? (Active==ReconstructionMethod.Off ? 1 : 8);
     public string Reason { get; private set; } = "";
     public string ProviderVersion { get; private set; } = "";

@@ -44,6 +44,14 @@ FrameRenderer.Shutdown();
 * `renderer.LastDx12Status` показывает результат прохода. При отказе или занятом слоте сработает встроенный TAA. При неподвижной сцене ранее принятый результат может использоваться повторно. Проверяйте число вычислений и сбросов через `dlss.Statistics`. Освобождайте сессию на потоке рендеринга до выключения устройства. Не сохраняйте и не переносите указатели эффекта.
 * Для управления задержкой подключите [NVIDIA Reflex](../reflex/README.md) отдельно. Frame Generation, Ray Reconstruction и вывод DLSS через Vulkan пока не поддерживаются.
 
+## Динамический размер сцены
+
+Пересоберите модуль и рендерер вместе. `dlss.Range` возвращает границы из NGX для активного режима и разрешения вывода. Старый модуль без `forge_dlss_range`, DLAA и конфигурации без диапазона сохраняют рекомендованный размер. Для автоматического уменьшения проверяйте `CanReduce`.
+
+Между кадрами получите `var (w,h) = dlss.Range.Scale(85)` и вызовите `dlss.TrySetRenderSize(w,h)`. Масштаб задан в процентах от рекомендованных размеров по каждой оси. Метод `Scale` принимает 1…100 и ограничивает уменьшение нижней границей. Передавайте в `Submit` фактические `RenderWidth` и `RenderHeight`, сохраняйте пропорции камеры и размер интерфейса по выходному кадру. На смену разрешения вывода или режима по-прежнему требуется `TryConfigure`.
+
+Forge создаёт функцию при рекомендованном размере, а в каждом кадре передаёт текущий размер через `InRenderSubrectDimensions`. См. [DLSS Programming Guide, раздел 3.2.2](https://github.com/NVIDIA/DLSS/blob/9981c6350dc58c0ce21f024fd65e31e851c31689/doc/DLSS_Programming_Guide_Release.pdf). При изменении входа действует ABI v4 с сохранением истории при непрерывной серии кадров. Размер предыдущего буфера глубины может отличаться от текущего.
+
 ## Проверка на «Линии 8»
 
 Тест выполняет реальные запросы NGX вне рабочего стола. Требуется подготовленный модуль. Каждому прогону нужен новый каталог. Для просмотра откройте `compare.html` рядом с двумя папками кадров.
@@ -54,6 +62,7 @@ $module = '.work/dlss/ForgeDlss.dll'
 dotnet run --project tests/Dlss -c Release -- $module .work/live-fhd 1080
 dotnet run --project tests/Dlss -c Release -- $module .work/live-qhd 1440
 dotnet run --project tests/Dlss -c Release -- $module .work/switch 1080 --lifecycle
+dotnet run --project tests/Dlss -c Release -- $module .work/dynamic 1440 --dynamic
 Copy-Item tests/Dlss/compare.html .work/
 ```
 

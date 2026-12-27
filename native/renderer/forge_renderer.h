@@ -375,8 +375,8 @@ int32_t forge_renderer_present_temporal(const ForgeWindowFrame *frame,
    TAA. Version 2 replaces TAA and requires a valid ForgeTemporal. It receives
    jittered scene-resolution colour and motion, and must reconstruct the
    full centred output itself. On Busy, Unsupported or Declined the built-in
-   TAA processes the same input instead. The debug history view skips both
-   versions of the callback. Pass version 2 only to an aware recorder.
+   TAA processes the same input instead. The debug history view skips
+   the callback. Use only a version supported by the recorder.
 
    Trusted Direct3D 12 world pass. The callback runs synchronously
    under the render lock. No re-entry, exceptions, retaining frame pointers,
@@ -403,7 +403,10 @@ typedef struct {
     float offset[2]; /* depth and motion use scene pixels, jitter right/down */
     uint64_t current, previous; /* motion token or 0, prior TAA token or 0 */
 } ForgeDx12Frame;
-/* When version == 2, cast the callback's frame pointer to this struct.
+/* For versions 2 and 4, cast the callback's frame pointer to this struct.
+   Version 4 allows a varying input resolution under a fixed output size.
+   Its prior_depth may differ in dimensions from the current depth. Query
+   the resource description before sampling. v2 invalidates on such changes.
    The read-only history holds the prior accepted RGBA8_UNORM output before
    overlays, prior_depth its R32_FLOAT scene depth. Ignore both when previous
    is zero. prior_offset uses the same scene pixel convention as offset. */
@@ -426,7 +429,7 @@ enum ForgeDx12Status {
     FORGE_DX12_DECLINED, FORGE_DX12_APPLIED, FORGE_DX12_PAIRED
 };
 typedef struct {
-    uint32_t size, version; /* v1/v2 sizeof(ForgeDx12Effect), v3 sizeof(ForgeDx12PairEffect) */
+    uint32_t size, version; /* v1/v2/v4 sizeof(ForgeDx12Effect), v3 sizeof(ForgeDx12PairEffect) */
     ForgeDx12Record record;
     void *context;
     uint32_t status; /* output ForgeDx12Status */
