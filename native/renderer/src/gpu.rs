@@ -4,6 +4,8 @@ mod culling;
 mod deferred;
 #[path = "layers.rs"]
 mod layers;
+#[path = "material_maps.rs"]
+mod material_maps;
 #[path = "mipmaps.rs"]
 mod mipmaps;
 #[path = "motion.rs"]
@@ -439,6 +441,7 @@ impl BloomTargets {
                 BindingResource::TextureView(&gpu.lookup.view),
                 BindingResource::Sampler(&gpu.repeat),
                 BindingResource::TextureView(&surface.ids.view),
+                BindingResource::TextureView(&gpu.material_maps.view),
                 BindingResource::TextureView(&a.view),
             ],
         );
@@ -528,6 +531,7 @@ impl Surface {
                 BindingResource::TextureView(&gpu.lookup.view),
                 BindingResource::Sampler(&gpu.repeat),
                 BindingResource::TextureView(&ids.view),
+                BindingResource::TextureView(&gpu.material_maps.view),
             ],
         );
         let pitch = (w * 4).next_multiple_of(COPY_BYTES_PER_ROW_ALIGNMENT);
@@ -607,6 +611,7 @@ pub struct Gpu {
     culler: Option<culling::Culler>,
     particles: Option<particles::System>,
     lookup: Image,
+    material_maps: Image,
     repeat: Sampler,
     lookup_key: Option<u64>,
     mipmaps: mipmaps::Chain,
@@ -897,6 +902,7 @@ impl Gpu {
             TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
         );
         let repeat = mipmaps::sampler(&device, 0);
+        let material_maps = material_maps::allocate(&device, 1, 1);
         Ok(Self {
             #[cfg(any(windows, target_os = "linux"))]
             native: None,
@@ -916,6 +922,7 @@ impl Gpu {
             present_timing: Default::default(),
             device,
             lookup,
+            material_maps,
             repeat,
             lookup_key: None,
             mipmaps: Default::default(),

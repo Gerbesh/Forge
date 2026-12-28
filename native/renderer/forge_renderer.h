@@ -66,6 +66,11 @@ int32_t forge_renderer_prepare_with_filter(const uint8_t *grade, uint32_t grade_
 /* Includes pipelines compiled on first use. Blocks under the renderer lock.
    Do not call from a native pass. Returns zero after shutdown. */
 uint32_t forge_renderer_cached_pipelines(void);
+/* Upload one RGBA8 layer of the prepared device's grade_layers array.
+ * A different edge or layer count replaces all layers. Upload between frames.
+ * Power-of-two edge <= 1024, 1..256 layers, <= 64 MiB total at level zero. */
+int32_t forge_renderer_set_material_layer(uint32_t edge, uint32_t count, uint32_t index,
+                                         const uint8_t *rgba, uint32_t length);
 /* Nonblocking sample of cold initialization, including the first lazy draw.
    Phases may repeat or be missed. This is diagnostic, not a readiness signal. */
 enum ForgePreparationStage {

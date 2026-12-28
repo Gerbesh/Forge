@@ -113,6 +113,31 @@ internal static class TextureFilterTests
         var again=MeasureLegacy();
         Require(again>180,"single-level sampler not restored");
 
+        // A shared pair of independent pyramids. Replacing just layer zero
+        // must not contaminate the other layer or the ordinary lookup map.
+        var a = new byte[16];
+        a[0]=255;
+        var b = new byte[16];
+        b[1]=b[5]=255;
+        FrameRenderer.SetMaterialLayer(2,2,0,a);
+        FrameRenderer.SetMaterialLayer(2,2,1,b);
+        r.Grade="""
+            let a=textureSampleLevel(grade_layers,grade_sampler,uv,0,1.);
+            let b=textureSampleLevel(grade_layers,grade_sampler,uv,1,1.);
+            return vec3f(a.r,b.g,textureLoad(grade_texture,vec2i(1,0),0).r);
+            """;
+        r.Draw(w,h,ortho,picking:false);
+        Require(Math.Abs(r.Pixels[mid+2]-Srgb(.25))<=2 && Math.Abs(r.Pixels[mid+1]-Srgb(.5))<=2 &&
+            r.Pixels[mid]==255, "independent layer mips");
+        FrameRenderer.SetMaterialLayer(2,2,0,b);
+        r.Bloom=true;
+        r.Draw(w,h,ortho,picking:false);
+        Require(r.Pixels[mid+2]==0 && Math.Abs(r.Pixels[mid+1]-Srgb(.5))<=2, "stale layer after update");
+        try { FrameRenderer.SetMaterialLayer(2,2,2,b); throw new Exception("Invalid index accepted"); }
+        catch (ArgumentException) { }
+        try { FrameRenderer.SetMaterialLayer(2,2,0,b.AsSpan(1)); throw new Exception("Short layer accepted"); }
+        catch (ArgumentException) { }
+
         int MeasureLegacy()
         {
             r.ReversedZ=false;

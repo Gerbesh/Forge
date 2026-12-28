@@ -23,7 +23,8 @@ struct Scene {
 @group(0) @binding(5) var lookup: texture_2d<f32>;
 @group(0) @binding(6) var wrap_filter: sampler;
 @group(0) @binding(7) var object_ids: texture_2d<u32>;
-@group(0) @binding(8) var glow: texture_2d<f32>;
+@group(0) @binding(8) var layers: texture_2d_array<f32>;
+@group(0) @binding(9) var glow: texture_2d<f32>;
 
 @vertex fn vertex(@builtin(vertex_index) ix: u32) -> @builtin(position) vec4f {
     return vec4f(vec2f(f32(ix & 2u), f32((ix << 1u) & 2u)) * 2. - 1., 0., 1.);
@@ -105,7 +106,7 @@ fn smooth_edges(uv: vec2f, texel: vec2f) -> vec3f {
 }
 // Optional per-fragment mask in the fourth byte of the color readback.
 var<private> grade_alpha: f32 = 1.;
-fn grade(rgb: vec3f, uv: vec2f, grade_texture: texture_2d<f32>, grade_sampler: sampler) -> vec3f {
+fn grade(rgb: vec3f, uv: vec2f, grade_texture: texture_2d<f32>, grade_sampler: sampler, grade_layers: texture_2d_array<f32>) -> vec3f {
     return rgb; // FORGE_GRADE
 }
 @fragment fn resolve(@builtin(position) p: vec4f) -> @location(0) vec4f {
@@ -124,7 +125,7 @@ fn grade(rgb: vec3f, uv: vec2f, grade_texture: texture_2d<f32>, grade_sampler: s
     }
     if (mode == 3u) { return vec4f(vec3f(occlusion), 1.); }
     if (mode == 4u) { return vec4f(rgb, 1.); }
-    let graded = grade(rgb * occlusion, uv, lookup, wrap_filter);
+    let graded = grade(rgb * occlusion, uv, lookup, wrap_filter, layers);
     return vec4f(graded, grade_alpha);
 }
 
@@ -140,6 +141,6 @@ fn grade(rgb: vec3f, uv: vec2f, grade_texture: texture_2d<f32>, grade_sampler: s
     let halo = textureSampleLevel(glow,smooth_sampler,bloom_uv,0.).rgb;
     let headroom = max(vec3f(1.) - base, vec3f(0.));
     let lit = base + headroom * (vec3f(1.) - exp(-0.16 * halo));
-    let graded = grade(lit,uv,lookup,wrap_filter);
+    let graded = grade(lit,uv,lookup,wrap_filter,layers);
     return vec4f(graded, grade_alpha);
 }
